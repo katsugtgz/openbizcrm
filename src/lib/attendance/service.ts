@@ -8,6 +8,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { attendances, employees, officeWifi, shifts } from "@/db/schema";
 import { recordAudit } from "@/lib/repos/audit-repo";
+import { sendWaNotify } from "@/lib/whatsapp/hr-notify";
 import {
   evaluateCheckIn,
   computeOvertimeMinutes,
@@ -176,6 +177,22 @@ export async function checkIn(
     entityId: row.id,
     metadata: { method: verdict.method, status: verdict.status },
   });
+
+  // Best-effort setelah presensi tercatat (issue #21): notifikasi WA tidak
+  // boleh menggagalkan check-in yang sudah sukses.
+  if (verdict.status === "late") {
+    try {
+      await sendWaNotify(params.userId, params.orgId, {
+        kind: "attendance_late",
+        employeeId: employee.id,
+        date: dateISO,
+        checkInAt: params.now,
+      });
+    } catch (err) {
+      console.warn("[attendance] notifikasi WA terlambat gagal:", err);
+    }
+  }
+
   return { attendanceId: row.id, result: verdict };
 }
 

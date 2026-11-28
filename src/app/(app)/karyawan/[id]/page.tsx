@@ -87,6 +87,14 @@ export default async function KaryawanDetailPage({
                 : "—"
             }
           />
+          <Row
+            label="No. WhatsApp"
+            value={canViewPay && employee.phone ? employee.phone : "—"}
+          />
+          <Row
+            label="Notifikasi WA"
+            value={employee.waNotifyOptIn ? "Aktif" : "Nonaktif"}
+          />
         </CardContent>
       </Card>
     </div>

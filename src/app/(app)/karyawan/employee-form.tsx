@@ -156,6 +156,37 @@ export function EmployeeForm({
               />
             </div>
             <div className="flex flex-col gap-2">
+              <Label htmlFor="phone">No. WhatsApp</Label>
+              <Input
+                id="phone"
+                name="phone"
+                type="tel"
+                autoComplete="off"
+                defaultValue={employee?.phone ?? ""}
+                placeholder="081234567890"
+              />
+            </div>
+            <div className="flex flex-col gap-2">
+              {/* Checkbox: dikirim "on" bila dicentang, tidak dikirim bila kosong. */}
+              <label
+                htmlFor="waNotifyOptIn"
+                className="flex items-center gap-2 text-sm"
+              >
+                <input
+                  id="waNotifyOptIn"
+                  name="waNotifyOptIn"
+                  type="checkbox"
+                  defaultChecked={employee?.waNotifyOptIn ?? false}
+                  className="h-4 w-4"
+                />
+                Terima notifikasi WhatsApp
+              </label>
+              <p className="text-xs text-muted-foreground">
+                Centang hanya dengan persetujuan karyawan. Pesan dikirim ke No.
+                WhatsApp di atas.
+              </p>
+            </div>
+            <div className="flex flex-col gap-2">
               <Label htmlFor="linkedUserId">Akun User Tertaut</Label>
               <select
                 id="linkedUserId"

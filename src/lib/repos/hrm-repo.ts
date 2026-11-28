@@ -30,6 +30,7 @@ import {
 import { pgErrorParts } from "@/lib/db-errors";
 import { ValidationError } from "@/lib/safe-redirect-error";
 import { assertSafeAmount } from "@/lib/money";
+import { isValidPhone } from "@/lib/whatsapp/notify";
 import { recordAudit } from "@/lib/repos/audit-repo";
 import { approve, createApproval, currentState, reject } from "@/lib/approval";
 import {
@@ -190,6 +191,27 @@ export interface EmployeeInput {
    * gaji karyawan ini. Null = lepas tautan; undefined (update) = biarkan.
    */
   linkedUserId?: string | null;
+  /** Nomor WhatsApp; "" / spasi = kosong (null). Wajib valid bila diisi. */
+  phone?: string | null;
+  /** Opt-in notifikasi WA HR (issue #21). */
+  waNotifyOptIn?: boolean;
+}
+
+/**
+ * Nomor WA dari input: undefined = tidak diubah, "" / spasi = null, selain
+ * itu wajib valid. Disimpan apa adanya setelah trim — dinormalisasi ke
+ * format 62... hanya saat kirim (src/lib/whatsapp/notify.ts).
+ */
+function cleanPhoneInput(
+  phone: string | null | undefined,
+): string | null | undefined {
+  if (phone === undefined) return undefined;
+  const trimmed = phone?.trim() ?? "";
+  if (!trimmed) return null;
+  if (!isValidPhone(trimmed)) {
+    throw new ValidationError("Nomor WhatsApp tidak valid.");
+  }
+  return trimmed;
 }
 
 /** Batas baca default daftar karyawan; halaman memakai +1 untuk probe. */
@@ -357,6 +379,8 @@ export async function createEmployee(
       hireDate: input.hireDate ?? null,
       bankName: input.bankName ?? null,
       bankAccount: input.bankAccount ?? null,
+      phone: cleanPhoneInput(input.phone) ?? null,
+      waNotifyOptIn: input.waNotifyOptIn ?? false,
     })
       .returning();
     row = created;
@@ -396,6 +420,7 @@ export async function updateEmployee(
   if (linkedUserId != null && linkedUserId !== current.userId) {
     await requireLinkableUser(orgId, linkedUserId, id);
   }
+  if (rest.phone !== undefined) rest.phone = cleanPhoneInput(rest.phone);
   let row: Employee;
   try {
     const [updated] = await db
@@ -409,12 +434,14 @@ export async function updateEmployee(
   } catch (error) {
     throwIfLinkRace(error);
   }
-  // Metadata audit member-readable: input mentah bisa memuat gaji pokok
-  // dan rekening — selalu strip field sensitif sebelum dicatat.
+  // Metadata audit member-readable: input mentah bisa memuat gaji pokok,
+  // rekening, dan nomor WA — selalu strip field sensitif sebelum dicatat.
+  // (waNotifyOptIn tetap dicatat: jejak siapa mengubah opt-in kapan.)
   const metadata = { ...input } as Record<string, unknown>;
   delete metadata.baseSalary;
   delete metadata.bankName;
   delete metadata.bankAccount;
+  delete metadata.phone;
   await recordAudit({
     orgId,
     userId,

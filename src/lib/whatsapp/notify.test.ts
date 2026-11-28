@@ -27,11 +27,15 @@ import { recordAudit } from "@/lib/repos/audit-repo";
 import {
   ANNOUNCE_MAX_RECIPIENTS,
   buildAnnouncementMessage,
+  buildLateAttendanceMessage,
   buildPayslipReadyMessage,
+  buildPenaltyIssuedMessage,
   isValidPhone,
   normalizePhone,
   notifyAnnouncement,
+  notifyLateAttendance,
   notifyPayslipReady,
+  notifyPenaltyIssued,
   MAX_ANNOUNCEMENT_BODY_LENGTH,
 } from "./notify";
 
@@ -75,6 +79,54 @@ describe("buildPayslipReadyMessage (pure)", () => {
   });
 });
 
+describe("buildLateAttendanceMessage (pure)", () => {
+  it("memuat nama + tanggal + opsional perusahaan", () => {
+    expect(
+      buildLateAttendanceMessage({
+        employeeName: " Sinta ",
+        date: "2026-10-19",
+        companyName: "PT Maju",
+      }),
+    ).toBe(
+      "*PT Maju*\nHalo Sinta, presensi masuk Anda tanggal 2026-10-19 tercatat terlambat.",
+    );
+    expect(
+      buildLateAttendanceMessage({
+        employeeName: "Budi",
+        date: "2026-10-20",
+      }),
+    ).toBe(
+      "Halo Budi, presensi masuk Anda tanggal 2026-10-20 tercatat terlambat.",
+    );
+  });
+});
+
+describe("buildPenaltyIssuedMessage (pure)", () => {
+  it("memuat tingkat, poin, alasan + opsional perusahaan", () => {
+    expect(
+      buildPenaltyIssuedMessage({
+        employeeName: " Rudi ",
+        severity: "sedang",
+        points: 10,
+        reason: " Terlambat 3x dalam seminggu ",
+        companyName: " PT Maju ",
+      }),
+    ).toBe(
+      "*PT Maju*\nHalo Rudi, ada catatan pelanggaran baru untuk Anda.\nTingkat: Sedang\nPoin: 10\nAlasan: Terlambat 3x dalam seminggu",
+    );
+    expect(
+      buildPenaltyIssuedMessage({
+        employeeName: "Dewi",
+        severity: "berat",
+        points: 25,
+        reason: "Mangkir",
+      }),
+    ).toBe(
+      "Halo Dewi, ada catatan pelanggaran baru untuk Anda.\nTingkat: Berat\nPoin: 25\nAlasan: Mangkir",
+    );
+  });
+});
+
 describe("buildAnnouncementMessage (pure)", () => {
   it("judul bold + badan; badan panjang dipotong + elipsis", () => {
     const m = buildAnnouncementMessage({ title: "Libur", body: "Kantor tutup." });
@@ -115,6 +167,96 @@ describe("notifyPayslipReady (mocked service)", () => {
         phone: "0812345678",
         employeeName: " ",
         periodLabel: "P",
+      }),
+    ).rejects.toThrow("wajib diisi");
+    expect(enqueueWhatsappMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe("notifyLateAttendance (mocked service)", () => {
+  it("menormalkan nomor lalu enqueue sekali", async () => {
+    const row = await notifyLateAttendance("u", "o", {
+      phone: "0812-345-678",
+      employeeName: "Sinta",
+      date: "2026-10-19",
+      companyName: "PT Maju",
+    });
+    expect(row.phone).toBe("62812345678");
+    expect(row.message).toBe(
+      "*PT Maju*\nHalo Sinta, presensi masuk Anda tanggal 2026-10-19 tercatat terlambat.",
+    );
+    expect(enqueueWhatsappMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("menolak nomor invalid / field kosong sebelum enqueue", async () => {
+    await expect(
+      notifyLateAttendance("u", "o", {
+        phone: "12",
+        employeeName: "S",
+        date: "2026-10-19",
+      }),
+    ).rejects.toThrow("tidak valid");
+    await expect(
+      notifyLateAttendance("u", "o", {
+        phone: "0812345678",
+        employeeName: " ",
+        date: "2026-10-19",
+      }),
+    ).rejects.toThrow("wajib diisi");
+    await expect(
+      notifyLateAttendance("u", "o", {
+        phone: "0812345678",
+        employeeName: "S",
+        date: " ",
+      }),
+    ).rejects.toThrow("wajib diisi");
+    expect(enqueueWhatsappMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe("notifyPenaltyIssued (mocked service)", () => {
+  it("menormalkan nomor lalu enqueue sekali", async () => {
+    const row = await notifyPenaltyIssued("u", "o", {
+      phone: "+62 812-345-678",
+      employeeName: "Rudi",
+      severity: "ringan",
+      points: 5,
+      reason: "Terlambat 3x",
+      companyName: "PT Maju",
+    });
+    expect(row.phone).toBe("+62812345678");
+    expect(row.message).toBe(
+      "*PT Maju*\nHalo Rudi, ada catatan pelanggaran baru untuk Anda.\nTingkat: Ringan\nPoin: 5\nAlasan: Terlambat 3x",
+    );
+    expect(enqueueWhatsappMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("menolak nomor invalid / field kosong sebelum enqueue", async () => {
+    await expect(
+      notifyPenaltyIssued("u", "o", {
+        phone: "abc",
+        employeeName: "R",
+        severity: "ringan",
+        points: 5,
+        reason: "Alasan",
+      }),
+    ).rejects.toThrow("tidak valid");
+    await expect(
+      notifyPenaltyIssued("u", "o", {
+        phone: "0812345678",
+        employeeName: " ",
+        severity: "ringan",
+        points: 5,
+        reason: "Alasan",
+      }),
+    ).rejects.toThrow("wajib diisi");
+    await expect(
+      notifyPenaltyIssued("u", "o", {
+        phone: "0812345678",
+        employeeName: "R",
+        severity: "ringan",
+        points: 5,
+        reason: " ",
       }),
     ).rejects.toThrow("wajib diisi");
     expect(enqueueWhatsappMessage).not.toHaveBeenCalled();
