@@ -12,8 +12,8 @@ issue #13 (scope seed, `impl-seed`).
 
 Aturan cakupan: gate hanya mencakup rute yang sudah ada (37 `page.tsx`
 di `src/app`, nav `src/components/app-shell.tsx:48-68`). Modul SPEC yang
-belum punya UI (shift, WFH, reimbursement, kantin, rekrutmen, penalti,
-budget) tidak punya gate UI dan tidak memblokir Phase 1.
+belum punya UI (shift, WFH, reimbursement, kantin, rekrutmen, penalti)
+tidak punya gate UI dan tidak memblokir Phase 1.
 
 Prasyarat umum semua gate: `bun run db:seed` sukses pada org demo
 PT Contoh Sejahtera (`contoh-sejahtera`), lalu login sebagai salah satu
@@ -79,22 +79,26 @@ Prasyarat seed: 2 companies, 3 contacts, 1 pipeline + 6 stages,
 
 Prasyarat seed: CoA 8 akun kode kanonik, jurnal #1 balanced
 (Dr Kas = Cr Pendapatan Jasa Rp5jt), INV-001 draft PPN 11%
-(10jt + 1,1jt = 11,1jt) (`seed.ts:1193-1356`).
+(10jt + 1,1jt = 11,1jt) (`seed.ts:1193-1356`). Blok finance lanjutan
+(`src/db/seed-finance.ts`, dipanggil `seed.ts` setelah blok invoice)
+menambah 4 akun (1-2000, 1-2100, 5-2100, 5-3000), 3 aset tetap dengan
+jurnal depresiasi (entri #2-#4), 4 baris anggaran bulan berjalan, dan
+1 jurnal beban operasional (entri #5, Dr 5-2000 / Cr 1-1000 Rp3,2jt).
 
 | Jalur klik | Hasil harapan |
 | --- | --- |
-| Akuntansi → `/akuntansi` | KPI Ekuitas + Laba = ekuitas + laba (tidak hanya ekuitas) |
-| `/akuntansi/jurnal` | Entri #1 "Penerimaan kas jasa konsultasi" posted + 2 baris `code name` (bukan UUID) |
+| Akuntansi → `/akuntansi` | KPI Ekuitas + Laba = ekuitas + laba (tidak hanya ekuitas); tombol "Anggaran" menuju `/akuntansi/anggaran`. Setelah seed finance KPI "Total Aset" dan "Laba Bersih" −Rp6,2jt: beban penyusutan Rp8jt + beban operasional Rp3,2jt melampaui pendapatan Rp5jt, dan belum ada jurnal perolehan aset |
+| `/akuntansi/jurnal` | Entri #1 "Penerimaan kas jasa konsultasi" posted + 2 baris `code name` (bukan UUID); entri #2-#5 seed juga posted |
 | `/akuntansi/buku-besar` | Agregat per entri, saldo berjalan deterministik |
-| `/akuntansi/laporan` | Laba Rugi berlabel eksplisit kumulatif/periode; neraca dari satu snapshot |
+| `/akuntansi/laporan` | Laba Rugi berlabel eksplisit kumulatif/periode; neraca dari satu snapshot; teks "Neraca seimbang." tetap setelah entri seed |
 | Faktur → `/faktur`, `/faktur/[invoiceId]` | INV-001 draft Rp11,1jt + 1 item; tombol kirim (send) dapat dipakai karena kode akun kanonik |
 | POS → `/pos` | PARTIAL: tanpa seed — gate = empty-state tampil + tambah produk manual lalu checkout (lihat matriks) |
-| `/akuntansi/aset` | PARTIAL: tanpa seed — gate = empty-state tampil + tambah aset manual (lihat matriks) |
+| `/akuntansi/aset` | 3 aset aktif: MacBook Pro Tim Engineering (tersusut Rp3jt), Server Rack Kantor Pusat (Rp4,5jt), AC Split Ruang Meeting (Rp500rb); beban 5-3000, akumulasi 1-2100 |
+| `/akuntansi/anggaran` | Bulan berjalan: 4 baris anggaran (5-1000 Rp30jt, 5-2000 Rp10jt, 5-2100 Rp7,5jt, 5-3000 Rp2,5jt); Aktual 5-2000 Rp3,2jt = realisasi 32%, tiga akun lain 0%; admin bisa set/ubah anggaran lewat dialog "Atur Anggaran", member tidak melihat dialog |
 
-Budget (`src/lib/budget/service.ts`) tidak punya halaman UI
-(finding `budget/service.ts:1` WONTFIX di pr8: service teruji, wiring
-UI menunggu request produk) — tidak ada gate UI; seed budget dicatat
-sebagai follow-up #13 saat sudah ada UI.
+Budget (`src/lib/budget/service.ts`) kini punya halaman
+`/akuntansi/anggaran` dan seed (issue #24). Gate di atas menjawab finding
+`budget/service.ts:1` di pr8 (wiring UI) dan follow-up #13 (seed budget).
 
 ## G5 — Collaboration
 
@@ -123,8 +127,8 @@ Sel PARTIAL/NOL dalam scope Phase 1 menunjuk ke #13.
 | G3 proyek/tasks/timesheet | `seed.ts:499-687` | FULL | — |
 | G4 akuntansi/jurnal/buku besar/laporan/faktur | `seed.ts:1193-1356` | FULL | — |
 | G4 POS | NOL | PARTIAL | #13 follow-up: seed produk + penjualan contoh |
-| G4 aset tetap | NOL | PARTIAL | #13 follow-up: seed 1 aset + penyusutan 1 bulan |
-| G4 budget (tanpa UI) | NOL | NOL | #13 follow-up saat UI budget ada |
+| G4 aset tetap | `src/db/seed-finance.ts` (3 aset + 3 jurnal depresiasi) | FULL | — |
+| G4 anggaran (`/akuntansi/anggaran`) | `src/db/seed-finance.ts` (4 baris, 1 periode) + jurnal beban operasional | FULL | — |
 | G5 obrolan/cloud/laporan | `seed.ts:1358-1488` + turunan | FULL | — |
 
 ## Batas Phase 1 vs Phase 3
@@ -140,6 +144,7 @@ NOL by design — eksplisit di luar gate, bukan gap.
 ## Menjalankan gate
 
 1. `bun run db:seed` (±18 tabel terisi; rerun idempotent — bukti di
-   `.integration/impl-seed.json`).
+   `.integration/impl-seed.json`). Seed kedua juga idempoten untuk seed
+   finance: `fixed_assets` tetap 3 baris dan `budgets` tetap 4 baris.
 2. Jalankan app, login, telusuri tiap jalur klik di G1–G5.
 3. Tandai gate lolos hanya jika tiap "hasil harapan" terlihat.

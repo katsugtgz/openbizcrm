@@ -175,6 +175,9 @@ export default async function AkuntansiPage() {
           <Button asChild>
             <Link href="/akuntansi/aset">Aset</Link>
           </Button>
+          <Button asChild variant="outline">
+            <Link href="/akuntansi/anggaran">Anggaran</Link>
+          </Button>
         </div>
       </div>
       <Suspense fallback={<KpiSkeleton />}>

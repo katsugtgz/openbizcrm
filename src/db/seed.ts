@@ -46,6 +46,7 @@ import {
 } from "@/db/schema";
 import { computePayslip } from "@/lib/payroll/engine";
 import { DEFAULT_STAGE_NAMES } from "@/lib/repos/crm-repo";
+import { seedFinanceAssetsAndBudgets } from "./seed-finance";
 
 const ORG_NAME = "PT Contoh Sejahtera";
 const ORG_SLUG = "contoh-sejahtera";
@@ -1354,6 +1355,13 @@ async function seed() {
         console.log("+ invoice item INV-001");
       }
     }
+
+    // ----- Finance lanjutan: aset tetap + depresiasi, anggaran, beban -----
+    await seedFinanceAssetsAndBudgets(tx, {
+      orgId: org.id,
+      ownerId: owner.id,
+      seedNow,
+    });
 
     // ----- Collaboration minimal: chat + drive -----
     const [admin] = await tx
