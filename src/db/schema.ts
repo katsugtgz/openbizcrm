@@ -33,6 +33,8 @@ export const organizations = pgTable("organizations", {
   // to the internal row (src/lib/auth/ids.ts). Nullable: fake/dev orgs have
   // no WorkOS counterpart.
   workosOrgId: text("workos_org_id").unique(),
+  // Kill-switch org-wide untuk notifikasi WA HR (src/lib/whatsapp/hr-notify.ts).
+  waNotifyEnabled: boolean("wa_notify_enabled").notNull().default(true),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
@@ -188,6 +190,10 @@ export const employees = pgTable(
     /** Data rekening untuk export transfer bank (opsional). */
     bankName: text("bank_name"),
     bankAccount: text("bank_account"),
+    /** Nomor WhatsApp karyawan, format bebas (dinormalisasi saat kirim). */
+    phone: text("phone"),
+    // Opt-in notifikasi WA HR: false sampai karyawan menyetujui.
+    waNotifyOptIn: boolean("wa_notify_opt_in").notNull().default(false),
     hireDate: date("hire_date"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },

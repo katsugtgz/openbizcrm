@@ -246,6 +246,13 @@
       "when": 1792712654020,
       "tag": "0034_powerful_dracula",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1795874599894,
+      "tag": "0035_flashy_scourge",
+      "breakpoints": true
     }
   ]
 }
