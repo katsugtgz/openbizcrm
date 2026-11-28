@@ -102,7 +102,7 @@ describe("loadMigrations", () => {
   it("matches what drizzle-orm's own reader hashes and splits", () => {
     const drizzle = readMigrationFiles({ migrationsFolder: MIGRATIONS });
     const migrations = loadMigrations(MIGRATIONS);
-    expect(migrations).toHaveLength(35);
+    expect(migrations).toHaveLength(36);
     for (const [i, migration] of migrations.entries()) {
       expect(migration.when).toBe(drizzle[i].folderMillis);
       expect(migration.hash).toBe(drizzle[i].hash);
@@ -259,6 +259,15 @@ const ARTIFACTS_0034: Shape = {
   indexes: ["whatsapp_auto_reply_rules_org_idx"],
 };
 
+/** What 0035 adds: employee WhatsApp number + opt-in, org kill-switch. */
+const ARTIFACTS_0035: Shape = {
+  columns: {
+    "employees.phone": false,
+    "employees.wa_notify_opt_in": true,
+    "organizations.wa_notify_enabled": true,
+  },
+};
+
 /** History rows as Drizzle writes them for the given migrations. */
 function history(
   migrations: ReturnType<typeof loadMigrations>,
@@ -302,8 +311,13 @@ const COMPLETE = catalog(
   ARTIFACTS_0032,
   ARTIFACTS_0033,
   ARTIFACTS_0034,
+  ARTIFACTS_0035,
 );
-const PENDING_0033_0034 = ["0033_abnormal_ironclad", "0034_powerful_dracula"];
+const PENDING_FROM_0033 = [
+  "0033_abnormal_ironclad",
+  "0034_powerful_dracula",
+  "0035_flashy_scourge",
+];
 
 describe("buildRepairPlan", () => {
   it("leaves an empty database to bun run db:migrate", () => {
@@ -517,7 +531,7 @@ describe("buildRepairPlan", () => {
         to: 1792700015000,
       },
     ]);
-    expect(plan.pending).toEqual(PENDING_0033_0034);
+    expect(plan.pending).toEqual(PENDING_FROM_0033);
   });
 
   it("refuses a row with a pre-repair when whose hash is not the migration it claims", () => {
@@ -558,14 +572,14 @@ describe("buildRepairPlan", () => {
 
   it("refuses a history that is newer than the journal", () => {
     const rows = history(MIGRATIONS_LOADED, EVERY);
-    rows.push({ id: 99, hash: "x", createdAt: 1792800000000 });
+    rows.push({ id: 99, hash: "x", createdAt: 1795874600000 });
     const plan = buildRepairPlan({
       migrations: MIGRATIONS_LOADED,
       rows,
       catalog: COMPLETE,
     });
     expect(plan.steps).toEqual([]);
-    expect(plan.blockers).toEqual([expect.stringContaining("1792800000000")]);
+    expect(plan.blockers).toEqual([expect.stringContaining("1795874600000")]);
   });
 
   it("records the whole journal for a db:push database whose schema is complete, without running SQL", () => {
@@ -579,15 +593,15 @@ describe("buildRepairPlan", () => {
     expect(plan.pending).toEqual([]);
     expect(sqlSteps(plan)).toEqual([]);
     expect(recordSteps(plan).map((step) => step.idx)).toEqual(EVERY);
-    // Drizzle reads the newest created_at, so the last row must be 0034's.
+    // Drizzle reads the newest created_at, so the last row must be 0035's.
     expect(recordSteps(plan).at(-1)).toMatchObject({
-      idx: 34,
-      createdAt: 1792712654020,
+      idx: 35,
+      createdAt: 1795874599894,
     });
   });
 
   it("records a db:push database only up to the last migration its schema shows", () => {
-    // Pushed at the 0032 schema: 0033 and 0034 are not there yet.
+    // Pushed at the 0032 schema: 0033 onward are not there yet.
     const plan = buildRepairPlan({
       migrations: MIGRATIONS_LOADED,
       rows: [],
@@ -603,7 +617,7 @@ describe("buildRepairPlan", () => {
     expect(recordSteps(plan).map((step) => step.idx)).toEqual(
       EVERY.filter((idx) => idx <= 32),
     );
-    expect(plan.pending).toEqual(PENDING_0033_0034);
+    expect(plan.pending).toEqual(PENDING_FROM_0033);
   });
 
   it("applies what a db:push made before 0030 lacks, then records the history", () => {
@@ -621,7 +635,7 @@ describe("buildRepairPlan", () => {
     expect(recordSteps(plan).map((step) => step.idx)).toEqual(
       EVERY.filter((idx) => idx <= 32),
     );
-    expect(plan.pending).toEqual(PENDING_0033_0034);
+    expect(plan.pending).toEqual(PENDING_FROM_0033);
   });
 
   it("refuses a db:push database whose schema predates 0029", () => {
@@ -656,7 +670,7 @@ describe("buildRepairPlan", () => {
       ],
     );
     expect(plan.pending[0]).toBe("0016_magical_jimmy_woo");
-    expect(plan.pending).toHaveLength(19);
+    expect(plan.pending).toHaveLength(20);
   });
 
   it("runs 0015 once and records it once when 0014 is recorded but its end state is gone", () => {
@@ -700,7 +714,7 @@ describe("buildRepairPlan", () => {
     });
     expect(second.steps).toEqual([]);
     expect(second.blockers).toEqual([]);
-    expect(second.pending).toEqual(PENDING_0033_0034);
+    expect(second.pending).toEqual(PENDING_FROM_0033);
   });
 });
 
