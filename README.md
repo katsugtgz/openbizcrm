@@ -85,6 +85,13 @@ bun run db:push
 bun run db:seed
 ```
 
+Seed notes: `bun run db:seed` is idempotent (safe to rerun; concurrent runs
+are serialized by an advisory lock) and refuses production unless
+`ALLOW_SEED=1` (see `.env.example`). It fills the demo company
+("PT Contoh Sejahtera") used by the review gates
+(`docs/review-gates.md`) and the Playwright smoke spec; CI's `test` job
+seeds before running tests.
+
 ### Scripts
 
 | Command                 | Description                               |
@@ -96,6 +103,9 @@ bun run db:seed
 | `bun run test`          | Run unit tests                            |
 | `bun run test:coverage` | Run tests with coverage report            |
 | `bun run test:e2e:dry`  | Dry-run end-to-end tests                  |
+| `bun run test:coverage:money` | Money-module coverage gate (≥90%)  |
+| `bun run test:e2e` | Playwright shell smoke (needs Postgres + seed) |
+| `bun run test:e2e:install` | Install Playwright chromium       |
 | `bun run db:generate`   | Generate Drizzle migrations               |
 | `bun run db:push`       | Push schema to the database               |
 | `bun run db:studio`     | Open Drizzle Studio                       |
@@ -122,6 +132,32 @@ src/
 > Note: the repository documentation, README, and code comments are in English.
 > The application UI itself is in Indonesian.
 
+## Docs & phasing
+
+Locked phasing (see [docs/phasing.md](./docs/phasing.md), issues
+[#11](https://github.com/katsugtgz/openbizcrm/issues/11) and
+[#17](https://github.com/katsugtgz/openbizcrm/issues/17)):
+
+| Phase | Scope | Status |
+| ----- | ----- | ------ |
+| P0 — Shell | auth, org switcher, nav, PWA manifest, core schema, seed | Done, gated by [#14](https://github.com/katsugtgz/openbizcrm/issues/14) |
+| P1 — Tracks | HRM, CRM+Projects, Finance, Collaboration (one review gate each) | In progress |
+| P2 — Landing + polish | Marketing landing ([#12](https://github.com/katsugtgz/openbizcrm/issues/12)) + PWA hardening | Done |
+| P3 — Heavy/infra | Jitsi Meet, WA scale-up ([#15](https://github.com/katsugtgz/openbizcrm/issues/15)), AI GA | Not started; must not block P1 |
+
+Deploy split (detail: [docs/infra-deploy.md](./docs/infra-deploy.md)):
+
+| Aspect | Cloudflare Pages | Vercel Hobby |
+| ------ | ---------------- | ------------ |
+| Role | **Prod** | **Demo only** |
+| Revenue use? | Yes | **No — Hobby ToS is non-commercial** |
+| Database | Neon Singapore (`DB_DRIVER=neon`) | Anything but the prod DB |
+| `AUTH_FAKE` | **Never `1`** | `1` allowed for demos |
+
+More: [review gates](./docs/review-gates.md), [WhatsApp
+rollout](./docs/whatsapp-rollout.md), [module
+spec](./docs/SPEC-shell-and-tracks.md).
+
 ## Roadmap
 
 - [x] Project skeleton (Next.js 16 + TypeScript + Tailwind v4 + shadcn/ui + Drizzle)
@@ -130,6 +166,14 @@ src/
 - [x] CRM + Projects track (pipeline, kanban, gantt, timesheet, quotations)
 - [x] Finance track (double-entry ledger, invoicing with PPN, AR/AP, budgeting, fixed assets, POS)
 - [x] Collaboration track (chat, cloud drive, forms, WhatsApp seam, AI assistant seam, 360 reports)
+- [x] Landing page (Indonesian marketing page, text-morph hero, disclaimer)
+- [x] Demo seed script (idempotent, env-guarded, all tracks)
+- [x] Review gates per track + seed coverage matrix
+- [x] WhatsApp notify/auto-reply/blast libraries + worker pacing (socket wiring still open)
+- [x] Infra decisions (Neon Singapore pin, Pages-vs-Vercel split, Ably escape hatch)
+- [x] Locked phasing P0–P3
+- [x] Penalty points, Ctrl+K palette, chat voice notes
+- [x] Money coverage gate (≥90%) + Playwright shell smoke
 - [ ] WhatsApp Baileys socket wiring (outbox contract + worker seam ready)
 - [ ] Jitsi Meet embed (self-host)
 - [ ] Production WhatsApp session + public AI gateway URL
