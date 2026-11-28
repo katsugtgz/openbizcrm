@@ -148,6 +148,39 @@ jobs:
           path: coverage/
           if-no-files-found: warn
 
+  money-gate:
+    name: Money coverage gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: 1.4.0
+
+      - name: Cache Bun
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+
+      - name: Setup Node 22 (Next must never run under the Bun runtime)
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # Pure money modules (payroll engine + reference tables, accounting
+      # engine) must stay >=90% on all four coverage metrics. No DB needed:
+      # DB-backed services stay in the global suite.
+      - name: Money coverage gate (>=90%)
+        run: bun run test:coverage:money
+
   build:
     name: Build
     runs-on: ubuntu-latest
@@ -236,3 +269,63 @@ jobs:
           echo "Server never responded"
           kill "$SERVER_PID"
           exit 1
+
+  e2e-playwright:
+    name: E2E Playwright smoke
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: openbizcrm
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/openbizcrm
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: 1.4.0
+
+      - name: Cache Bun
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+
+      - name: Setup Node 22 (Next must never run under the Bun runtime)
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Push schema to Postgres
+        run: bun run db:push
+
+      # Smoke uses the seeded org (seed-owner-1) — no org-create UI exists.
+      - name: Seed database
+        run: bun run db:seed
+
+      - name: Install Playwright chromium
+        run: npx --no-install playwright install --with-deps chromium
+
+      # webServer boots `next dev` under Node with AUTH_FAKE=1 (see
+      # e2e/playwright.config.ts).
+      - name: Playwright shell smoke
+        run: bun run test:e2e

@@ -1,6 +1,16 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { render, screen, within, fireEvent } from "@testing-library/react";
 import { setFakeUser } from "@/lib/auth/fake";
+
+// AppShell me-mount CommandPalette (useRouter) — sediakan stub router;
+// usePathname null = perilaku bailout Next tanpa konteks router.
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn() }),
+  usePathname: () => null,
+  redirect: (url: string) => {
+    throw new Error(`NEXT_REDIRECT;${url}`);
+  },
+}));
 
 /**
  * UI smoke checks against the public interface of the two new routes.
@@ -10,14 +20,56 @@ import { setFakeUser } from "@/lib/auth/fake";
 
 describe("landing page CTAs", () => {
   it("links Masuk to /login and dashboard CTA to /login (signed-out reachable)", async () => {
+    setFakeUser(null);
     const { default: Home } = await import("@/app/page");
-    render(<Home />);
+    // Async server component: call and await, then render the element.
+    render(await Home());
     const links = screen.getAllByRole("link", { name: "Masuk" });
     for (const link of links) {
       expect(link).toHaveAttribute("href", "/login");
     }
     const dashboard = screen.getByRole("link", { name: "Coba Dashboard" });
     expect(dashboard).toHaveAttribute("href", "/login");
+    const mulai = screen.getByRole("link", { name: "Mulai Gratis" });
+    expect(mulai).toHaveAttribute("href", "/login");
+  });
+
+  it("redirects a signed-in visitor to /dashboard", async () => {
+    setFakeUser({
+      id: "user_1",
+      email: "budi@contoh.co.id",
+      firstName: "Budi",
+      lastName: "Owner",
+      sessionId: "fake-session",
+    });
+    try {
+      const { default: Home } = await import("@/app/page");
+      await expect(Home()).rejects.toThrow("NEXT_REDIRECT");
+    } finally {
+      setFakeUser(null);
+    }
+  });
+
+  it("renders pricing comparison, FAQ, and the non-affiliation disclaimer in Indonesian", async () => {
+    setFakeUser(null);
+    const { default: Home } = await import("@/app/page");
+    render(await Home());
+    expect(
+      screen.getByText("Sumber terbuka · Buatan Indonesia"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Made in Indonesia/)).not.toBeInTheDocument();
+    // Pricing comparison vs Kolabo flat Rp500rb/bln.
+    expect(screen.getByText("Flat Rp500rb/bulan")).toBeInTheDocument();
+    // FAQ + footer disclaimer.
+    expect(
+      screen.getByText("Apakah OpenBizCRM terafiliasi dengan Kolabo?"),
+    ).toBeInTheDocument();
+    const footer = screen.getByRole("contentinfo");
+    expect(
+      within(footer).getByText(
+        /tidak terafiliasi dengan, didukung, atau disponsori oleh Kolabo maupun Langit Solutions/,
+      ),
+    ).toBeInTheDocument();
   });
 });
 
@@ -80,6 +132,7 @@ describe("app shell", () => {
       "Pelatihan",
       "LMS",
       "Penilaian 360",
+      "Poin Penalti",
       "Formulir",
       "Pengumuman",
       "Obrolan",
@@ -105,6 +158,11 @@ describe("app shell", () => {
       name: /Menu pengguna: Budi Owner/,
     });
     expect(menuTrigger).toBeInTheDocument();
+
+    // Command palette trigger ter-mount di header (#40)
+    expect(
+      screen.getByRole("button", { name: "Buka pencarian cepat (Ctrl+K)" }),
+    ).toBeInTheDocument();
 
     // Open the menu and assert the Keluar item exists
     // (cubic ui-smoke.test.tsx:92). fireEvent (no user-event dep): the radix
