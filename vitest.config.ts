@@ -15,7 +15,7 @@ export default defineConfig({
     // AUTH_FAKE=1 selects the in-memory session adapter (no WorkOS, no
     // "server-only"/next-headers graph) when tests import server modules.
     env: { AUTH_FAKE: "1" },
-    include: ["src/**/*.test.{ts,tsx}"],
+    include: ["src/**/*.test.{ts,tsx}", "scripts/**/*.test.ts"],
     exclude: ["node_modules/**", ".next/**", "coverage/**", "vitest.config.ts"],
     coverage: {
       provider: "v8",
