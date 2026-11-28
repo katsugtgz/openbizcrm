@@ -38,6 +38,10 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet";
+import {
+  CommandPalette,
+  CommandPaletteTrigger,
+} from "@/components/palette/command-palette";
 
 export interface ShellUser {
   name: string;
@@ -236,6 +240,7 @@ export function AppShell({
           </Sheet>
 
           <OrgSwitcher user={user} />
+          <CommandPaletteTrigger />
           <div className="ml-auto">
             <UserMenu user={user} />
           </div>
@@ -245,6 +250,7 @@ export function AppShell({
           <div className="mx-auto w-full max-w-6xl">{children}</div>
         </main>
       </div>
+      <CommandPalette />
     </div>
   );
 }
