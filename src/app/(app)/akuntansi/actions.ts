@@ -15,6 +15,7 @@ import {
   dispose,
   runMonthlyDepreciation,
 } from "@/lib/assets/service";
+import { setBudget } from "@/lib/budget/service";
 import { parseIDRInput } from "@/lib/money";
 
 export interface ActionResult {
@@ -216,5 +217,22 @@ export async function disposeAssetAction(
     return fail(error);
   }
   revalidatePath("/akuntansi/aset");
+  return { ok: true };
+}
+
+export async function setBudgetAction(
+  formData: FormData,
+): Promise<ActionResult> {
+  const { userId, orgId } = await requireSession();
+  try {
+    await setBudget(userId, orgId, {
+      accountId: String(formData.get("accountId") ?? ""),
+      period: String(formData.get("period") ?? ""),
+      amount: parseIDRInput(String(formData.get("amount") ?? "")),
+    });
+  } catch (error) {
+    return fail(error);
+  }
+  revalidatePath("/akuntansi/anggaran");
   return { ok: true };
 }
