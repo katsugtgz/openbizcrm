@@ -20,6 +20,10 @@ import { requireOrgRole } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
 import { currentState } from "@/lib/approval";
 import {
+  sendWaNotifyBatch,
+  type HrNotifyEvent,
+} from "@/lib/whatsapp/hr-notify";
+import {
   DEFAULT_WORKING_DAYS,
   computePayslip,
   type PayslipInput,
@@ -260,7 +264,7 @@ export async function runPayroll(
   // Atomik: insert run + seluruh slip + audit dalam satu transaksi —
   // crash di tengah loop me-rollback semuanya sehingga retry tidak
   // terblokir DUPLICATE_PERIOD oleh run parsial.
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     let run!: PayrollRun;
     try {
       [run] = await tx
@@ -304,6 +308,26 @@ export async function runPayroll(
     );
     return { run: payrollRun, payslips: rows };
   });
+
+  // Best-effort SETELAH commit (issue #21): notifikasi WA tidak boleh
+  // menggagalkan payroll yang sudah tersimpan. ponytail: jalan di request
+  // yang sama, satu transaksi enqueue per karyawan yang dikirimi; pindah ke
+  // after() (next/server) bila payroll besar terasa lambat.
+  try {
+    await sendWaNotifyBatch(
+      userId,
+      orgId,
+      selected.map((emp): HrNotifyEvent => ({
+        kind: "payroll_posted",
+        employeeId: emp.id,
+        year,
+        month,
+      })),
+    );
+  } catch (err) {
+    console.warn("[payroll] notifikasi WA slip gaji gagal:", err);
+  }
+  return result;
 }
 
 export async function getRun(

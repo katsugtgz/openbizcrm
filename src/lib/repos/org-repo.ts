@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { organizations, orgMemberships } from "@/db/schema";
 import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
+import { recordAudit } from "@/lib/repos/audit-repo";
 
 export type Organization = typeof organizations.$inferSelect;
 
@@ -57,4 +58,42 @@ export async function updateOrg(
     .returning();
   if (!org) throw new NotFoundError("Organisasi tidak ditemukan.");
   return org;
+}
+
+/** Status kill-switch notifikasi WA HR org-wide (issue #21). */
+export async function getOrgWaNotifyEnabled(orgId: string): Promise<boolean> {
+  const [org] = await db
+    .select({ waNotifyEnabled: organizations.waNotifyEnabled })
+    .from(organizations)
+    .where(eq(organizations.id, orgId))
+    .limit(1);
+  return org?.waNotifyEnabled ?? false;
+}
+
+/** Nyalakan/matikan notifikasi WA HR untuk seluruh org (admin ke atas). */
+export async function setOrgWaNotifyEnabled(
+  userId: string,
+  orgId: string,
+  enabled: boolean,
+): Promise<void> {
+  await requireOrgRole(userId, orgId, "admin");
+  await db.transaction(async (tx) => {
+    const [org] = await tx
+      .update(organizations)
+      .set({ waNotifyEnabled: enabled })
+      .where(eq(organizations.id, orgId))
+      .returning();
+    if (!org) throw new NotFoundError("Organisasi tidak ditemukan.");
+    await recordAudit(
+      {
+        orgId,
+        userId,
+        action: "org.wa_notify.update",
+        entity: "organization",
+        entityId: orgId,
+        metadata: { enabled },
+      },
+      tx,
+    );
+  });
 }

@@ -956,7 +956,8 @@ async function seed() {
     }
 
     // 3 karyawan: gaji pokok IDR plausibel + status pajak PPh 21. EMP-001
-    // ditaut ke user member (satu user = satu karyawan per org).
+    // ditaut ke user member (satu user = satu karyawan per org). phone +
+    // waNotifyOptIn (issue #21): EMP-003 tidak opt-in, jadi tidak dinotifikasi.
     const SEED_EMPLOYEES = [
       {
         employeeNo: "EMP-001",
@@ -968,6 +969,8 @@ async function seed() {
         baseSalary: 7_500_000,
         bankName: "BCA",
         bankAccount: "1234567890",
+        phone: "081234567801",
+        waNotifyOptIn: true,
         hireDate: "2024-01-15",
       },
       {
@@ -980,6 +983,8 @@ async function seed() {
         baseSalary: 6_500_000,
         bankName: "Mandiri",
         bankAccount: "8901234567",
+        phone: "081234567802",
+        waNotifyOptIn: true,
         hireDate: "2024-03-01",
       },
       {
@@ -992,6 +997,8 @@ async function seed() {
         baseSalary: 12_000_000,
         bankName: "BRI",
         bankAccount: "001234567890",
+        phone: "081234567803",
+        waNotifyOptIn: false,
         hireDate: "2023-06-01",
       },
     ];
@@ -1019,11 +1026,28 @@ async function seed() {
           baseSalary: e.baseSalary,
           bankName: e.bankName,
           bankAccount: e.bankAccount,
+          phone: e.phone,
+          waNotifyOptIn: e.waNotifyOptIn,
           hireDate: e.hireDate,
         })
         .onConflictDoNothing();
       preEmployeeNos.add(e.employeeNo);
       console.log(`+ employee ${e.employeeNo} ${e.name}`);
+    }
+    // Backfill baris demo pra-0035 (phone NULL): hanya yang nomornya masih
+    // kosong — nomor yang sudah diisi admin tidak pernah ditimpa.
+    for (const e of SEED_EMPLOYEES) {
+      const existing = preEmployees.find(
+        (row) => row.employeeNo === e.employeeNo,
+      );
+      if (!existing || existing.phone !== null) continue;
+      await tx
+        .update(employees)
+        .set({ phone: e.phone, waNotifyOptIn: e.waNotifyOptIn })
+        .where(and(eq(employees.id, existing.id), isNull(employees.phone)));
+      console.log(
+        `~ employee ${e.employeeNo} backfilled phone + wa_notify_opt_in`,
+      );
     }
     const employeeRows = await tx
       .select()

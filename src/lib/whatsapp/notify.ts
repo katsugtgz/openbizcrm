@@ -1,16 +1,18 @@
 /**
- * API notifikasi WhatsApp (stories 80-81): "slip gaji siap" + pengumuman.
+ * API notifikasi WhatsApp: "slip gaji siap" + pengumuman (stories 80-81),
+ * lalu "presensi terlambat" + "penalti dicatat" (issue #21).
  *
  * Lapisan servis tipis di atas enqueueWhatsappMessage — org-guard, cek
  * sesi connected, FIFO outbox, idempotent resolve, dan audit bernomor
  * samar (maskPhone) semuanya diwarisi dari ./service.ts tanpa duplikasi.
  *
- * WIRING (dilarang di scope ini — lihat docs/whatsapp-rollout.md):
- * payroll/service.ts runPayroll() dan review/service.ts createAnnouncement()
- * yang memanggil notify* di bawah setelah commit sukses.
+ * WIRING: tiga notifikasi HR (slip gaji, presensi terlambat, penalti)
+ * dipanggil lewat ./hr-notify.ts setelah commit sukses. Pengumuman belum
+ * di-wire — lihat docs/whatsapp-rollout.md.
  */
-import type { WhatsappOutboxRow } from "@/db/schema";
+import type { PenaltySeverity, WhatsappOutboxRow } from "@/db/schema";
 import { recordAudit } from "@/lib/repos/audit-repo";
+import { PENALTY_SEVERITY_LABEL } from "@/lib/penalty/validate";
 import { enqueueWhatsappMessage, maskPhone } from "./service";
 
 /** Batas penerima per panggilan notifyAnnouncement (proteksi typo massal). */
@@ -48,6 +50,36 @@ export function buildPayslipReadyMessage(input: {
   return (
     `${header}Halo ${input.employeeName.trim()}, slip gaji periode ` +
     `${input.periodLabel.trim()} sudah tersedia. Silakan cek aplikasi untuk detailnya.`
+  );
+}
+
+/** Bangun isi pesan "presensi terlambat" (issue #21) — MURNI. */
+export function buildLateAttendanceMessage(input: {
+  employeeName: string;
+  /** "YYYY-MM-DD" */
+  date: string;
+  companyName?: string;
+}): string {
+  const company = input.companyName?.trim();
+  const header = company ? `*${company}*\n` : "";
+  return `${header}Halo ${input.employeeName.trim()}, presensi masuk Anda tanggal ${input.date.trim()} tercatat terlambat.`;
+}
+
+/** Bangun isi pesan "penalti dicatat" (issue #21) — MURNI. */
+export function buildPenaltyIssuedMessage(input: {
+  employeeName: string;
+  severity: PenaltySeverity;
+  points: number;
+  reason: string;
+  companyName?: string;
+}): string {
+  const company = input.companyName?.trim();
+  const header = company ? `*${company}*\n` : "";
+  return (
+    `${header}Halo ${input.employeeName.trim()}, ada catatan pelanggaran baru untuk Anda.\n` +
+    `Tingkat: ${PENALTY_SEVERITY_LABEL[input.severity]}\n` +
+    `Poin: ${input.points}\n` +
+    `Alasan: ${input.reason.trim()}`
   );
 }
 
@@ -89,6 +121,61 @@ export async function notifyPayslipReady(
   return enqueueWhatsappMessage(userId, orgId, {
     phone: normalizePhone(input.phone),
     message: buildPayslipReadyMessage(input),
+  });
+}
+
+/**
+ * Notifikasi 1:1 "presensi terlambat" (issue #21). Melempar bila nomor
+ * invalid atau field wajib kosong (sesi belum connected ditolak enqueue).
+ */
+export async function notifyLateAttendance(
+  userId: string,
+  orgId: string,
+  input: {
+    phone: string;
+    employeeName: string;
+    /** "YYYY-MM-DD" */
+    date: string;
+    companyName?: string;
+  },
+): Promise<WhatsappOutboxRow> {
+  if (!isValidPhone(input.phone)) {
+    throw new Error("Nomor WhatsApp karyawan tidak valid.");
+  }
+  if (!input.employeeName.trim() || !input.date.trim()) {
+    throw new Error("Nama karyawan dan tanggal presensi wajib diisi.");
+  }
+  return enqueueWhatsappMessage(userId, orgId, {
+    phone: normalizePhone(input.phone),
+    message: buildLateAttendanceMessage(input),
+  });
+}
+
+/**
+ * Notifikasi 1:1 "penalti dicatat" (issue #21). Melempar bila nomor
+ * invalid atau field wajib kosong (sesi belum connected ditolak enqueue).
+ */
+export async function notifyPenaltyIssued(
+  userId: string,
+  orgId: string,
+  input: {
+    phone: string;
+    employeeName: string;
+    severity: PenaltySeverity;
+    points: number;
+    reason: string;
+    companyName?: string;
+  },
+): Promise<WhatsappOutboxRow> {
+  if (!isValidPhone(input.phone)) {
+    throw new Error("Nomor WhatsApp karyawan tidak valid.");
+  }
+  if (!input.employeeName.trim() || !input.reason.trim()) {
+    throw new Error("Nama karyawan dan alasan pelanggaran wajib diisi.");
+  }
+  return enqueueWhatsappMessage(userId, orgId, {
+    phone: normalizePhone(input.phone),
+    message: buildPenaltyIssuedMessage(input),
   });
 }
 

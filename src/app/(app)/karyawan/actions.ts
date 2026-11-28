@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
+import { setOrgWaNotifyEnabled } from "@/lib/repos/org-repo";
 import {
   createEmployee,
   updateEmployee,
@@ -61,6 +62,9 @@ function parseInput(formData: FormData): EmployeeInput {
     hireDate: String(formData.get("hireDate") ?? "") || null,
     bankName: String(formData.get("bankName") ?? "").trim() || null,
     bankAccount: String(formData.get("bankAccount") ?? "").trim() || null,
+    phone: String(formData.get("phone") ?? "").trim() || null,
+    // Checkbox dikirim "on" bila dicentang dan tidak dikirim bila kosong.
+    waNotifyOptIn: formData.get("waNotifyOptIn") === "on",
     // Select selalu mengirim nilai eksplisit ("" = tanpa tautan).
     linkedUserId: String(formData.get("linkedUserId") ?? "").trim() || null,
   };
@@ -110,5 +114,24 @@ export async function updateEmployeeAction(formData: FormData): Promise<void> {
   revalidatePath("/karyawan");
   redirect(
     `/karyawan?ok=${encodeURIComponent(`Data ${input.name} diperbarui.`)}`,
+  );
+}
+
+/** Kill-switch notifikasi WA HR org-wide (admin ke atas). */
+export async function toggleOrgWaNotifyAction(
+  formData: FormData,
+): Promise<void> {
+  const { userId, orgId } = await requireSession();
+  const enabled = formData.get("waNotifyEnabled") === "true";
+  try {
+    await setOrgWaNotifyEnabled(userId, orgId, enabled);
+  } catch (error) {
+    redirect(
+      `/karyawan?error=${encodeURIComponent(safeRedirectError(error, "Gagal mengubah notifikasi WA HR."))}`,
+    );
+  }
+  revalidatePath("/karyawan");
+  redirect(
+    `/karyawan?ok=${encodeURIComponent(`Notifikasi WA HR ${enabled ? "diaktifkan" : "dinonaktifkan"}.`)}`,
   );
 }

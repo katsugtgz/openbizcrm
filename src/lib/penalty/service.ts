@@ -14,6 +14,7 @@ import {
 } from "@/db/schema";
 import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
+import { sendWaNotify } from "@/lib/whatsapp/hr-notify";
 import {
   assertPenaltyNote,
   assertPenaltyPoints,
@@ -81,6 +82,20 @@ export async function issuePenalty(
       points: input.points,
     },
   });
+
+  // Best-effort setelah penalti tercatat (issue #21): notifikasi WA tidak
+  // boleh menggagalkan pencatatan yang sudah sukses.
+  try {
+    await sendWaNotify(userId, orgId, {
+      kind: "penalty_issued",
+      employeeId: employee.id,
+      severity,
+      points: input.points,
+      reason,
+    });
+  } catch (err) {
+    console.warn("[penalty] notifikasi WA penalti gagal:", err);
+  }
   return row;
 }
 

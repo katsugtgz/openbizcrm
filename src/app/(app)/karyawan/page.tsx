@@ -9,7 +9,9 @@ import {
   listEmployees,
 } from "@/lib/repos/hrm-repo";
 import { formatIDR } from "@/lib/money";
+import { getOrgWaNotifyEnabled } from "@/lib/repos/org-repo";
 import { KaryawanToasts } from "./toasts";
+import { toggleOrgWaNotifyAction } from "./actions";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -110,6 +112,24 @@ async function EmployeeTable({ orgId, showSalary }: { orgId: string; showSalary:
   );
 }
 
+/** Kill-switch notifikasi WA HR org-wide; hanya dirender untuk admin. */
+async function OrgWaNotifyToggle({ orgId }: { orgId: string }) {
+  const enabled = await getOrgWaNotifyEnabled(orgId);
+  return (
+    <form action={toggleOrgWaNotifyAction}>
+      {/* Nilai tujuan, bukan status sekarang: satu klik membalik. */}
+      <input
+        type="hidden"
+        name="waNotifyEnabled"
+        value={enabled ? "false" : "true"}
+      />
+      <Button type="submit" variant="outline" size="sm">
+        Notifikasi WA HR: {enabled ? "Aktif" : "Nonaktif"}
+      </Button>
+    </form>
+  );
+}
+
 function TableSkeleton() {
   return (
     <Card>
@@ -150,9 +170,12 @@ export default async function KaryawanPage({
             Kelola data karyawan, status, dan gaji pokok.
           </p>
         </div>
-        <Button asChild>
-          <Link href="/karyawan/baru">Tambah Karyawan</Link>
-        </Button>
+        <div className="flex items-center gap-2">
+          {hasRole(role, "admin") && <OrgWaNotifyToggle orgId={orgId} />}
+          <Button asChild>
+            <Link href="/karyawan/baru">Tambah Karyawan</Link>
+          </Button>
+        </div>
       </div>
       <Suspense fallback={<TableSkeleton />}>
         <EmployeeTable orgId={orgId} showSalary={hasRole(role, "admin")} />
