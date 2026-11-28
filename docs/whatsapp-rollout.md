@@ -82,6 +82,94 @@ regex rusak tidak pernah cocok — fail-closed). Prioritas kecil menang.
 - Penegakan di **worker drain** (`drainOutbox` opts `minIntervalMs` /
   `maxMessagesPerDrain`), bukan saat antre — `sendBlast` hanya mengantre
   cepat. Menjalankan worker tanpa pacing saat blast = pelanggaran ban-risk.
+- `bun run wa:worker` selalu memakai pacing `WA_MIN_INTERVAL_MS` (bawaan
+  3000ms) pada transport `baileys` (lihat "Menjalankan worker").
+
+## Menjalankan worker (issue #22)
+
+`bun run wa:worker` menjalankan `src/lib/whatsapp/worker.ts` di luar proses
+Next.js. Worker menguras outbox tiap 5 detik. Pada transport `baileys`, worker
+juga membuka satu socket Baileys per org (`src/lib/whatsapp/baileys.ts`).
+Route Next.js tidak mengimpor kedua file itu, jadi modul `baileys` tidak masuk
+ke bundle aplikasi.
+
+| Variabel | Diperlukan | Isi |
+| --- | --- | --- |
+| `WORKER_USER_ID` | Selalu | UUID user internal. Harus anggota dari setiap org yang diurus, karena mutasi sesi dan outbox dijaga per org. |
+| `WORKER_ORG_ID` atau `WORKER_ORG_IDS` | Selalu | UUID org internal. `WORKER_ORG_IDS` dipisah koma. |
+| `WA_AUTH_DIR` | Transport `baileys` | Folder induk creds. Worker menyimpan satu folder per org di bawahnya. |
+| `WA_TRANSPORT` | Tidak | `baileys` atau `stub`. Kosong berarti otomatis. |
+| `WA_MIN_INTERVAL_MS` | Tidak | Jeda minimal antar-kirim dalam ms. Bawaan 3000. Nilai 0, negatif, atau bukan angka kembali ke bawaan. |
+
+### Memilih transport
+
+| `NODE_ENV` | `WA_TRANSPORT` | `WA_AUTH_DIR` | Hasil |
+| --- | --- | --- | --- |
+| development | kosong | kosong | `stub` |
+| development | kosong | diisi | `baileys` |
+| development | `stub` | apa pun | `stub` |
+| development | `baileys` | apa pun | `baileys` |
+| lainnya atau kosong | `baileys` atau kosong | apa pun | `baileys` |
+| lainnya atau kosong | `stub` | apa pun | worker menolak start |
+| apa pun | nilai lain | apa pun | worker menolak start |
+
+`stub` menandai setiap pesan `sent` tanpa mengirim. Karena itu stub hanya sah
+dengan `NODE_ENV=development`. Bun tidak mengisi `NODE_ENV` untuk `bun run`,
+jadi perintah stub harus menyetelnya sendiri.
+
+```bash
+# Dry-run: pesan ditandai sent tanpa terkirim.
+NODE_ENV=development bun run wa:worker
+
+# Socket nyata di mesin dev. Pakai nomor uji, bukan nomor bisnis.
+WA_TRANSPORT=baileys WA_AUTH_DIR="$HOME/.openbizcrm/wa" bun run wa:worker
+
+# Produksi.
+NODE_ENV=production WA_AUTH_DIR=/var/lib/openbizcrm/wa bun run wa:worker
+```
+
+### Sambung pertama
+
+1. Isi `WORKER_USER_ID` dan org, lalu jalankan worker. Setiap org tanpa creds
+   mendapat QR. Status sesi berubah dari `disconnected` ke `qr`, dan payload
+   QR tersimpan di `whatsapp_sessions.qr_code`.
+2. Selama belum dipindai, Baileys memunculkan QR baru tiap 20 detik. Worker
+   menulis payload baru tanpa mengubah status (`updateSessionQr`).
+3. Setelah dipindai, status menjadi `connecting` lalu `connected`, dan
+   `whatsapp_sessions.phone` terisi nomor akun.
+4. `creds.json` di `WA_AUTH_DIR/<orgId>` menyimpan sesi. Start berikutnya
+   tersambung tanpa QR.
+
+Belum ada halaman atau route untuk menampilkan QR. Saat ini QR dibaca langsung
+dari tabel `whatsapp_sessions`.
+
+### Putus dan sambung ulang
+
+- `connection: close` menandai socket tidak tersedia seketika. Sender
+  mengembalikan `Socket WhatsApp terputus.` tanpa menyentuh socket, dan baris
+  outbox dicoba lagi. Status sesi menjadi `disconnected`.
+- Sambung ulang memakai backoff 1, 2, 4, 8 detik dan seterusnya, dibatasi 60
+  detik. Hitungan direset setelah tersambung.
+- Retry outbox memakai backoff sendiri: 10, 20, 40, 60 detik sebelum percobaan
+  ke-2 sampai ke-5. Tanpa itu, socket yang mati 25 detik menghabiskan seluruh
+  5 percobaan.
+- `loggedOut` (401) tidak disambung ulang. Hapus `WA_AUTH_DIR/<orgId>` lalu
+  restart worker untuk mendapat QR baru.
+- `connectionReplaced` (440) tidak disambung ulang. Penyebabnya creds yang
+  sama dipakai proses lain, jadi jalankan paling banyak satu worker per org.
+
+### Menghentikan worker
+
+`SIGINT` dan `SIGTERM` menghentikan drain setelah kiriman yang sedang
+berjalan selesai, menutup socket tanpa logout, dan menyetel status sesi ke
+`disconnected`. Creds tetap tersimpan.
+
+### Yang belum tercakup
+
+- Tidak ada uji dengan socket WhatsApp sungguhan. Unit test memakai socket
+  palsu.
+- Folder creds di mesin dev harus berada di luar repo atau masuk
+  `.gitignore` sendiri.
 
 ## Followup wiring (di luar scope impl-wa)
 
@@ -96,10 +184,11 @@ regex rusak tidak pernah cocok — fail-closed). Prioritas kecil menang.
 - **Wiring pengumuman**: `src/lib/review/service.ts` `createAnnouncement()`
   memanggil `notifyAnnouncement` (daftar nomor staf — sumber sama seperti di
   atas).
-- **Wiring socket**: proses Baileys (terpisah, out-of-scope) memanggil
+- **Wiring socket**: SELESAI (issue #22). Worker memanggil
   `findAutoReply(orgId, teks)` untuk pesan masuk dan mengantrekan balasan
-  lewat `enqueueWhatsappMessage`; HTTP/API-route untuk notify bila dibutuhkan
-  (`src/app/api/…` di luar kepemilikan scope ini).
+  lewat `enqueueWhatsappMessage` (lihat "Menjalankan worker"). Route untuk
+  menampilkan QR dan memutuskan sesi dari UI belum ada (`src/app/api/…` di
+  luar kepemilikan scope ini).
 - **Idempotensi notify**: `notify*` mengandalkan pemanggil ("panggil sekali
   per event"); kunci dedupe kolom `dedupe_key` di outbox adalah followup bila
   dibutuhkan.
