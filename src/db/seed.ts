@@ -2,9 +2,14 @@ import "dotenv/config";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
+  accounts,
   announcements,
+  attendances,
   auditLogs,
   branches,
+  chatConversationMembers,
+  chatConversations,
+  chatMessages,
   courseCompletions,
   courseMaterials,
   courses,
@@ -14,8 +19,21 @@ import {
   crmDeals,
   crmPipelines,
   crmStages,
+  departments,
+  driveFiles,
+  driveFolders,
+  employees,
+  invoiceItems,
+  invoices,
+  journalEntries,
+  journalLines,
+  leaveBalances,
+  leaveRequests,
   organizations,
   orgMemberships,
+  payrollRuns,
+  payslips,
+  positions,
   projects,
   reviewAssignments,
   reviewForms,
@@ -26,6 +44,7 @@ import {
   timesheets,
   users,
 } from "@/db/schema";
+import { computePayslip } from "@/lib/payroll/engine";
 import { DEFAULT_STAGE_NAMES } from "@/lib/repos/crm-repo";
 
 const ORG_NAME = "PT Contoh Sejahtera";
@@ -889,6 +908,582 @@ async function seed() {
             .where(eq(reviewAssignments.id, selfAssignment[0].id));
           console.log("+ review response (self, submitted)");
         }
+      }
+    }
+
+    // ----- HRM penuh: departments, positions, employees, presensi, cuti, payroll -----
+    const DAY_MS = 86_400_000;
+    const seedNow = Date.now();
+    // Hari kalender UTC "YYYY-MM-DD" untuk kolom date.
+    const dayISO = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+    const branchRows = await tx
+      .select()
+      .from(branches)
+      .where(eq(branches.orgId, org.id));
+    const mainBranch =
+      branchRows.find((b) => b.name === "Kantor Pusat") ?? branchRows[0];
+
+    // Departments + positions: tanpa unique DB, guard by name dalam lock.
+    const existingDepts = await tx
+      .select()
+      .from(departments)
+      .where(eq(departments.orgId, org.id));
+    const deptByName = new Map(existingDepts.map((d) => [d.name, d]));
+    for (const name of ["Operasional", "Keuangan"]) {
+      if (deptByName.has(name)) continue;
+      const [row] = await tx
+        .insert(departments)
+        .values({ orgId: org.id, name })
+        .returning();
+      deptByName.set(name, row);
+      console.log(`+ department ${name}`);
+    }
+    const existingPositions = await tx
+      .select()
+      .from(positions)
+      .where(eq(positions.orgId, org.id));
+    const positionByName = new Map(existingPositions.map((p) => [p.name, p]));
+    for (const name of ["Staff", "Supervisor"]) {
+      if (positionByName.has(name)) continue;
+      const [row] = await tx
+        .insert(positions)
+        .values({ orgId: org.id, name })
+        .returning();
+      positionByName.set(name, row);
+      console.log(`+ position ${name}`);
+    }
+
+    // 3 karyawan: gaji pokok IDR plausibel + status pajak PPh 21. EMP-001
+    // ditaut ke user member (satu user = satu karyawan per org).
+    const SEED_EMPLOYEES = [
+      {
+        employeeNo: "EMP-001",
+        name: "Andi Member",
+        linkMember: true,
+        department: "Operasional",
+        position: "Staff",
+        taxStatus: "TK0" as const,
+        baseSalary: 7_500_000,
+        bankName: "BCA",
+        bankAccount: "1234567890",
+        hireDate: "2024-01-15",
+      },
+      {
+        employeeNo: "EMP-002",
+        name: "Dewi Lestari",
+        linkMember: false,
+        department: "Operasional",
+        position: "Staff",
+        taxStatus: "TK0" as const,
+        baseSalary: 6_500_000,
+        bankName: "Mandiri",
+        bankAccount: "8901234567",
+        hireDate: "2024-03-01",
+      },
+      {
+        employeeNo: "EMP-003",
+        name: "Rudi Hartono",
+        linkMember: false,
+        department: "Keuangan",
+        position: "Supervisor",
+        taxStatus: "KI1" as const,
+        baseSalary: 12_000_000,
+        bankName: "BRI",
+        bankAccount: "001234567890",
+        hireDate: "2023-06-01",
+      },
+    ];
+    // Guard JS by employeeNo: DB lama belum punya employees_org_no_unique
+    // (migrasi 0029) sehingga ON CONFLICT bertarget abort; guard dalam
+    // advisory lock + DO NOTHING telanjang sebagai backstop.
+    const preEmployees = await tx
+      .select()
+      .from(employees)
+      .where(eq(employees.orgId, org.id));
+    const preEmployeeNos = new Set(preEmployees.map((e) => e.employeeNo));
+    for (const e of SEED_EMPLOYEES) {
+      if (preEmployeeNos.has(e.employeeNo)) continue;
+      await tx
+        .insert(employees)
+        .values({
+          orgId: org.id,
+          branchId: mainBranch.id,
+          userId: e.linkMember ? (member[0]?.id ?? null) : null,
+          departmentId: deptByName.get(e.department)!.id,
+          positionId: positionByName.get(e.position)!.id,
+          employeeNo: e.employeeNo,
+          name: e.name,
+          taxStatus: e.taxStatus,
+          baseSalary: e.baseSalary,
+          bankName: e.bankName,
+          bankAccount: e.bankAccount,
+          hireDate: e.hireDate,
+        })
+        .onConflictDoNothing();
+      preEmployeeNos.add(e.employeeNo);
+      console.log(`+ employee ${e.employeeNo} ${e.name}`);
+    }
+    const employeeRows = await tx
+      .select()
+      .from(employees)
+      .where(eq(employees.orgId, org.id));
+    const employeeByNo = new Map(employeeRows.map((e) => [e.employeeNo, e]));
+
+    // Presensi: unik (employee, date) → onConflictDoNothing aman.
+    const SEED_ATTENDANCE = [
+      {
+        no: "EMP-001",
+        dayOffset: 1,
+        status: "ontime" as const,
+        method: "gps" as const,
+        overtimeMinutes: 0,
+      },
+      {
+        no: "EMP-001",
+        dayOffset: 2,
+        status: "ontime" as const,
+        method: "wifi" as const,
+        overtimeMinutes: 0,
+      },
+      {
+        no: "EMP-002",
+        dayOffset: 1,
+        status: "late" as const,
+        method: "gps" as const,
+        overtimeMinutes: 60,
+      },
+    ];
+    for (const a of SEED_ATTENDANCE) {
+      const day = dayISO(seedNow - a.dayOffset * DAY_MS);
+      await tx
+        .insert(attendances)
+        .values({
+          orgId: org.id,
+          employeeId: employeeByNo.get(a.no)!.id,
+          date: day,
+          checkInAt: new Date(
+            `${day}T${a.status === "late" ? "02:15:00" : "01:00:00"}Z`,
+          ),
+          checkOutAt: new Date(`${day}T10:00:00Z`),
+          method: a.method,
+          status: a.status,
+          overtimeMinutes: a.overtimeMinutes,
+          notes: "Seed presensi",
+        })
+        .onConflictDoNothing({
+          target: [attendances.employeeId, attendances.date],
+        });
+      console.log(`+ attendance ${a.no} ${day} (${a.status})`);
+    }
+
+    // Saldo cuti tahun berjalan + 1 pengajuan cuti.
+    const seedYear = new Date(seedNow).getUTCFullYear();
+    for (const e of employeeRows) {
+      await tx
+        .insert(leaveBalances)
+        .values({
+          orgId: org.id,
+          employeeId: e.id,
+          year: seedYear,
+          cutiRemaining: 12,
+          izinRemaining: 12,
+        })
+        .onConflictDoNothing({
+          target: [leaveBalances.employeeId, leaveBalances.year],
+        });
+    }
+    console.log(`+ leave balances ${seedYear} (${employeeRows.length})`);
+    const leaveStart = dayISO(seedNow + 7 * DAY_MS);
+    const leaveEnd = dayISO(seedNow + 9 * DAY_MS);
+    const emp2 = employeeByNo.get("EMP-002")!;
+    const existingLeave = await tx
+      .select()
+      .from(leaveRequests)
+      .where(eq(leaveRequests.orgId, org.id));
+    if (
+      !existingLeave.some(
+        (r) =>
+          r.employeeId === emp2.id &&
+          r.startDate === leaveStart &&
+          r.type === "cuti",
+      )
+    ) {
+      await tx.insert(leaveRequests).values({
+        orgId: org.id,
+        employeeId: emp2.id,
+        type: "cuti",
+        startDate: leaveStart,
+        endDate: leaveEnd,
+        reason: "Libur keluarga ke Yogyakarta",
+      });
+      console.log(`+ leave request cuti ${leaveStart}..${leaveEnd}`);
+    }
+
+    // Payroll: 1 run draft periode berjalan + slip per karyawan. Breakdown
+    // dihitung engine asli (TER PPh 21 + BPJS) supaya konsisten dengan app.
+    const seedMonth = new Date(seedNow).getUTCMonth() + 1;
+    let [payrun] = await tx
+      .select()
+      .from(payrollRuns)
+      .where(
+        and(
+          eq(payrollRuns.orgId, org.id),
+          eq(payrollRuns.year, seedYear),
+          eq(payrollRuns.month, seedMonth),
+        ),
+      )
+      .limit(1);
+    if (!payrun) {
+      [payrun] = await tx
+        .insert(payrollRuns)
+        .values({
+          orgId: org.id,
+          year: seedYear,
+          month: seedMonth,
+          status: "draft",
+          createdBy: owner.id,
+        })
+        .onConflictDoNothing()
+        .returning();
+      if (!payrun) {
+        [payrun] = await tx
+          .select()
+          .from(payrollRuns)
+          .where(
+            and(
+              eq(payrollRuns.orgId, org.id),
+              eq(payrollRuns.year, seedYear),
+              eq(payrollRuns.month, seedMonth),
+            ),
+          )
+          .limit(1);
+      }
+      console.log(`+ payroll run ${seedYear}-${seedMonth} (draft)`);
+    }
+    if (payrun) {
+      for (const e of employeeRows) {
+        const breakdown = computePayslip({
+          employeeId: e.id,
+          name: e.name,
+          taxStatus: e.taxStatus,
+          baseSalary: e.baseSalary,
+          unpaidLeaveDays: 0,
+          weekdayOvertimeHours: e.employeeNo === "EMP-002" ? 2 : 0,
+          restdayOvertimeHours: 0,
+          monthsWorked: 12,
+          includeThr: false,
+        });
+        await tx
+          .insert(payslips)
+          .values({
+            orgId: org.id,
+            runId: payrun.id,
+            employeeId: e.id,
+            breakdown,
+            netAmount: breakdown.net,
+          })
+          .onConflictDoNothing({
+            target: [payslips.runId, payslips.employeeId],
+          });
+      }
+      console.log(`+ payslips (${employeeRows.length})`);
+    }
+
+    // ----- Finance minimal: CoA + jurnal balanced + invoice -----
+    // Kode akun = kode kanonik yang dipakai service (invoicing/accounting):
+    // invoice draft seed tetap bisa dikirim (send) lewat app.
+    const SEED_COA = [
+      { code: "1-1000", name: "Kas", type: "asset" as const },
+      { code: "1-1100", name: "Bank BCA", type: "asset" as const },
+      { code: "1-1300", name: "Piutang Usaha", type: "asset" as const },
+      { code: "2-2000", name: "PPN Keluaran", type: "liability" as const },
+      { code: "3-1000", name: "Modal", type: "equity" as const },
+      { code: "4-1000", name: "Pendapatan Jasa", type: "revenue" as const },
+      { code: "5-1000", name: "Beban Gaji", type: "expense" as const },
+      { code: "5-2000", name: "Beban Operasional", type: "expense" as const },
+    ];
+    for (const a of SEED_COA) {
+      await tx
+        .insert(accounts)
+        .values({ orgId: org.id, ...a })
+        .onConflictDoNothing({
+          target: [accounts.orgId, accounts.code],
+        });
+      console.log(`+ account ${a.code} ${a.name}`);
+    }
+    const accountRows = await tx
+      .select()
+      .from(accounts)
+      .where(eq(accounts.orgId, org.id));
+    const accountByCode = new Map(accountRows.map((a) => [a.code, a]));
+
+    // Jurnal kas #1, balanced: Dr Kas 5jt / Cr Pendapatan Jasa 5jt.
+    let [entry] = await tx
+      .select()
+      .from(journalEntries)
+      .where(
+        and(
+          eq(journalEntries.orgId, org.id),
+          eq(journalEntries.entryNumber, 1),
+        ),
+      )
+      .limit(1);
+    if (!entry) {
+      [entry] = await tx
+        .insert(journalEntries)
+        .values({
+          orgId: org.id,
+          entryNumber: 1,
+          date: dayISO(seedNow),
+          description: "Penerimaan kas jasa konsultasi",
+          status: "posted",
+          source: "manual",
+          paymentMethod: "cash",
+          createdBy: owner.id,
+          postedAt: new Date(seedNow),
+        })
+        .onConflictDoNothing()
+        .returning();
+      if (!entry) {
+        [entry] = await tx
+          .select()
+          .from(journalEntries)
+          .where(
+            and(
+              eq(journalEntries.orgId, org.id),
+              eq(journalEntries.entryNumber, 1),
+            ),
+          )
+          .limit(1);
+      }
+      console.log("+ journal entry #1 (posted, balanced)");
+    }
+    if (entry) {
+      const entryLines = await tx
+        .select()
+        .from(journalLines)
+        .where(eq(journalLines.entryId, entry.id))
+        .limit(1);
+      if (entryLines.length === 0) {
+        await tx.insert(journalLines).values([
+          {
+            orgId: org.id,
+            entryId: entry.id,
+            accountId: accountByCode.get("1-1000")!.id,
+            debit: 5_000_000,
+            credit: 0,
+            description: "Kas masuk",
+          },
+          {
+            orgId: org.id,
+            entryId: entry.id,
+            accountId: accountByCode.get("4-1000")!.id,
+            debit: 0,
+            credit: 5_000_000,
+            description: "Pendapatan jasa",
+          },
+        ]);
+        console.log("+ journal lines #1 (Dr 5jt = Cr 5jt)");
+      }
+    }
+
+    // Invoice draft (konsisten app: draft belum punya jurnal; PPN 11% pas:
+    // 10jt + 1,1jt = 11,1jt).
+    let [invoice] = await tx
+      .select()
+      .from(invoices)
+      .where(
+        and(
+          eq(invoices.orgId, org.id),
+          eq(invoices.invoiceNumber, "INV-001"),
+        ),
+      )
+      .limit(1);
+    if (!invoice) {
+      [invoice] = await tx
+        .insert(invoices)
+        .values({
+          orgId: org.id,
+          invoiceNumber: "INV-001",
+          companyId: mainCompanyId,
+          contactId: contactByName.get("Rina Sales")!.id,
+          status: "draft",
+          issueDate: dayISO(seedNow),
+          dueDate: dayISO(seedNow + 30 * DAY_MS),
+          taxPct: 11,
+          subtotal: 10_000_000,
+          taxAmount: 1_100_000,
+          total: 11_100_000,
+          notes: "Jasa implementasi POS tahap 1",
+          createdBy: owner.id,
+        })
+        .onConflictDoNothing()
+        .returning();
+      if (!invoice) {
+        [invoice] = await tx
+          .select()
+          .from(invoices)
+          .where(
+            and(
+              eq(invoices.orgId, org.id),
+              eq(invoices.invoiceNumber, "INV-001"),
+            ),
+          )
+          .limit(1);
+      }
+      console.log("+ invoice INV-001 (draft, Rp11,1jt)");
+    }
+    if (invoice) {
+      const invItems = await tx
+        .select()
+        .from(invoiceItems)
+        .where(eq(invoiceItems.invoiceId, invoice.id))
+        .limit(1);
+      if (invItems.length === 0) {
+        await tx.insert(invoiceItems).values([
+          {
+            orgId: org.id,
+            invoiceId: invoice.id,
+            description: "Jasa implementasi POS tahap 1",
+            qty: 1,
+            unitPrice: 10_000_000,
+            lineTotal: 10_000_000,
+          },
+        ]);
+        console.log("+ invoice item INV-001");
+      }
+    }
+
+    // ----- Collaboration minimal: chat + drive -----
+    const [admin] = await tx
+      .select()
+      .from(users)
+      .where(eq(users.workosUserId, "seed-admin-1"))
+      .limit(1);
+    let [convo] = await tx
+      .select()
+      .from(chatConversations)
+      .where(
+        and(
+          eq(chatConversations.orgId, org.id),
+          eq(chatConversations.name, "Umum"),
+        ),
+      )
+      .limit(1);
+    if (!convo) {
+      [convo] = await tx
+        .insert(chatConversations)
+        .values({
+          orgId: org.id,
+          kind: "group",
+          name: "Umum",
+          createdBy: owner.id,
+        })
+        .returning();
+      console.log("+ chat conversation Umum");
+    }
+    if (convo) {
+      for (const u of [owner, admin, member[0] ?? owner]) {
+        await tx
+          .insert(chatConversationMembers)
+          .values({
+            conversationId: convo.id,
+            orgId: org.id,
+            userId: u.id,
+          })
+          .onConflictDoNothing({
+            target: [
+              chatConversationMembers.conversationId,
+              chatConversationMembers.userId,
+            ],
+          });
+      }
+      console.log("+ chat members (3)");
+      // Guard by body (pola crm activities): client_msg_id tidak ditulis
+      // karena DB lama belum punya kolomnya; NULL = pengirim lama (sah
+      // per skema) dan guard isi tetap idempoten di semua state migrasi.
+      const SEED_CHAT = [
+        {
+          user: owner,
+          body: "Selamat datang di channel Umum! Gunakan ruang ini untuk koordinasi harian.",
+        },
+        {
+          user: member[0] ?? owner,
+          body: "Siap! Update PRJ-001: halaman Beranda sudah 80%.",
+        },
+        {
+          user: admin,
+          body: "Jangan lupa isi presensi sebelum jam 9 ya.",
+        },
+      ];
+      const existingMsgs = await tx
+        .select({ body: chatMessages.body })
+        .from(chatMessages)
+        .where(eq(chatMessages.conversationId, convo.id));
+      const existingBodies = new Set(existingMsgs.map((m) => m.body));
+      for (const m of SEED_CHAT) {
+        if (existingBodies.has(m.body)) continue;
+        // SQL mentah kolom eksplisit: builder Drizzle selalu menyertakan
+        // client_msg_id (tak ada di DB lama) walau tak diisi. Kolom yang
+        // disebut ada di semua state migrasi; client_msg_id NULL = sah.
+        await tx.execute(sql`
+          INSERT INTO chat_messages (conversation_id, org_id, user_id, body)
+          VALUES (${convo.id}, ${org.id}, ${m.user.id}, ${m.body})
+          ON CONFLICT DO NOTHING
+        `);
+        existingBodies.add(m.body);
+      }
+      console.log("+ chat messages (3)");
+    }
+
+    let [driveFolder] = await tx
+      .select()
+      .from(driveFolders)
+      .where(
+        and(
+          eq(driveFolders.orgId, org.id),
+          isNull(driveFolders.parentId),
+          eq(driveFolders.name, "Dokumen Umum"),
+        ),
+      )
+      .limit(1);
+    if (!driveFolder) {
+      [driveFolder] = await tx
+        .insert(driveFolders)
+        .values({
+          orgId: org.id,
+          parentId: null,
+          name: "Dokumen Umum",
+          createdBy: owner.id,
+        })
+        .returning();
+      console.log("+ drive folder Dokumen Umum");
+    }
+    if (driveFolder) {
+      // key unik global → namespaced org.
+      const fileKey = `seed/${org.id}/sop-kerja.txt`;
+      const [existingFile] = await tx
+        .select()
+        .from(driveFiles)
+        .where(eq(driveFiles.key, fileKey))
+        .limit(1);
+      if (!existingFile) {
+        await tx
+          .insert(driveFiles)
+          .values({
+            orgId: org.id,
+            folderId: driveFolder.id,
+            key: fileKey,
+            fileName: "SOP Kerja.txt",
+            mimeType: "text/plain",
+            sizeBytes: 128,
+            uploadedBy: owner.id,
+            status: "confirmed",
+            confirmedAt: new Date(seedNow),
+          })
+          .onConflictDoNothing({ target: driveFiles.key });
+        console.log("+ drive file SOP Kerja.txt");
       }
     }
   });
