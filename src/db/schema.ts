@@ -217,6 +217,56 @@ export const employees = pgTable(
   ],
 );
 
+/** employee_penalties.severity: bobot pelanggaran (SPEC #25). */
+export const penaltySeverityEnum = pgEnum("penalty_severity", [
+  "ringan",
+  "sedang",
+  "berat",
+]);
+
+/**
+ * Poin penalti karyawan (SPEC #25, HRM P1): catatan pelanggaran kebijakan
+ * per karyawan. Karyawan melihat miliknya sendiri; admin+ mencatat baru.
+ */
+export const employeePenalties = pgTable(
+  "employee_penalties",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    employeeId: uuid("employee_id").notNull(),
+    severity: penaltySeverityEnum("severity").notNull().default("ringan"),
+    /** Poin 1..100 (check): akumulasi dipakai HR untuk eskalasi sanksi. */
+    points: integer("points").notNull(),
+    /** Alasan pelanggaran, ditulis HR saat mencatat. */
+    reason: text("reason").notNull(),
+    note: text("note"),
+    issuedBy: uuid("issued_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    issuedAt: timestamp("issued_at").defaultNow().notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [
+    check(
+      "employee_penalties_points_check",
+      sql`points >= 1 AND points <= 100`,
+    ),
+    // Penalti harus satu org dengan karyawannya (pola attendances).
+    foreignKey({
+      name: "employee_penalties_employee_org_fk",
+      columns: [t.employeeId, t.orgId],
+      foreignColumns: [employees.id, employees.orgId],
+    }).onDelete("cascade"),
+    index("employee_penalties_org_employee_idx").on(t.orgId, t.employeeId),
+  ],
+);
+
+export type EmployeePenalty = typeof employeePenalties.$inferSelect;
+export type PenaltySeverity =
+  (typeof penaltySeverityEnum.enumValues)[number];
+
 export const shifts = pgTable("shifts", {
   id: uuid("id").primaryKey().defaultRandom(),
   orgId: uuid("org_id")
@@ -1452,6 +1502,47 @@ export const whatsappOutbox = pgTable(
   (t) => [index("whatsapp_outbox_org_status_idx").on(t.orgId, t.status)],
 );
 
+/** Jenis pencocokan aturan auto-reply (src/lib/whatsapp/match.ts). */
+export const whatsappMatchTypeEnum = pgEnum("whatsapp_match_type", [
+  "exact",
+  "contains",
+  "prefix",
+  "regex",
+]);
+
+/**
+ * Aturan auto-reply WA per org (issue #15, story 82). Evaluasi: aturan
+ * aktif diurutkan priority menaik, cocok pertama menang.
+ */
+export const whatsappAutoReplyRules = pgTable(
+  "whatsapp_auto_reply_rules",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    /** Kata kunci / pola; untuk `regex` harus regex JS valid. */
+    keyword: text("keyword").notNull(),
+    matchType: whatsappMatchTypeEnum("match_type")
+      .notNull()
+      .default("contains"),
+    /** Isi balasan otomatis. */
+    reply: text("reply").notNull(),
+    /** Prioritas: angka kecil dicek duluan. */
+    priority: integer("priority").notNull().default(100),
+    isActive: boolean("is_active").notNull().default(true),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (t) => [
+    index("whatsapp_auto_reply_rules_org_idx").on(
+      t.orgId,
+      t.isActive,
+      t.priority,
+    ),
+  ],
+);
+
 export const aiConversations = pgTable(
   "ai_conversations",
   {
@@ -1497,6 +1588,7 @@ export const aiMessages = pgTable(
 
 export type WhatsappSession = typeof whatsappSessions.$inferSelect;
 export type WhatsappOutboxRow = typeof whatsappOutbox.$inferSelect;
+export type WhatsappAutoReplyRule = typeof whatsappAutoReplyRules.$inferSelect;
 export type AiConversation = typeof aiConversations.$inferSelect;
 export type AiMessage = typeof aiMessages.$inferSelect;
 
@@ -1590,6 +1682,38 @@ export const chatMessages = pgTable(
   ],
 );
 
+/**
+ * Lampiran pesan suara per pesan chat (SPEC #62, Collab P1): audio disimpan
+ * sebagai baris drive_files (kuota R2 ikut dihitung drive), satu pesan
+ * maksimal satu voice note. URL putar di-presign saat render (GET 15 mnt).
+ */
+export const chatVoiceNotes = pgTable(
+  "chat_voice_notes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    messageId: uuid("message_id")
+      .notNull()
+      .references(() => chatMessages.id, { onDelete: "cascade" }),
+    fileId: uuid("file_id")
+      .notNull()
+      .references(() => driveFiles.id, { onDelete: "cascade" }),
+    /** Durasi detik (klaim klien, dijepit 1..600 saat kirim). */
+    durationSec: integer("duration_sec").notNull().default(0),
+    mimeType: text("mime_type").notNull(),
+    sizeBytes: integer("size_bytes").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [
+    unique("chat_voice_notes_message_unique").on(t.messageId),
+    check("chat_voice_notes_duration_check", sql`duration_sec >= 0`),
+    check("chat_voice_notes_size_check", sql`size_bytes > 0`),
+    index("chat_voice_notes_org_idx").on(t.orgId),
+  ],
+);
+
 export const driveFolders = pgTable(
   "drive_folders",
   {
@@ -1668,6 +1792,7 @@ export type ChatConversation = typeof chatConversations.$inferSelect;
 export type ChatConversationMember =
   typeof chatConversationMembers.$inferSelect;
 export type ChatMessage = typeof chatMessages.$inferSelect;
+export type ChatVoiceNote = typeof chatVoiceNotes.$inferSelect;
 export type DriveFolder = typeof driveFolders.$inferSelect;
 export type DriveFile = typeof driveFiles.$inferSelect;
 export type DriveFileStatus = (typeof driveFileStatus.enumValues)[number];
