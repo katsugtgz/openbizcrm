@@ -1,16 +1,38 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
+import type { WhatsappOutboxRow } from "@/db/schema";
 
 // Pure loop logic test: sender di-mock, resolveOutbox via service butuh DB —
 // drainOutbox dipanggil dengan sender stub & service di-mock module-level.
 const resolveCalls: { id: string; ok: boolean; error?: string }[] = [];
 
+const row = (
+  id: string,
+  attempts = 0,
+  phone = `+628${id}`,
+  message = `m-${id}`,
+): WhatsappOutboxRow => ({
+  id,
+  orgId: "org-1",
+  phone,
+  message,
+  status: "queued",
+  attempts,
+  lastError: null,
+  sentAt: null,
+  claimedAt: null,
+  createdAt: new Date(),
+});
+
+const defaultRows: WhatsappOutboxRow[] = [
+  row("row-1", 0, "+6281", "m1"),
+  row("row-2", 0, "+6282", "m2"),
+];
+
 vi.mock("./service", () => ({
-  listQueuedOutbox: vi.fn(async () => [
-    { id: "row-1", phone: "+6281", message: "m1" },
-    { id: "row-2", phone: "+6282", message: "m2" },
-  ]),
+  listQueuedOutbox: vi.fn(async () => defaultRows),
   claimOutbox: vi.fn(async () => true),
   releaseClaimedOutbox: vi.fn(async () => true),
+  reclaimStuckOutbox: vi.fn(async () => 0),
   resolveOutbox: vi.fn(
     async (
       _u: string,
@@ -21,10 +43,29 @@ vi.mock("./service", () => ({
       return null;
     },
   ),
-  transitionWhatsappSession: vi.fn(),
 }));
 
-import { drainOutbox, stubSender } from "./worker";
+import {
+  computeRetryBackoffMs,
+  drainOutbox,
+  resolveMinIntervalMs,
+  resolveWorkerTransport,
+  runWorker,
+  stubSender,
+} from "./worker";
+import { claimOutbox, listQueuedOutbox } from "./service";
+
+beforeEach(() => {
+  // Kembalikan implementasi default: mockResolvedValue di test lain bertahan.
+  vi.mocked(claimOutbox).mockResolvedValue(true);
+  vi.mocked(listQueuedOutbox).mockResolvedValue(defaultRows);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const okSender = vi.fn<typeof stubSender>(async () => ({ ok: true }));
 
 describe("worker drain (mocked service)", () => {
   it("memproses tiap queued dan meneruskan hasil sender", async () => {
@@ -85,5 +126,202 @@ describe("worker drain (mocked service)", () => {
     expect(n).toBe(1);
     expect(sender).toHaveBeenCalledTimes(1);
     expect(resolveCalls).toEqual([{ id: "row-1", ok: true }]);
+  });
+});
+
+describe("retry backoff outbox (issue #22)", () => {
+  beforeEach(() => {
+    okSender.mockClear();
+  });
+
+  it("baris yang pernah gagal (attempts > 0) baru diklaim setelah backoff", async () => {
+    vi.useFakeTimers();
+    vi.mocked(listQueuedOutbox).mockResolvedValue([row("row-1", 2)]);
+    const drain = drainOutbox("u", "o", okSender, { retryBaseMs: 10 });
+    await vi.advanceTimersByTimeAsync(19);
+    expect(okSender).not.toHaveBeenCalled();
+    // Klaim SETELAH jeda: lease tidak terpotong selama menunggu backoff.
+    expect(claimOutbox).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await drain).toBe(1);
+    expect(okSender).toHaveBeenCalledTimes(1);
+  });
+
+  it("backoff bawaan: 10 detik (percobaan ke-2), 40 detik (percobaan ke-4)", async () => {
+    vi.useFakeTimers();
+    vi.mocked(listQueuedOutbox).mockResolvedValue([
+      row("row-1", 1),
+      row("row-2", 3),
+    ]);
+    const drain = drainOutbox("u", "o", okSender);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(okSender).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(okSender).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(39_999);
+    expect(okSender).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await drain).toBe(2);
+  });
+
+  it("backoff tidak menggantikan jeda pacing: keduanya dijumlahkan", async () => {
+    vi.useFakeTimers();
+    vi.mocked(listQueuedOutbox).mockResolvedValue([
+      row("row-1", 0),
+      row("row-2", 1),
+    ]);
+    const drain = drainOutbox("u", "o", okSender, {
+      minIntervalMs: 30,
+      retryBaseMs: 10,
+    });
+    await vi.advanceTimersByTimeAsync(39);
+    expect(okSender).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await drain).toBe(2);
+  });
+
+  it("signal membatalkan jeda: drain berhenti tanpa mengirim sisa baris", async () => {
+    vi.useFakeTimers();
+    vi.mocked(listQueuedOutbox).mockResolvedValue([row("row-1"), row("row-2")]);
+    const abort = new AbortController();
+    const drain = drainOutbox("u", "o", okSender, {
+      minIntervalMs: 60_000,
+      signal: abort.signal,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(okSender).toHaveBeenCalledTimes(1);
+    abort.abort();
+    expect(await drain).toBe(1);
+    expect(okSender).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("runWorker (mocked service)", () => {
+  it("memakai sender per org lewat senderForOrg", async () => {
+    vi.useFakeTimers();
+    vi.mocked(listQueuedOutbox).mockImplementation(async (orgId) => [
+      row(`row-${orgId}`, 0, orgId === "org-a" ? "+6281111" : "+6282222"),
+    ]);
+    const senderA = vi.fn<typeof stubSender>(async () => ({ ok: true }));
+    const senderB = vi.fn<typeof stubSender>(async () => ({ ok: true }));
+    const abort = new AbortController();
+    const done = runWorker("u", ["org-a", "org-b"], {
+      intervalMs: 60_000,
+      signal: abort.signal,
+      senderForOrg: (orgId) => (orgId === "org-a" ? senderA : senderB),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(senderA.mock.calls.map((c) => c[0])).toEqual(["+6281111"]);
+    expect(senderB.mock.calls.map((c) => c[0])).toEqual(["+6282222"]);
+    abort.abort();
+    // Keluar segera: jeda interval ikut dibatalkan signal.
+    await done;
+  });
+
+  it("pacing dan signal diteruskan ke drain", async () => {
+    vi.useFakeTimers();
+    vi.mocked(listQueuedOutbox).mockResolvedValue([row("row-1"), row("row-2")]);
+    const abort = new AbortController();
+    const done = runWorker("u", "o", {
+      intervalMs: 60_000,
+      minIntervalMs: 50,
+      signal: abort.signal,
+      sender: okSender,
+    });
+    await vi.advanceTimersByTimeAsync(49);
+    expect(okSender).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(okSender).toHaveBeenCalledTimes(2);
+    abort.abort();
+    await done;
+  });
+});
+
+describe("computeRetryBackoffMs (pure)", () => {
+  it("eksponensial dari base: 1s, 2s, 4s, 8s", () => {
+    expect(computeRetryBackoffMs(1, 1_000, 60_000)).toBe(1_000);
+    expect(computeRetryBackoffMs(2, 1_000, 60_000)).toBe(2_000);
+    expect(computeRetryBackoffMs(3, 1_000, 60_000)).toBe(4_000);
+    expect(computeRetryBackoffMs(4, 1_000, 60_000)).toBe(8_000);
+  });
+
+  it("dibatasi maxMs", () => {
+    expect(computeRetryBackoffMs(3, 30_000, 60_000)).toBe(60_000);
+    expect(computeRetryBackoffMs(20, 1_000, 60_000)).toBe(60_000);
+  });
+
+  it("attempts 0 tidak membagi dua base", () => {
+    expect(computeRetryBackoffMs(0, 1_000, 60_000)).toBe(1_000);
+  });
+});
+
+describe("resolveWorkerTransport (pure)", () => {
+  it("tanpa NODE_ENV=development eksplisit tidak pernah stub diam-diam", () => {
+    expect(resolveWorkerTransport({})).toBe("baileys");
+    expect(resolveWorkerTransport({ NODE_ENV: "production" })).toBe("baileys");
+    expect(resolveWorkerTransport({ NODE_ENV: "test" })).toBe("baileys");
+  });
+
+  it("development tanpa Baileys: fallback stub", () => {
+    expect(resolveWorkerTransport({ NODE_ENV: "development" })).toBe("stub");
+  });
+
+  it("development dengan WA_TRANSPORT=baileys atau WA_AUTH_DIR: baileys", () => {
+    expect(
+      resolveWorkerTransport({
+        NODE_ENV: "development",
+        WA_TRANSPORT: "baileys",
+      }),
+    ).toBe("baileys");
+    expect(
+      resolveWorkerTransport({
+        NODE_ENV: "development",
+        WA_AUTH_DIR: ".wa-auth",
+      }),
+    ).toBe("baileys");
+  });
+
+  it("WA_TRANSPORT=stub eksplisit menang di development", () => {
+    expect(
+      resolveWorkerTransport({
+        NODE_ENV: "development",
+        WA_TRANSPORT: "stub",
+        WA_AUTH_DIR: ".wa-auth",
+      }),
+    ).toBe("stub");
+  });
+
+  it("WA_TRANSPORT=stub di luar development (termasuk produksi) ditolak", () => {
+    expect(() =>
+      resolveWorkerTransport({ NODE_ENV: "production", WA_TRANSPORT: "stub" }),
+    ).toThrow(/stub/);
+    expect(() =>
+      resolveWorkerTransport({ NODE_ENV: "staging", WA_TRANSPORT: "stub" }),
+    ).toThrow(/stub/);
+    expect(() => resolveWorkerTransport({ WA_TRANSPORT: "stub" })).toThrow(
+      /development/,
+    );
+  });
+
+  it("WA_TRANSPORT yang tidak dikenal ditolak, bukan jatuh ke stub", () => {
+    expect(() =>
+      resolveWorkerTransport({
+        NODE_ENV: "development",
+        WA_TRANSPORT: "Baileys",
+      }),
+    ).toThrow(/WA_TRANSPORT/);
+  });
+});
+
+describe("resolveMinIntervalMs (pure)", () => {
+  it("bawaan 3000ms; WA_MIN_INTERVAL_MS angka positif menimpa", () => {
+    expect(resolveMinIntervalMs({})).toBe(3_000);
+    expect(resolveMinIntervalMs({ WA_MIN_INTERVAL_MS: "5000" })).toBe(5_000);
+  });
+
+  it("nilai tidak sah (0, negatif, bukan angka) kembali ke 3000ms — tanpa pacing dilarang", () => {
+    expect(resolveMinIntervalMs({ WA_MIN_INTERVAL_MS: "0" })).toBe(3_000);
+    expect(resolveMinIntervalMs({ WA_MIN_INTERVAL_MS: "-5" })).toBe(3_000);
+    expect(resolveMinIntervalMs({ WA_MIN_INTERVAL_MS: "cepat" })).toBe(3_000);
   });
 });

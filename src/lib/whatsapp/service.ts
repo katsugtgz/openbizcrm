@@ -138,6 +138,28 @@ export async function transitionWhatsappSession(
   });
 }
 
+/**
+ * Perbarui payload QR sesi yang SUDAH berstatus `qr`. Baileys memunculkan QR
+ * baru tiap ~20 detik selama menunggu scan, dan `qr` ke `qr` bukan transisi
+ * sah di mesin status, jadi ini bukan transisi dan tidak menulis audit.
+ * Status bukan `qr` => tanpa perubahan: QR yang terlambat tidak menghidupkan
+ * sesi yang sudah maju. System-level (dipanggil proses socket), orgId dari
+ * sisi server. Kembalikan true bila ada baris yang diperbarui.
+ */
+export async function updateSessionQr(
+  orgId: string,
+  qrCode: string,
+): Promise<boolean> {
+  const updated = await db
+    .update(whatsappSessions)
+    .set({ qrCode, updatedAt: new Date() })
+    .where(
+      and(eq(whatsappSessions.orgId, orgId), eq(whatsappSessions.status, "qr")),
+    )
+    .returning();
+  return updated.length > 0;
+}
+
 export interface EnqueueOutboxInput {
   phone: string;
   message: string;

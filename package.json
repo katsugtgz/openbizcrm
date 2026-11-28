@@ -37,7 +37,8 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
-    "db:seed": "bun src/db/seed.ts"
+    "db:seed": "bun src/db/seed.ts",
+    "wa:worker": "bun src/lib/whatsapp/worker.ts"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.73",
@@ -49,6 +50,7 @@
     "@workos-inc/node": "^10.7.0",
     "ably": "^2.29.0",
     "ai": "^7.0.145",
+    "baileys": "^7.0.0-rc14",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.0",
     "dotenv": "^18.0.8",
