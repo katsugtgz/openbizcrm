@@ -6,6 +6,8 @@ import { useTransition } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { VoicePlayer } from "@/components/chat/voice-player";
+import { VoiceRecorder } from "@/components/chat/voice-recorder";
 import { sendMessageAction } from "./actions";
 
 export interface ChatMessageView {
@@ -14,6 +16,9 @@ export interface ChatMessageView {
   body: string;
   at: string;
   mine: boolean;
+  /** Terisi bila pesan membawa voice note + R2 terkonfigurasi. */
+  voiceUrl?: string;
+  voiceDurationSec?: number;
 }
 
 /**
@@ -100,9 +105,16 @@ export function ChatRoom({
             <p className="text-xs text-muted-foreground">
               {m.name} · {m.at}
             </p>
-            <p className="inline-block max-w-[80%] whitespace-pre-wrap rounded-md bg-accent px-3 py-1.5 text-left text-sm">
-              {m.body}
-            </p>
+            {m.voiceUrl ? (
+              <VoicePlayer
+                src={m.voiceUrl}
+                durationSec={m.voiceDurationSec ?? 0}
+              />
+            ) : (
+              <p className="inline-block max-w-[80%] whitespace-pre-wrap rounded-md bg-accent px-3 py-1.5 text-left text-sm">
+                {m.body}
+              </p>
+            )}
           </li>
         ))}
       </ul>
@@ -113,6 +125,10 @@ export function ChatRoom({
           placeholder="Tulis pesan…"
           autoComplete="off"
           required
+        />
+        <VoiceRecorder
+          conversationId={conversationId}
+          onSent={() => router.refresh()}
         />
         <Button type="submit" disabled={pending}>
           {pending ? "Mengirim…" : "Kirim"}

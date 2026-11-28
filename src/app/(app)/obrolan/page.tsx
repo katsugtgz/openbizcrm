@@ -12,6 +12,7 @@ import { listMembers } from "@/lib/repos/member-repo";
 import { cn } from "@/lib/utils";
 import { ChatRoom } from "./chat-room";
 import { NewChatDialogs } from "./new-chat-dialogs";
+import { voiceAttachmentsForMessages } from "./voice";
 
 export const metadata = { title: "Obrolan" };
 
@@ -75,6 +76,16 @@ export default async function ObrolanPage({
   const messages = active
     ? await listMessages(ids.userId, ids.orgId, active.id)
     : [];
+  // URL putar voice note (presign GET per render; kosong bila R2 mati —
+  // pemutar disembunyikan, teks pesan tetap tampil).
+  const voiceByMessage = active
+    ? await voiceAttachmentsForMessages(
+        ids.userId,
+        ids.orgId,
+        active.id,
+        messages.map((m) => m.id),
+      )
+    : new Map<string, { url: string; durationSec: number }>();
 
   return (
     <div className="space-y-6">
@@ -134,6 +145,8 @@ export default async function ObrolanPage({
               body: m.body,
               at: formatWIB(m.createdAt),
               mine: m.userId === ids.userId,
+              voiceUrl: voiceByMessage.get(m.id)?.url,
+              voiceDurationSec: voiceByMessage.get(m.id)?.durationSec,
             }))}
           />
         ) : (
