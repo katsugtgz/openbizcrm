@@ -1,10 +1,11 @@
 /**
  * Worker WhatsApp — script runnable `bun src/lib/whatsapp/worker.ts`.
  * Menguras outbox queued per org (satu atau banyak via WORKER_ORG_IDS) dan
- * menandai sent/failed via service. Retry otomatis sampai batas attempts,
- * reclaim sekali saat start untuk baris `sending` yatim piatu.
- * Socket Baileys asli menyusul di proses terpisah: antarmuka sender
- * disuntikkan, default stub selalu sukses (hanya untuk dev).
+ * menandai sent/failed via service. Retry otomatis sampai batas attempts
+ * dengan backoff eksponensial, reclaim sekali saat start untuk baris
+ * `sending` yatim piatu.
+ * Transport: `baileys` (socket nyata dari ./baileys, dimuat hanya di main)
+ * atau `stub` (selalu sukses, hanya NODE_ENV=development).
  * Guarded main: `import` dari kode lain tidak menjalankan loop.
  *
  * Hardening cubic:
@@ -63,7 +64,40 @@ export type WaSender = (
 /** Stub dev: selalu sukses. Baileys asli menggantikan via injeksi. */
 export const stubSender: WaSender = async () => ({ ok: true });
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Tidur yang bisa dibatalkan: resolve lebih awal saat `signal` dibatalkan. */
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
+/** Jeda retry pertama (percobaan ke-2) dan plafonnya. */
+const RETRY_BASE_MS = 10_000;
+const RETRY_MAX_MS = 60_000;
+
+/**
+ * Backoff retry eksponensial (issue #22): baris yang sudah gagal `attempts`
+ * kali menunggu baseMs * 2^(attempts-1), dibatasi maxMs. Tanpa ini socket
+ * yang mati 25 detik menghabiskan seluruh 5 percobaan (poll 5 detik).
+ * attempts 0 = baseMs (tidak membagi dua).
+ */
+export function computeRetryBackoffMs(
+  attempts: number,
+  baseMs: number,
+  maxMs: number,
+): number {
+  return Math.min(maxMs, baseMs * 2 ** Math.max(0, attempts - 1));
+}
 
 /**
  * Satu putaran drain: proses queued org, kembalikan jumlah diproses.
@@ -80,6 +114,11 @@ export async function drainOutbox(
     senderTimeoutMs?: number;
     maxMessagesPerDrain?: number;
     minIntervalMs?: number;
+    /** Backoff retry (lihat computeRetryBackoffMs). */
+    retryBaseMs?: number;
+    retryMaxMs?: number;
+    /** Membatalkan jeda; drain berhenti sebelum baris berikutnya. */
+    signal?: AbortSignal;
   } = {},
 ): Promise<number> {
   const allQueued = await listQueuedOutbox(orgId);
@@ -89,9 +128,27 @@ export async function drainOutbox(
       : allQueued;
   const timeoutMs = opts.senderTimeoutMs ?? SENDER_TIMEOUT_MS;
   const intervalMs = opts.minIntervalMs ?? 0;
+  const retryBaseMs = opts.retryBaseMs ?? RETRY_BASE_MS;
+  const retryMaxMs = opts.retryMaxMs ?? RETRY_MAX_MS;
   let processed = 0;
   for (const row of queued) {
-    if (processed > 0 && intervalMs > 0) await sleep(intervalMs);
+    if (opts.signal?.aborted) break;
+    // Retry menunggu backoff SEBELUM klaim: lease tidak terpotong selama
+    // menunggu. Backoff DIJUMLAH dengan pacing, bukan menggantikannya, supaya
+    // jeda antar-kirim minimal tetap terjaga.
+    // ponytail: menunggu di dalam drain menahan baris lain/org lain selama
+    // backoff (maks. retryMaxMs); bila antrean ramai, pindah ke penjadwalan
+    // "coba lagi setelah" (kolom not-before) di sisi service.
+    const backoffMs =
+      row.attempts > 0
+        ? computeRetryBackoffMs(row.attempts, retryBaseMs, retryMaxMs)
+        : 0;
+    if (processed > 0 && intervalMs > 0) {
+      await sleep(intervalMs + backoffMs, opts.signal);
+    } else if (backoffMs > 0) {
+      await sleep(backoffMs, opts.signal);
+    }
+    if (opts.signal?.aborted) break;
     let claimedRowId: string | null = null;
     try {
       // Klaim atomik: hanya satu worker yang boleh mengirim baris ini.
@@ -137,8 +194,10 @@ export async function drainOutbox(
 }
 
 /**
- * Loop polling; interval ms. Berhenti via AbortSignal. Multi-org: satu
- * proses bisa menguras beberapa org per putaran (WORKER_ORG_IDS).
+ * Loop polling; interval ms. Berhenti via AbortSignal (jeda ikut terpotong,
+ * kiriman yang sedang berjalan tetap selesai dulu). Multi-org: satu proses
+ * bisa menguras beberapa org per putaran (WORKER_ORG_IDS), tiap org dengan
+ * sender sendiri lewat `senderForOrg` (satu socket Baileys per org).
  */
 export async function runWorker(
   userId: string,
@@ -146,8 +205,15 @@ export async function runWorker(
   opts: {
     intervalMs?: number;
     signal?: AbortSignal;
+    /** Sender untuk semua org; diabaikan bila `senderForOrg` diisi. */
     sender?: WaSender;
+    /** Sender per org (socket Baileys satu per org). */
+    senderForOrg?: (orgId: string) => WaSender;
     senderTimeoutMs?: number;
+    minIntervalMs?: number;
+    maxMessagesPerDrain?: number;
+    retryBaseMs?: number;
+    retryMaxMs?: number;
   } = {},
 ): Promise<void> {
   const orgIds = Array.isArray(orgId) ? orgId : [orgId];
@@ -166,16 +232,66 @@ export async function runWorker(
     for (const id of orgIds) {
       if (opts.signal?.aborted) break;
       try {
-        await drainOutbox(userId, id, opts.sender, {
+        await drainOutbox(userId, id, opts.senderForOrg?.(id) ?? opts.sender, {
           senderTimeoutMs: opts.senderTimeoutMs,
+          minIntervalMs: opts.minIntervalMs,
+          maxMessagesPerDrain: opts.maxMessagesPerDrain,
+          retryBaseMs: opts.retryBaseMs,
+          retryMaxMs: opts.retryMaxMs,
+          signal: opts.signal,
         });
       } catch (e) {
         // DB blip transien: catat, lanjut org/putaran berikut — jangan exit.
         console.error("[wa-worker] drain gagal, coba lagi putaran berikut:", e);
       }
     }
-    await new Promise((r) => setTimeout(r, intervalMs));
+    await sleep(intervalMs, opts.signal);
   }
+}
+
+export type WorkerTransport = "baileys" | "stub";
+
+/**
+ * Pilih transport worker dari env (issue #22). Fail-closed: stub hanya sah
+ * dengan NODE_ENV=development eksplisit. Tanpa itu pesan akan ditandai
+ * `sent` tanpa terkirim. Bun tidak mengisi NODE_ENV untuk `bun run`, jadi
+ * dev yang ingin stub harus menyetelnya sendiri.
+ */
+export function resolveWorkerTransport(
+  env: Record<string, string | undefined>,
+): WorkerTransport {
+  const transport = env.WA_TRANSPORT;
+  if (transport && transport !== "baileys" && transport !== "stub") {
+    throw new Error(
+      `[wa-worker] WA_TRANSPORT tidak dikenal: "${transport}" (guna: baileys | stub).`,
+    );
+  }
+  if (transport === "stub") {
+    if (env.NODE_ENV === "development") return "stub";
+    throw new Error(
+      "[wa-worker] WA_TRANSPORT=stub hanya sah dengan NODE_ENV=development. " +
+        "Stub menandai pesan `sent` tanpa mengirim. Hapus WA_TRANSPORT di " +
+        "staging/produksi, atau set NODE_ENV=development untuk dry-run.",
+    );
+  }
+  if (
+    transport === "baileys" ||
+    env.WA_AUTH_DIR ||
+    env.NODE_ENV !== "development"
+  ) {
+    return "baileys";
+  }
+  return "stub";
+}
+
+/** Pacing antar-kirim bawaan worker: WA_MIN_INTERVAL_MS (angka > 0) atau 3000. */
+export function resolveMinIntervalMs(
+  env: Record<string, string | undefined>,
+): number {
+  const parsed = Number(env.WA_MIN_INTERVAL_MS);
+  // Nilai tidak sah (0, negatif, bukan angka) kembali ke bawaan: tanpa
+  // pacing = pelanggaran ban-risk (docs/whatsapp-rollout.md).
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 3_000;
 }
 
 // ---------------- guarded main ----------------
@@ -186,6 +302,16 @@ const isMain =
   import.meta.url.endsWith(process.argv[1]!.split(/[\\/]/).pop()!);
 
 if (isMain) {
+  main().catch((e) => {
+    // Praktis hanya kesalahan konfigurasi yang sampai ke sini: pesan saja, tanpa stack.
+    console.error(
+      e instanceof Error ? e.message : `[wa-worker] fatal: ${String(e)}`,
+    );
+    process.exit(1);
+  });
+}
+
+async function main(): Promise<void> {
   const userId = process.env.WORKER_USER_ID;
   const orgIds = (process.env.WORKER_ORG_IDS ?? process.env.WORKER_ORG_ID ?? "")
     .split(",")
@@ -198,22 +324,57 @@ if (isMain) {
     );
     process.exit(1);
   }
-  // P0 fail-closed: stub sender hanya sah di development. Di staging/
-  // produksi tanpa sender nyata, worker menolak start alih-alih diam-diam
-  // menandai semua pesan `sent` tanpa mengirim.
-  if (process.env.NODE_ENV !== "development") {
+  // Transport bisa melempar (stub di luar development, nilai tak dikenal):
+  // fail-closed, worker menolak start.
+  const transport = resolveWorkerTransport(process.env);
+  const shutdown = new AbortController();
+  const onSignal = (signal: NodeJS.Signals) => {
+    console.log(`[wa-worker] menerima ${signal}, menghentikan drain...`);
+    shutdown.abort();
+  };
+  process.once("SIGINT", () => onSignal("SIGINT"));
+  process.once("SIGTERM", () => onSignal("SIGTERM"));
+
+  if (transport === "stub") {
+    // Dry-run dev: semua pesan ditandai `sent` tanpa terkirim.
+    console.log(
+      `[wa-worker] drain loop org=${orgIds.join(",")} interval=5s (stub dev)`,
+    );
+    await runWorker(userId, orgIds, { signal: shutdown.signal });
+    process.exit(0);
+  }
+
+  const authDir = process.env.WA_AUTH_DIR;
+  if (!authDir) {
     console.error(
-      "[wa-worker] NODE_ENV bukan 'development' dan tidak ada sender nyata " +
-        "yang disuntikkan. Set NODE_ENV=development untuk dry-run stub, atau " +
-        "suntikkan sender Baileys asli sebelum start worker.",
+      "[wa-worker] mode baileys membutuhkan WA_AUTH_DIR (folder creds " +
+        "WhatsApp per org). Untuk dry-run stub: NODE_ENV=development " +
+        "bun run wa:worker.",
     );
     process.exit(1);
   }
+  // Dimuat malas: modul `baileys` hanya masuk ke proses worker, tidak ke
+  // bundle Next.js maupun unit test yang mengimpor file ini.
+  const { createBaileysSender, createBaileysSession } =
+    await import("./baileys");
+  const sessions = new Map<string, import("./baileys").BaileysSession>();
+  for (const orgId of orgIds) {
+    sessions.set(orgId, await createBaileysSession({ orgId, userId, authDir }));
+  }
+  const minIntervalMs = resolveMinIntervalMs(process.env);
   console.log(
-    `[wa-worker] drain loop org=${orgIds.join(",")} interval=5s (stub dev)`,
+    `[wa-worker] drain loop org=${orgIds.join(",")} interval=5s ` +
+      `pacing=${minIntervalMs}ms (baileys)`,
   );
-  runWorker(userId, orgIds).catch((e) => {
-    console.error("[wa-worker] fatal:", e);
-    process.exit(1);
+  await runWorker(userId, orgIds, {
+    signal: shutdown.signal,
+    minIntervalMs,
+    senderForOrg: (orgId) => createBaileysSender(sessions.get(orgId)!),
   });
+  await Promise.all(
+    [...sessions.values()].map((s) =>
+      s.stop().catch((e) => console.error("[wa-worker] stop sesi gagal:", e)),
+    ),
+  );
+  process.exit(0);
 }
