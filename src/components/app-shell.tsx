@@ -59,6 +59,7 @@ const NAV_ITEMS = [
   { label: "Pelatihan", href: "/pelatihan", icon: ClipboardList },
   { label: "LMS", href: "/lms", icon: ClipboardList },
   { label: "Penilaian 360", href: "/penilaian", icon: ClipboardList },
+  { label: "Poin Penalti", href: "/penalti", icon: ClipboardList },
   { label: "Formulir", href: "/formulir", icon: FileText },
   { label: "Pengumuman", href: "/pengumuman", icon: MessageSquare },
   { label: "Obrolan", href: "/obrolan", icon: MessageSquare },
