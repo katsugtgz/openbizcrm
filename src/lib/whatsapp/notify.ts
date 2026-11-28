@@ -1,0 +1,151 @@
+/**
+ * API notifikasi WhatsApp (stories 80-81): "slip gaji siap" + pengumuman.
+ *
+ * Lapisan servis tipis di atas enqueueWhatsappMessage — org-guard, cek
+ * sesi connected, FIFO outbox, idempotent resolve, dan audit bernomor
+ * samar (maskPhone) semuanya diwarisi dari ./service.ts tanpa duplikasi.
+ *
+ * WIRING (dilarang di scope ini — lihat docs/whatsapp-rollout.md):
+ * payroll/service.ts runPayroll() dan review/service.ts createAnnouncement()
+ * yang memanggil notify* di bawah setelah commit sukses.
+ */
+import type { WhatsappOutboxRow } from "@/db/schema";
+import { recordAudit } from "@/lib/repos/audit-repo";
+import { enqueueWhatsappMessage, maskPhone } from "./service";
+
+/** Batas penerima per panggilan notifyAnnouncement (proteksi typo massal). */
+export const ANNOUNCE_MAX_RECIPIENTS = 500;
+/** Badan pengumuman dipotong agar ramah dibaca di WA. */
+export const MAX_ANNOUNCEMENT_BODY_LENGTH = 1000;
+
+/**
+ * Normalisasi nomor Indonesia: buang spasi/tanda, `0...` -> `62...`,
+ * pertahankan `+` bila ada. Kembalikan "" bila tidak ada digit.
+ */
+export function normalizePhone(raw: string): string {
+  const trimmed = raw.trim();
+  const plus = trimmed.startsWith("+") ? "+" : "";
+  let digits = trimmed.replace(/\D/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("0")) digits = `62${digits.slice(1)}`;
+  return `${plus}${digits}`;
+}
+
+/** Valid: 7-16 digit (setelah normalisasi, tanpa `+`). */
+export function isValidPhone(raw: string): boolean {
+  const digits = normalizePhone(raw).replace(/\D/g, "");
+  return digits.length >= 7 && digits.length <= 16;
+}
+
+/** Bangun isi pesan "slip gaji siap" — MURNI. */
+export function buildPayslipReadyMessage(input: {
+  employeeName: string;
+  periodLabel: string;
+  companyName?: string;
+}): string {
+  const company = input.companyName?.trim();
+  const header = company ? `*${company}*\n` : "";
+  return (
+    `${header}Halo ${input.employeeName.trim()}, slip gaji periode ` +
+    `${input.periodLabel.trim()} sudah tersedia. Silakan cek aplikasi untuk detailnya.`
+  );
+}
+
+/** Bangun isi pesan pengumuman — MURNI (badan dipotong + elipsis). */
+export function buildAnnouncementMessage(input: {
+  title: string;
+  body: string;
+  companyName?: string;
+}): string {
+  const company = input.companyName?.trim();
+  const header = company ? `*${company}*\n` : "";
+  let body = input.body.trim().replace(/\s+\n/g, "\n");
+  if (body.length > MAX_ANNOUNCEMENT_BODY_LENGTH) {
+    body = `${body.slice(0, MAX_ANNOUNCEMENT_BODY_LENGTH - 1).trimEnd()}…`;
+  }
+  return `${header}*${input.title.trim()}*\n${body}`;
+}
+
+/**
+ * Notifikasi 1:1 "slip gaji siap" (story 80). Melempar bila nomor invalid
+ * atau sesi belum connected (dari enqueue).
+ */
+export async function notifyPayslipReady(
+  userId: string,
+  orgId: string,
+  input: {
+    phone: string;
+    employeeName: string;
+    periodLabel: string;
+    companyName?: string;
+  },
+): Promise<WhatsappOutboxRow> {
+  if (!isValidPhone(input.phone)) {
+    throw new Error("Nomor WhatsApp karyawan tidak valid.");
+  }
+  if (!input.employeeName.trim() || !input.periodLabel.trim()) {
+    throw new Error("Nama karyawan dan label periode wajib diisi.");
+  }
+  return enqueueWhatsappMessage(userId, orgId, {
+    phone: normalizePhone(input.phone),
+    message: buildPayslipReadyMessage(input),
+  });
+}
+
+export interface AnnounceResult {
+  enqueued: WhatsappOutboxRow[];
+  /** Nomor invalid yang dilewati (sudah disamarkan untuk audit/log). */
+  skippedMasked: string[];
+}
+
+/**
+ * Notifikasi pengumuman ke banyak staf (story 81). Nomor invalid dilewati
+ * (dikembalikan samar di skippedMasked) agar satu nomor rusak tidak
+ * menggagalkan seluruh pengumuman; melempar bila TIDAK ADA nomor valid.
+ * Audit ringkas per pengiriman dicatat selain audit per-pesan dari enqueue.
+ */
+export async function notifyAnnouncement(
+  userId: string,
+  orgId: string,
+  input: { phones: string[]; title: string; body: string; companyName?: string },
+): Promise<AnnounceResult> {
+  if (!input.title.trim() || !input.body.trim()) {
+    throw new Error("Judul dan isi pengumuman wajib diisi.");
+  }
+  if (input.phones.length === 0) {
+    throw new Error("Daftar nomor tujuan kosong.");
+  }
+  if (input.phones.length > ANNOUNCE_MAX_RECIPIENTS) {
+    throw new Error(
+      `Maksimal ${ANNOUNCE_MAX_RECIPIENTS} penerima per pengumuman.`,
+    );
+  }
+  const message = buildAnnouncementMessage(input);
+  const valid: string[] = [];
+  const skippedMasked: string[] = [];
+  for (const raw of input.phones) {
+    if (isValidPhone(raw)) valid.push(normalizePhone(raw));
+    else skippedMasked.push(maskPhone(raw));
+  }
+  if (valid.length === 0) {
+    throw new Error("Tidak ada nomor tujuan yang valid.");
+  }
+  // FIFO: urutan antre = urutan daftar (worker menguras asc createdAt).
+  const enqueued: WhatsappOutboxRow[] = [];
+  for (const phone of valid) {
+    enqueued.push(await enqueueWhatsappMessage(userId, orgId, { phone, message }));
+  }
+  await recordAudit({
+    orgId,
+    userId,
+    action: "whatsapp.notify.announcement",
+    entity: "announcement",
+    entityId: null,
+    metadata: {
+      title: input.title.trim(),
+      enqueued: enqueued.length,
+      skipped: skippedMasked.length,
+    },
+  });
+  return { enqueued, skippedMasked };
+}

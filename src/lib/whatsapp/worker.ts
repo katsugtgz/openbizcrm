@@ -63,17 +63,35 @@ export type WaSender = (
 /** Stub dev: selalu sukses. Baileys asli menggantikan via injeksi. */
 export const stubSender: WaSender = async () => ({ ok: true });
 
-/** Satu putaran drain: proses semua queued org, kembalikan jumlah diproses. */
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Satu putaran drain: proses queued org, kembalikan jumlah diproses.
+ * Pacing (story 83, penegakan rate limit blast): `maxMessagesPerDrain`
+ * membatasi pesan per putaran, `minIntervalMs` menjeda antar-kirim
+ * (tidak sebelum kirim pertama). Blast memakai
+ * minIntervalMs = blastIntervalMs(BLAST_DEFAULT_RATE_PER_MINUTE).
+ */
 export async function drainOutbox(
   userId: string,
   orgId: string,
   sender: WaSender = stubSender,
-  opts: { senderTimeoutMs?: number } = {},
+  opts: {
+    senderTimeoutMs?: number;
+    maxMessagesPerDrain?: number;
+    minIntervalMs?: number;
+  } = {},
 ): Promise<number> {
-  const queued = await listQueuedOutbox(orgId);
+  const allQueued = await listQueuedOutbox(orgId);
+  const queued =
+    opts.maxMessagesPerDrain !== undefined
+      ? allQueued.slice(0, Math.max(opts.maxMessagesPerDrain, 0))
+      : allQueued;
   const timeoutMs = opts.senderTimeoutMs ?? SENDER_TIMEOUT_MS;
+  const intervalMs = opts.minIntervalMs ?? 0;
   let processed = 0;
   for (const row of queued) {
+    if (processed > 0 && intervalMs > 0) await sleep(intervalMs);
     let claimedRowId: string | null = null;
     try {
       // Klaim atomik: hanya satu worker yang boleh mengirim baris ini.

@@ -1,3 +1,4 @@
+/** PERINGATAN BAN-RISK (story 84, keputusan accepted-risk #11 R3): socket Baileys memakai koneksi non-resmi - nomor bisnis berisiko dibatasi/diban WhatsApp, terutama saat volume tiba-tiba (blast). Mitigasi wajib: kirim HANYA lewat outbox ini (claim atomik + pacing worker minIntervalMs), JANGAN tembak socket/API langsung; baca docs/whatsapp-rollout.md sebelum menaikkan laju kirim. */
 /**
  * Service WhatsApp org-scoped: sesi status (machine state murni dipakai di
  * sini) + antrean outbox. Socket Baileys asli berjalan proses terpisah
