@@ -1,15 +1,10 @@
 /**
- * Seed finance lanjutan: aset tetap + depresiasi, anggaran, beban operasional.
+ * Seed finance lanjutan: modal awal, perolehan aset tetap + depresiasi,
+ * pendapatan periode lalu, anggaran, dan beban operasional.
  * Definisi (pure, tanpa DB) dipisah dari penulisannya supaya matematika
  * penyusutan, keseimbangan jurnal, dan format periode bisa diuji tanpa
  * Postgres (seed-finance.test.ts). Dipanggil dari seed.ts di dalam transaksi
  * seed yang sama. Idempoten: rerun tidak menambah baris maupun duplikat.
- *
- * ponytail: tanpa jurnal perolehan aset / saldo awal (di luar #24), sehingga
- * akumulasi penyusutan mengurangi aset tanpa lawan aset tetap — Total Aset
- * org demo negatif (−Rp6,2jt dengan angka seed). Tambahkan entri
- * Dr 1-2000 / Cr 1-1100 + Dr 1-1100 / Cr 3-1000 bila neraca demo perlu
- * realistis.
  */
 
 import { and, eq, sql } from "drizzle-orm";
@@ -85,6 +80,8 @@ export interface SeedAsset {
   totalDepreciated: number;
   /** "YYYY-MM" — periode terakhir yang sudah disusutkan (bulan lalu). */
   lastDepreciatedPeriod: string;
+  /** Jurnal perolehan aset pada tanggal perolehan. */
+  acquisitionEntry: SeedEntry;
   /** Jurnal depresiasi kumulatif s/d lastDepreciatedPeriod. */
   entry: SeedEntry;
 }
@@ -133,8 +130,8 @@ function lastDayOfMonth(period: string): string {
 }
 
 /**
- * Tiga aset aktif yang sudah berjalan penyusutannya, plus jurnal depresiasi
- * kumulatifnya (satu entri per aset).
+ * Tiga aset aktif yang sudah berjalan penyusutannya, beserta jurnal perolehan
+ * dan jurnal depresiasi kumulatifnya.
  *
  * Bulan perolehan tidak dihitung: perolehan N bulan lalu -> N-1 bulan
  * tersusutkan s/d bulan lalu. runMonthlyDepreciation menghitung bulan
@@ -147,15 +144,26 @@ export function buildSeedAssets(seedNow: number): SeedAsset[] {
   const thisMonth = monthOf(seedNow);
   const lastPeriod = shiftMonth(thisMonth, -1);
   return ASSET_SPECS.map((s) => {
+    const acquiredDate = `${shiftMonth(thisMonth, -s.acquiredMonthsAgo)}-01`;
     const totalDepreciated = monthlyDepreciation(s) * s.monthsDepreciated;
     return {
       name: s.name,
       cost: s.cost,
       salvageValue: s.salvageValue,
       usefulLifeMonths: s.usefulLifeMonths,
-      acquiredDate: `${shiftMonth(thisMonth, -s.acquiredMonthsAgo)}-01`,
+      acquiredDate,
       totalDepreciated,
       lastDepreciatedPeriod: lastPeriod,
+      acquisitionEntry: {
+        date: acquiredDate,
+        description: `Perolehan ${s.name} (seed)`,
+        source: "manual",
+        paymentMethod: "transfer",
+        lines: [
+          { accountCode: "1-2000", debit: s.cost, credit: 0 },
+          { accountCode: "1-1100", debit: 0, credit: s.cost },
+        ],
+      },
       entry: {
         date: lastDayOfMonth(lastPeriod),
         description: `Penyusutan ${s.name} (seed)`,
@@ -175,6 +183,36 @@ export function buildSeedAssets(seedNow: number): SeedAsset[] {
       },
     };
   });
+}
+
+/** Modal awal disetor ke Bank BCA sebelum perolehan aset pertama. */
+export function buildSeedOpeningCapital(seedNow: number): SeedEntry {
+  const thisMonth = monthOf(seedNow);
+  return {
+    date: `${shiftMonth(thisMonth, -7)}-01`,
+    description: "Setoran modal awal perusahaan (seed)",
+    source: "manual",
+    paymentMethod: "transfer",
+    lines: [
+      { accountCode: "1-1100", debit: 250_000_000, credit: 0 },
+      { accountCode: "3-1000", debit: 0, credit: 250_000_000 },
+    ],
+  };
+}
+
+/** Pendapatan jasa bulan lalu (di luar MTD bulan berjalan), menjaga laba bersih kumulatif positif. */
+export function buildSeedPriorRevenue(seedNow: number): SeedEntry {
+  const lastPeriod = shiftMonth(monthOf(seedNow), -1);
+  return {
+    date: lastDayOfMonth(lastPeriod),
+    description: "Pendapatan jasa implementasi periode sebelumnya (seed)",
+    source: "manual",
+    paymentMethod: "transfer",
+    lines: [
+      { accountCode: "1-1100", debit: 20_000_000, credit: 0 },
+      { accountCode: "4-1000", debit: 0, credit: 20_000_000 },
+    ],
+  };
 }
 
 /** Beban operasional dibayar kas pada bulan anggaran, supaya kolom Aktual terisi. */
@@ -293,6 +331,14 @@ export async function seedFinanceAssetsAndBudgets(
     return id;
   };
 
+  await insertPostedEntryIfMissing(tx, {
+    orgId,
+    ownerId,
+    seedNow,
+    entry: buildSeedOpeningCapital(seedNow),
+    accountId,
+  });
+
   for (const asset of buildSeedAssets(seedNow)) {
     const [existing] = await tx
       .select({ id: fixedAssets.id })
@@ -323,10 +369,25 @@ export async function seedFinanceAssetsAndBudgets(
       orgId,
       ownerId,
       seedNow,
+      entry: asset.acquisitionEntry,
+      accountId,
+    });
+    await insertPostedEntryIfMissing(tx, {
+      orgId,
+      ownerId,
+      seedNow,
       entry: asset.entry,
       accountId,
     });
   }
+
+  await insertPostedEntryIfMissing(tx, {
+    orgId,
+    ownerId,
+    seedNow,
+    entry: buildSeedPriorRevenue(seedNow),
+    accountId,
+  });
 
   const budgetRows = buildSeedBudgets(seedNow);
   await tx

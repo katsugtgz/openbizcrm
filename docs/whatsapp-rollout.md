@@ -177,13 +177,15 @@ berjalan selesai, menutup socket tanpa logout, dan menyetel status sesi ke
   `src/db/schema.ts` (`whatsapp_auto_reply_rules` + enum
   `whatsapp_match_type`), migrasi `drizzle/0034_powerful_dracula.sql`;
   `src/lib/whatsapp/tables.ts` dihapus.
-- **Wiring payroll**: `src/lib/payroll/service.ts` `runPayroll()` memanggil
-  `notifyPayslipReady` per karyawan setelah commit sukses. BUTUH sumber nomor
-  HP staf — tabel karyawan saat ini TANPA kolom phone (hanya
-  `crm_contacts.phone` yang ada).
+- **Wiring HR (issue #21)**: SELESAI — kolom `employees.phone`,
+  `employees.wa_notify_opt_in`, dan `organizations.wa_notify_enabled`
+  ditambah lewat migrasi `drizzle/0035_flashy_scourge.sql`; hook event HR
+  aktif untuk absensi terlambat (`src/lib/attendance/service.ts`), payroll
+  final (`src/lib/payroll/service.ts`), dan penalti diterbitkan
+  (`src/lib/penalty/service.ts`) melalui `src/lib/whatsapp/hr-notify.ts`.
 - **Wiring pengumuman**: `src/lib/review/service.ts` `createAnnouncement()`
-  memanggil `notifyAnnouncement` (daftar nomor staf — sumber sama seperti di
-  atas).
+  dapat memanggil `notifyAnnouncement` memakai `employees.phone` yang
+  sekarang sudah tersedia bila pengumuman WA diaktifkan nanti.
 - **Wiring socket**: SELESAI (issue #22). Worker memanggil
   `findAutoReply(orgId, teks)` untuk pesan masuk dan mengantrekan balasan
   lewat `enqueueWhatsappMessage` (lihat "Menjalankan worker"). Route untuk

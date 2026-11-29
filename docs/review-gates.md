@@ -81,14 +81,17 @@ Prasyarat seed: CoA 8 akun kode kanonik, jurnal #1 balanced
 (Dr Kas = Cr Pendapatan Jasa Rp5jt), INV-001 draft PPN 11%
 (10jt + 1,1jt = 11,1jt) (`seed.ts:1193-1356`). Blok finance lanjutan
 (`src/db/seed-finance.ts`, dipanggil `seed.ts` setelah blok invoice)
-menambah 4 akun (1-2000, 1-2100, 5-2100, 5-3000), 3 aset tetap dengan
-jurnal depresiasi (entri #2-#4), 4 baris anggaran bulan berjalan, dan
-1 jurnal beban operasional (entri #5, Dr 5-2000 / Cr 1-1000 Rp3,2jt).
+menambah 4 akun (1-2000, 1-2100, 5-2100, 5-3000), setoran modal awal
+Rp250jt (Dr 1-1100 / Cr 3-1000), 3 aset tetap dengan jurnal perolehan
+(Dr 1-2000 / Cr 1-1100 Rp108jt total) + jurnal depresiasi kumulatif
+(Rp8jt total), pendapatan jasa periode lalu Rp20jt (Dr 1-1100 / Cr
+4-1000), 4 baris anggaran bulan berjalan, dan 1 jurnal beban operasional
+bulan berjalan (Dr 5-2000 / Cr 1-1000 Rp3,2jt). Total 10 jurnal posted.
 
 | Jalur klik | Hasil harapan |
 | --- | --- |
-| Akuntansi → `/akuntansi` | KPI Ekuitas + Laba = ekuitas + laba (tidak hanya ekuitas); tombol "Anggaran" menuju `/akuntansi/anggaran`. Setelah seed finance KPI "Total Aset" dan "Laba Bersih" −Rp6,2jt: beban penyusutan Rp8jt + beban operasional Rp3,2jt melampaui pendapatan Rp5jt, dan belum ada jurnal perolehan aset |
-| `/akuntansi/jurnal` | Entri #1 "Penerimaan kas jasa konsultasi" posted + 2 baris `code name` (bukan UUID); entri #2-#5 seed juga posted |
+| Akuntansi → `/akuntansi` | KPI Total Aset Rp263,8jt, Ekuitas + Laba Rp263,8jt, Laba Bersih +Rp13,8jt; tombol "Anggaran" menuju `/akuntansi/anggaran` |
+| `/akuntansi/jurnal` | Entri #1 "Penerimaan kas jasa konsultasi" posted + 2 baris `code name` (bukan UUID); entri #2–#10 finance seed (modal awal, 3 perolehan aset, 3 depresiasi, pendapatan periode lalu, beban operasional) juga posted |
 | `/akuntansi/buku-besar` | Agregat per entri, saldo berjalan deterministik |
 | `/akuntansi/laporan` | Laba Rugi berlabel eksplisit kumulatif/periode; neraca dari satu snapshot; teks "Neraca seimbang." tetap setelah entri seed |
 | Faktur → `/faktur`, `/faktur/[invoiceId]` | INV-001 draft Rp11,1jt + 1 item; tombol kirim (send) dapat dipakai karena kode akun kanonik |
@@ -127,7 +130,7 @@ Sel PARTIAL/NOL dalam scope Phase 1 menunjuk ke #13.
 | G3 proyek/tasks/timesheet | `seed.ts:499-687` | FULL | — |
 | G4 akuntansi/jurnal/buku besar/laporan/faktur | `seed.ts:1193-1356` | FULL | — |
 | G4 POS | NOL | PARTIAL | #13 follow-up: seed produk + penjualan contoh |
-| G4 aset tetap | `src/db/seed-finance.ts` (3 aset + 3 jurnal depresiasi) | FULL | — |
+| G4 aset tetap | `src/db/seed-finance.ts` (modal awal, 3 aset + perolehan + 3 depresiasi, pendapatan periode lalu) | FULL | — |
 | G4 anggaran (`/akuntansi/anggaran`) | `src/db/seed-finance.ts` (4 baris, 1 periode) + jurnal beban operasional | FULL | — |
 | G5 obrolan/cloud/laporan | `seed.ts:1358-1488` + turunan | FULL | — |
 
