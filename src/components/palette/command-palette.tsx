@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { Search } from "lucide-react";
+import { CornerDownLeft, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { searchPaletteAction } from "@/app/actions/palette-search";
 import {
@@ -17,8 +17,7 @@ const SEARCH_DEBOUNCE_MS = 200;
 
 /**
  * Command palette Ctrl+K (SPEC #40, CRM P1) — dependency-free: tanpa cmdk,
- * dialog + navigasi keyboard hand-rolled. Mount sekali di app-shell
- * (lihat .integration/impl-appendix-readme.md).
+ * dialog + navigasi keyboard hand-rolled. Mount sekali di app-shell.
  */
 export function CommandPalette() {
   const router = useRouter();
@@ -27,17 +26,32 @@ export function CommandPalette() {
   const [records, setRecords] = React.useState<PaletteItem[]>([]);
   const [active, setActive] = React.useState(0);
   const inputRef = React.useRef<HTMLInputElement>(null);
+  const previousFocusRef = React.useRef<HTMLElement | null>(null);
 
   const close = React.useCallback(() => {
     setOpen(false);
     setQuery("");
     setRecords([]);
     setActive(0);
+    const prev = previousFocusRef.current;
+    previousFocusRef.current = null;
+    if (prev && prev.isConnected) {
+      requestAnimationFrame(() => prev.focus());
+    }
   }, []);
 
-  // Ctrl+K / Cmd+K global — diabaikan saat mengetik di field agar tak
-  // membajak input (kecuali field palette itu sendiri).
   React.useEffect(() => {
+    function toggleOpen() {
+      if (open) {
+        close();
+        return;
+      }
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+      setOpen(true);
+    }
     function onKey(e: KeyboardEvent) {
       if (e.key.toLowerCase() !== "k" || !(e.ctrlKey || e.metaKey)) return;
       const el = e.target as HTMLElement | null;
@@ -49,32 +63,22 @@ export function CommandPalette() {
         el?.isContentEditable;
       if (inField && el !== inputRef.current) return;
       e.preventDefault();
-      setOpen((was) => !was);
-    }
-    // Tombol header (CommandPaletteTrigger) tak bisa mensintesis keydown
-    // tepercaya — ia kirim CustomEvent ini sebagai gantinya.
-    function onToggle() {
-      setOpen((was) => !was);
+      toggleOpen();
     }
     document.addEventListener("keydown", onKey);
-    document.addEventListener("palette:toggle", onToggle);
+    document.addEventListener("palette:toggle", toggleOpen);
     return () => {
       document.removeEventListener("keydown", onKey);
-      document.removeEventListener("palette:toggle", onToggle);
+      document.removeEventListener("palette:toggle", toggleOpen);
     };
-  }, []);
+  }, [open, close]);
 
-  // Buka selalu bersih: close() me-reset query/records/active, jadi
-  // effect ini hanya fokus (tanpa setState — react-hooks/set-state).
   React.useEffect(() => {
     if (!open) return;
     const raf = requestAnimationFrame(() => inputRef.current?.focus());
     return () => cancelAnimationFrame(raf);
   }, [open]);
 
-  // Pencarian record debounced; navigasi difilter lokal (sinkron).
-  // records dikosongkan di onChange saat query jadi kosong (bukan di sini)
-  // agar effect ini murni subscribe async (react-hooks/set-state).
   React.useEffect(() => {
     if (!open || !query.trim()) return;
     let cancelled = false;
@@ -119,12 +123,15 @@ export function CommandPalette() {
       const item = results[clamped];
       if (item) go(item);
     } else if (e.key === "Escape") {
+      e.preventDefault();
       close();
+    } else if (e.key === "Tab") {
+      // Modal focus trap: keep keyboard focus on combobox while open.
+      e.preventDefault();
+      inputRef.current?.focus();
     }
   }
 
-  // Tandai awal tiap grup SEBELUM render (tanpa mutasi saat map —
-  // react-hooks/immutability): item i = awal grup bila grupnya beda dgn i-1.
   const rows = React.useMemo(
     () =>
       results.map((item, i) => ({
@@ -138,7 +145,7 @@ export function CommandPalette() {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 p-4 pt-[12vh]"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 p-4 pt-[12vh] backdrop-blur-xs dark:bg-black/65"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) close();
       }}
@@ -147,9 +154,9 @@ export function CommandPalette() {
         role="dialog"
         aria-modal="true"
         aria-label="Pencarian cepat"
-        className="w-full max-w-lg overflow-hidden rounded-lg border bg-background shadow-lg"
+        className="w-full max-w-xl overflow-hidden rounded-2xl border border-border bg-popover text-popover-foreground shadow-elevation-high animate-in fade-in-0 zoom-in-95 duration-150"
       >
-        <div className="flex items-center gap-2 border-b px-3">
+        <div className="flex items-center gap-2.5 border-b border-border px-4">
           <Search
             className="size-4 shrink-0 text-muted-foreground"
             aria-hidden="true"
@@ -161,7 +168,6 @@ export function CommandPalette() {
               const value = e.target.value;
               setQuery(value);
               setActive(0);
-              // Hasil basi tak boleh bertahan saat query dikosongkan.
               if (!value.trim()) setRecords([]);
             }}
             onKeyDown={onInputKey}
@@ -176,9 +182,9 @@ export function CommandPalette() {
             }
             role="combobox"
             autoComplete="off"
-            className="h-12 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+            className="h-12 w-full bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
           />
-          <kbd className="hidden shrink-0 rounded border px-1.5 py-0.5 text-[10px] text-muted-foreground sm:block">
+          <kbd className="hidden shrink-0 rounded-md border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground sm:block">
             ESC
           </kbd>
         </div>
@@ -186,22 +192,23 @@ export function CommandPalette() {
           id="palette-listbox"
           role="listbox"
           aria-label="Hasil pencarian"
-          className="max-h-[40vh] overflow-y-auto p-2"
+          className="max-h-[44vh] overflow-y-auto p-2"
         >
           {results.length === 0 && (
-            <li className="px-3 py-6 text-center text-sm text-muted-foreground">
+            <li className="px-3 py-8 text-center text-sm text-muted-foreground">
               {query.trim()
                 ? "Tidak ada hasil."
                 : "Ketik untuk mencari halaman atau record."}
             </li>
           )}
           {rows.map(({ item, showHeader }, i) => {
+            const isSelected = i === clamped;
             return (
               <React.Fragment key={item.id}>
                 {showHeader && (
                   <li
                     aria-hidden="true"
-                    className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground"
+                    className="px-3 pt-2.5 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase"
                   >
                     {item.group}
                   </li>
@@ -209,52 +216,81 @@ export function CommandPalette() {
                 <li
                   id={`palette-opt-${item.id}`}
                   role="option"
-                  aria-selected={i === clamped}
+                  aria-selected={isSelected}
                   onMouseMove={() => setActive(i)}
                   onMouseDown={(e) => {
-                    // mousedown (bukan click): sebelum blur menutup panel.
                     e.preventDefault();
                     go(item);
                   }}
                   className={cn(
-                    "flex cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-2 text-sm",
-                    i === clamped && "bg-accent text-accent-foreground",
+                    "flex cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2 text-sm transition-colors",
+                    isSelected
+                      ? "bg-accent font-medium text-accent-foreground"
+                      : "text-foreground/90",
                   )}
                 >
                   <span className="truncate">{item.title}</span>
-                  {item.subtitle && (
-                    <span className="shrink-0 text-xs text-muted-foreground">
-                      {item.subtitle}
-                    </span>
-                  )}
+                  <span className="flex shrink-0 items-center gap-2">
+                    {item.subtitle && (
+                      <span className="text-xs text-muted-foreground">
+                        {item.subtitle}
+                      </span>
+                    )}
+                    {isSelected && (
+                      <CornerDownLeft
+                        className="size-3.5 text-brand-text"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </span>
                 </li>
               </React.Fragment>
             );
           })}
         </ul>
-        <div className="flex gap-3 border-t px-3 py-2 text-[11px] text-muted-foreground">
-          <span>↑↓ navigasi</span>
-          <span>Enter buka</span>
-          <span>Esc tutup</span>
+        <div className="flex items-center gap-4 border-t border-border bg-muted/35 px-4 py-2 text-[11px] text-muted-foreground">
+          <span className="inline-flex items-center gap-1">
+            <kbd className="rounded border border-border bg-card px-1 py-0.5 font-mono text-[11px]">
+              ↑↓
+            </kbd>
+            navigasi
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <kbd className="rounded border border-border bg-card px-1 py-0.5 font-mono text-[11px]">
+              Enter
+            </kbd>
+            buka
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <kbd className="rounded border border-border bg-card px-1 py-0.5 font-mono text-[11px]">
+              Esc
+            </kbd>
+            tutup
+          </span>
         </div>
       </div>
     </div>
   );
 }
 
-/** Tombol pemicu di header (opsional) — setara menekan Ctrl+K. */
+/** Tombol pemicu di header — setara menekan Ctrl+K. */
 export function CommandPaletteTrigger() {
   return (
     <Button
+      type="button"
       variant="outline"
       size="sm"
       onClick={() => document.dispatchEvent(new CustomEvent("palette:toggle"))}
       aria-label="Buka pencarian cepat (Ctrl+K)"
-      className="gap-2 text-muted-foreground"
+      className="size-10 rounded-full border-transparent bg-transparent p-0 text-foreground/75 shadow-none hover:bg-accent hover:text-foreground md:h-9 md:w-60 md:justify-between md:border-border md:bg-card md:px-3.5 md:text-muted-foreground md:shadow-2xs md:hover:border-border-strong md:hover:bg-card md:hover:text-foreground"
     >
-      <Search className="size-4" aria-hidden="true" />
-      <span className="hidden md:inline">Cari…</span>
-      <kbd className="hidden rounded border px-1 text-[10px] md:block">
+      <span className="flex items-center gap-2 truncate">
+        <Search className="size-4 shrink-0 md:size-3.5" aria-hidden="true" />
+        <span className="hidden truncate text-xs md:inline">
+          Cari halaman, data…
+        </span>
+      </span>
+      <kbd className="hidden shrink-0 rounded-md border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground md:block">
         Ctrl+K
       </kbd>
     </Button>

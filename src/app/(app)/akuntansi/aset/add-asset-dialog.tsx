@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { jakartaDateISO } from "@/lib/attendance/rules";
 import { addAssetAction } from "../actions";
 
@@ -40,14 +41,13 @@ function AccountSelect({
   return (
     <div className="space-y-2">
       <Label htmlFor={id}>{label}</Label>
-      <select
+      <NativeSelect
         id={id}
         name={id}
         required
         value={value}
         onChange={(e) => onChange(e.target.value)}
         aria-label={label}
-        className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
       >
         <option value="">Pilih akun…</option>
         {accounts.map((a) => (
@@ -55,7 +55,7 @@ function AccountSelect({
             {a.code} — {a.name}
           </option>
         ))}
-      </select>
+      </NativeSelect>
     </div>
   );
 }

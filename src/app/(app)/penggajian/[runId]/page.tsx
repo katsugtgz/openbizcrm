@@ -32,6 +32,8 @@ const MONTHS = [
   "Desember",
 ];
 
+export const instant = false;
+
 export default async function RunDetailPage({
   params,
 }: {

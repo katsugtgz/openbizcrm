@@ -7,9 +7,22 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-sans);
-  --font-mono: var(--font-geist-mono);
-  --font-heading: var(--font-sans);
+  --font-sans:
+    var(--font-figtree), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    Helvetica, Arial, sans-serif;
+  --font-mono:
+    var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, Monaco,
+    Consolas, monospace;
+  --font-heading:
+    var(--font-figtree), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    Helvetica, Arial, sans-serif;
+
+  --color-brand: var(--brand);
+  --color-brand-text: var(--brand-text);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-brand-muted: var(--brand-muted);
+  --color-brand-muted-foreground: var(--brand-muted-foreground);
+
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -18,15 +31,19 @@
   --color-sidebar-primary: var(--sidebar-primary);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar: var(--sidebar);
+
   --color-chart-5: var(--chart-5);
   --color-chart-4: var(--chart-4);
   --color-chart-3: var(--chart-3);
   --color-chart-2: var(--chart-2);
   --color-chart-1: var(--chart-1);
+
   --color-ring: var(--ring);
   --color-input: var(--input);
   --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
   --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-accent-foreground: var(--accent-foreground);
   --color-accent: var(--accent);
   --color-muted-foreground: var(--muted-foreground);
@@ -39,103 +56,404 @@
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
   --color-card: var(--card);
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
+
+  /* AstryX semantic status tokens */
+  --color-status-success-bg: var(--status-success-bg);
+  --color-status-success-fg: var(--status-success-fg);
+  --color-status-success-dot: var(--status-success-dot);
+  --color-status-success-border: var(--status-success-border);
+
+  --color-status-warning-bg: var(--status-warning-bg);
+  --color-status-warning-fg: var(--status-warning-fg);
+  --color-status-warning-dot: var(--status-warning-dot);
+  --color-status-warning-border: var(--status-warning-border);
+
+  --color-status-error-bg: var(--status-error-bg);
+  --color-status-error-fg: var(--status-error-fg);
+  --color-status-error-dot: var(--status-error-dot);
+  --color-status-error-border: var(--status-error-border);
+
+  --color-status-info-bg: var(--status-info-bg);
+  --color-status-info-fg: var(--status-info-fg);
+  --color-status-info-dot: var(--status-info-dot);
+  --color-status-info-border: var(--status-info-border);
+
+  --color-status-neutral-bg: var(--status-neutral-bg);
+  --color-status-neutral-fg: var(--status-neutral-fg);
+  --color-status-neutral-dot: var(--status-neutral-dot);
+  --color-status-neutral-border: var(--status-neutral-border);
+
+  --color-status-orange-bg: var(--status-orange-bg);
+  --color-status-orange-fg: var(--status-orange-fg);
+  --color-status-orange-dot: var(--status-orange-dot);
+  --color-status-orange-border: var(--status-orange-border);
+
+  --color-status-purple-bg: var(--status-purple-bg);
+  --color-status-purple-fg: var(--status-purple-fg);
+  --color-status-purple-dot: var(--status-purple-dot);
+  --color-status-purple-border: var(--status-purple-border);
+
+  --color-status-teal-bg: var(--status-teal-bg);
+  --color-status-teal-fg: var(--status-teal-fg);
+  --color-status-teal-dot: var(--status-teal-dot);
+  --color-status-teal-border: var(--status-teal-border);
+
+  --color-chat-outgoing-bg: var(--chat-outgoing-bg);
+  --color-chat-outgoing-fg: var(--chat-outgoing-fg);
+  --color-chat-outgoing-border: var(--chat-outgoing-border);
+
+  /* AstryX concentric radius hierarchy */
+  --radius-sm: 0.375rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.625rem;
+  --radius-xl: 0.875rem;
+  --radius-2xl: 1.125rem;
+  --radius-3xl: 1.5rem;
+  --radius-4xl: 1.75rem;
 }
 
 :root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  color-scheme: light;
+
+  /* Layered surface hierarchy (AstryX Neutral: body -> surface -> card -> popover) */
+  --background: #f5f5f7;
+  --foreground: #111113;
+  --card: #ffffff;
+  --card-foreground: #111113;
+  --popover: #ffffff;
+  --popover-foreground: #111113;
+
+  /* Brand Cobalt spark (AstryX signature accent) */
+  --brand: #0074e2;
+  --brand-text: #005bb5;
+  --brand-foreground: #ffffff;
+  --brand-muted: #e8f2ff;
+  --brand-muted-foreground: #00458c;
+
+  /* Monochrome primary emphasis */
+  --primary: #17171a;
+  --primary-foreground: #ffffff;
+  --secondary: #ececef;
+  --secondary-foreground: #1b1b1e;
+  --muted: #efeff2;
+  --muted-foreground: #585860;
+  --accent: #ebebf0;
+  --accent-foreground: #111113;
+
+  --destructive: #c9303a;
+  --destructive-foreground: #ffffff;
+
+  /* Subtle translucent boundaries & WCAG 1.4.11 (>=3:1) input/focus tokens */
+  --border: rgba(17, 17, 19, 0.085);
+  --border-strong: rgba(17, 17, 19, 0.16);
+  --input: #85858d;
+  --ring: #0067ce;
+
+  /* Overlay interaction tints */
+  --overlay-hover: rgba(17, 17, 19, 0.045);
+  --overlay-pressed: rgba(17, 17, 19, 0.09);
+
+  /* AstryX categorical chart palette */
+  --chart-1: #0074e2;
+  --chart-2: #198100;
+  --chart-3: #df6d1d;
+  --chart-4: #7c3aed;
+  --chart-5: #0d9488;
+
+  /* AstryX semantic & categorical status roles (WCAG AA paired) */
+  --status-success-bg: #e7f6e7;
+  --status-success-fg: #0b5615;
+  --status-success-dot: #198100;
+  --status-success-border: #b8e3b8;
+
+  --status-warning-bg: #fef6d8;
+  --status-warning-fg: #5c4300;
+  --status-warning-dot: #a16207;
+  --status-warning-border: #f3dc89;
+
+  --status-error-bg: #fdeae9;
+  --status-error-fg: #8a0011;
+  --status-error-dot: #c9303a;
+  --status-error-border: #f8c6c1;
+
+  --status-info-bg: #e8f2ff;
+  --status-info-fg: #003978;
+  --status-info-dot: #0074e2;
+  --status-info-border: #b9d7ff;
+
+  --status-neutral-bg: #ececef;
+  --status-neutral-fg: #3e3e46;
+  --status-neutral-dot: #71717a;
+  --status-neutral-border: #d9d9df;
+
+  --status-orange-bg: #fff0e5;
+  --status-orange-fg: #733100;
+  --status-orange-dot: #c2410c;
+  --status-orange-border: #ffd5b8;
+
+  --status-purple-bg: #f6ecfd;
+  --status-purple-fg: #5c0e6c;
+  --status-purple-dot: #8b35b8;
+  --status-purple-border: #e5c6f7;
+
+  --status-teal-bg: #e4f5f2;
+  --status-teal-fg: #00463d;
+  --status-teal-dot: #0d9488;
+  --status-teal-border: #a9e2d6;
+
+  --chat-outgoing-bg: #0067ce;
+  --chat-outgoing-fg: #ffffff;
+  --chat-outgoing-border: transparent;
+
+  /* Concentric radii */
+  --radius: 0.75rem;
+  --radius-chat: 1.375rem;
+
+  /* Sidebar surface */
+  --sidebar: #fbfbfc;
+  --sidebar-foreground: #17171a;
+  --sidebar-primary: #17171a;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #ededf1;
+  --sidebar-accent-foreground: #111113;
+  --sidebar-border: rgba(17, 17, 19, 0.08);
+  --sidebar-ring: #0067ce;
+
+  /* AstryX Elevation hierarchy — subtle quiet light drops */
+  --shadow-low:
+    0 1px 2px rgba(17, 17, 19, 0.04),
+    0 2px 6px rgba(17, 17, 19, 0.04);
+  --shadow-med:
+    0 2px 4px rgba(17, 17, 19, 0.05),
+    0 6px 16px rgba(17, 17, 19, 0.08);
+  --shadow-high:
+    0 4px 8px rgba(17, 17, 19, 0.08),
+    0 16px 36px rgba(17, 17, 19, 0.14);
+
+  /* AstryX motion tokens */
+  --duration-fast: 125ms;
+  --duration-medium: 240ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
+  color-scheme: dark;
+
+  /* Layered dark surfaces (never pure black, clear step separation) */
+  --background: #111113;
+  --foreground: #f4f4f6;
+  --card: #19191d;
+  --card-foreground: #f4f4f6;
+  --popover: #222227;
+  --popover-foreground: #f4f4f6;
+
+  /* Brand Cobalt (dark mode calibrated) */
+  --brand: #6d9cfe;
+  --brand-text: #8bb4ff;
+  --brand-foreground: #091326;
+  --brand-muted: rgba(109, 156, 254, 0.16);
+  --brand-muted-foreground: #a8cbff;
+
+  /* High-contrast monochrome primary in dark mode */
+  --primary: #f4f4f6;
+  --primary-foreground: #111113;
+  --secondary: #26262c;
+  --secondary-foreground: #f4f4f6;
+  --muted: #222227;
+  --muted-foreground: #a1a1ad;
+  --accent: #292930;
+  --accent-foreground: #f4f4f6;
+
+  --destructive: #ff705d;
+  --destructive-foreground: #140908;
+
+  /* Crisp translucent borders & WCAG 1.4.11 (>=3:1) input/focus tokens */
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --input: #71717e;
+  --ring: #6d9cfe;
+
+  --overlay-hover: rgba(255, 255, 255, 0.055);
+  --overlay-pressed: rgba(255, 255, 255, 0.1);
+
+  --chart-1: #6d9cfe;
+  --chart-2: #64af4c;
+  --chart-3: #ef9653;
+  --chart-4: #c084fc;
+  --chart-5: #4fd1c5;
+
+  /* Dark mode muted chromatic status ramps (AstryX DEC-3 chroma dampening) */
+  --status-success-bg: rgba(100, 175, 76, 0.16);
+  --status-success-fg: #a2df95;
+  --status-success-dot: #64af4c;
+  --status-success-border: rgba(100, 175, 76, 0.3);
+
+  --status-warning-bg: rgba(235, 198, 92, 0.16);
+  --status-warning-fg: #f3d780;
+  --status-warning-dot: #ffce2f;
+  --status-warning-border: rgba(235, 198, 92, 0.3);
+
+  --status-error-bg: rgba(255, 112, 93, 0.16);
+  --status-error-fg: #ffb1a8;
+  --status-error-dot: #ff705d;
+  --status-error-border: rgba(255, 112, 93, 0.3);
+
+  --status-info-bg: rgba(109, 156, 254, 0.16);
+  --status-info-fg: #a8cbff;
+  --status-info-dot: #6d9cfe;
+  --status-info-border: rgba(109, 156, 254, 0.3);
+
+  --status-neutral-bg: rgba(255, 255, 255, 0.085);
+  --status-neutral-fg: #d4d4dc;
+  --status-neutral-dot: #a1a1ad;
+  --status-neutral-border: rgba(255, 255, 255, 0.13);
+
+  --status-orange-bg: rgba(239, 150, 83, 0.16);
+  --status-orange-fg: #ffc08e;
+  --status-orange-dot: #ef9653;
+  --status-orange-border: rgba(239, 150, 83, 0.3);
+
+  --status-purple-bg: rgba(216, 133, 235, 0.16);
+  --status-purple-fg: #ebb6f8;
+  --status-purple-dot: #d885eb;
+  --status-purple-border: rgba(216, 133, 235, 0.3);
+
+  --status-teal-bg: rgba(79, 209, 197, 0.16);
+  --status-teal-fg: #9ce6dc;
+  --status-teal-dot: #4fd1c5;
+  --status-teal-border: rgba(79, 209, 197, 0.3);
+
+  --chat-outgoing-bg: #1d4d8f;
+  --chat-outgoing-fg: #f4f7fc;
+  --chat-outgoing-border: rgba(109, 156, 254, 0.38);
+
+  --sidebar: #141417;
+  --sidebar-foreground: #f4f4f6;
+  --sidebar-primary: #6d9cfe;
+  --sidebar-primary-foreground: #091326;
+  --sidebar-accent: #24242a;
+  --sidebar-accent-foreground: #f4f4f6;
+  --sidebar-border: rgba(255, 255, 255, 0.08);
+  --sidebar-ring: #6d9cfe;
+
+  /* AstryX Elevation: top specular rim on cards (no 2px border doubling), crisp bezel on floating layers */
+  --shadow-low:
+    0 1px 3px rgba(0, 0, 0, 0.28),
+    0 4px 10px rgba(0, 0, 0, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-med:
+    0 2px 6px rgba(0, 0, 0, 0.36),
+    0 8px 20px rgba(0, 0, 0, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  --shadow-high:
+    0 6px 12px rgba(0, 0, 0, 0.48),
+    0 18px 40px rgba(0, 0, 0, 0.66),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
 @layer base {
   * {
     @apply border-border outline-ring/50;
   }
-  body {
-    @apply bg-background text-foreground;
-  }
   html {
     @apply font-sans;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+  h1,
+  h2,
+  h3,
+  h4 {
+    @apply font-heading tracking-tight;
   }
 }
-/* View transitions (appended; shadcn theme tokens above are untouched) */
+
+/* AstryX ambient hero backdrop glow */
+.astryx-hero-glow {
+  background-image:
+    radial-gradient(
+      60% 50% at 50% 0%,
+      rgba(0, 116, 226, 0.09) 0%,
+      rgba(0, 116, 226, 0) 70%
+    ),
+    radial-gradient(
+      40% 45% at 18% 35%,
+      rgba(255, 206, 47, 0.045) 0%,
+      rgba(255, 206, 47, 0) 70%
+    ),
+    radial-gradient(
+      40% 45% at 84% 32%,
+      rgba(216, 133, 235, 0.09) 0%,
+      rgba(216, 133, 235, 0) 70%
+    );
+}
+
+.dark .astryx-hero-glow {
+  background-image:
+    radial-gradient(
+      60% 50% at 50% 0%,
+      rgba(109, 156, 254, 0.14) 0%,
+      rgba(109, 156, 254, 0) 70%
+    ),
+    radial-gradient(
+      38% 45% at 18% 40%,
+      rgba(223, 132, 63, 0.08) 0%,
+      rgba(223, 132, 63, 0) 70%
+    ),
+    radial-gradient(
+      38% 45% at 84% 36%,
+      rgba(192, 132, 252, 0.09) 0%,
+      rgba(192, 132, 252, 0) 70%
+    );
+}
+
+/* Elevation utility aliases matching AstryX tokens */
+.shadow-elevation-low {
+  box-shadow: var(--shadow-low);
+}
+.shadow-elevation-med {
+  box-shadow: var(--shadow-med);
+}
+.shadow-elevation-high {
+  box-shadow: var(--shadow-high);
+}
+
+/* Quiet custom scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+/* Native select readability in dark mode */
+select option {
+  background-color: var(--popover);
+  color: var(--popover-foreground);
+}
+
+/* View transitions */
 @media (prefers-reduced-motion: no-preference) {
   ::view-transition-old(root) {
-    animation: vt-fade-out 200ms ease-out both;
+    animation: vt-fade-out 180ms var(--ease-standard) both;
   }
 
   ::view-transition-new(root) {
-    animation: vt-fade-in 250ms ease-in both;
+    animation: vt-fade-in 220ms var(--ease-standard) both;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -161,11 +479,38 @@
   }
 }
 
+@keyframes landing-text-morph-in {
+  from {
+    opacity: 0;
+    filter: blur(8px);
+    transform: translateY(38%) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0) scale(1);
+  }
+}
+
+.landing-text-morph {
+  display: inline-block;
+}
+
+.landing-text-morph-word {
+  display: inline-block;
+  animation: landing-text-morph-in 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity, transform, filter;
+}
+
 /* Slip gaji: cetak bersih A4, sembunyikan chrome aplikasi. */
 @media print {
   @page {
     size: A4;
     margin: 12mm;
+  }
+  body {
+    background: #ffffff !important;
+    color: #111111 !important;
   }
   nav,
   aside,

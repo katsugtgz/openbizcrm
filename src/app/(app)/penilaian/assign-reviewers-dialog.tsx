@@ -14,6 +14,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { assignReviewersAction, type ActionResult } from "./actions";
 
 type MemberOption = { id: string; label: string };
@@ -73,50 +74,47 @@ export function AssignReviewersDialog({
           </DialogHeader>
           <div className="space-y-2">
             <Label htmlFor={`reviewee-${periodId}`}>Yang dinilai</Label>
-            <select
+            <NativeSelect
               id={`reviewee-${periodId}`}
               name="revieweeUserId"
               required
               aria-label="Yang dinilai"
-              className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
             >
               {members.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.label}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </div>
           <div className="space-y-2">
             <Label htmlFor={`reviewer-${periodId}`}>Penilai</Label>
-            <select
+            <NativeSelect
               id={`reviewer-${periodId}`}
               name="reviewerUserId"
               required
               aria-label="Penilai"
-              className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
             >
               {members.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.label}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </div>
           <div className="space-y-2">
             <Label htmlFor={`relation-${periodId}`}>Relasi</Label>
-            <select
+            <NativeSelect
               id={`relation-${periodId}`}
               name="relation"
               defaultValue="peer"
               aria-label="Relasi"
-              className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
             >
               <option value="self">Diri sendiri</option>
               <option value="peer">Rekan</option>
               <option value="supervisor">Atasan</option>
               <option value="subordinate">Bawahan</option>
-            </select>
+            </NativeSelect>
           </div>
           <DialogFooter>
             <Button

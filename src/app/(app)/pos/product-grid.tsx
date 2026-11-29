@@ -1,12 +1,22 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { useTransition } from "react";
+import type { ReactNode } from "react";
+import { useMemo, useState, useTransition } from "react";
+import { Minus, Package, Plus, ShoppingCart } from "lucide-react";
 import { toast } from "sonner";
 import { floorTax } from "@/lib/invoicing/totals";
 import { formatIDR } from "@/lib/money";
 import { jakartaDateISO } from "@/lib/attendance/rules";
+import { EmptyState } from "@/components/empty-state";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -17,6 +27,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { checkoutAction } from "./actions";
 
 interface Product {
@@ -27,7 +38,17 @@ interface Product {
   stockQty: number;
 }
 
-export function ProductGrid({ products }: { products: Product[] }) {
+export function ProductGrid({
+  products,
+  emptyCatalogAction,
+  recentSalesSlot,
+  restockSlot,
+}: {
+  products: Product[];
+  emptyCatalogAction?: ReactNode;
+  recentSalesSlot?: ReactNode;
+  restockSlot?: ReactNode;
+}) {
   const [cart, setCart] = useState<Map<string, number>>(new Map());
   const [taxPct, setTaxPct] = useState("0");
   const [checkoutOpen, setCheckoutOpen] = useState(false);
@@ -44,9 +65,6 @@ export function ProductGrid({ products }: { products: Product[] }) {
     [cart, products],
   );
   const subtotal = cartItems.reduce((s, x) => s + x.product.price * x.qty, 0);
-  // Total bisa melewati MAX_SAFE_INTEGER sebelum checkout tervalidasi —
-  // formatIDR lempar MoneyError saat render. Tandai tak aman, jangan crash
-  // (cubic pr8 product-grid:54).
   const unsafe = (v: number) => !Number.isSafeInteger(v);
   const taxAmount = useMemo(() => {
     try {
@@ -106,115 +124,193 @@ export function ProductGrid({ products }: { products: Product[] }) {
   const today = jakartaDateISO(new Date());
 
   return (
-    <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-        {products.length === 0 ? (
-          <p className="col-span-full py-6 text-center text-sm text-muted-foreground">
-            Belum ada produk. Tambahkan lewat panel Produk.
-          </p>
-        ) : (
-          products.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => addToCart(p)}
-              disabled={p.stockQty === 0}
-              className="flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:opacity-50"
-              aria-label={`Tambah ${p.name} ke keranjang, stok ${p.stockQty}`}
-            >
-              <span className="text-sm font-medium">{p.name}</span>
-              <span className="font-mono text-xs text-muted-foreground">
-                {p.sku}
-              </span>
-              <span className="text-sm tabular-nums">{formatIDR(p.price)}</span>
-              <span
-                className={
-                  p.stockQty === 0
-                    ? "text-xs text-destructive"
-                    : "text-xs text-muted-foreground"
-                }
+    <div className="grid items-start gap-6 lg:grid-cols-[3fr_2fr]">
+      <Card className="lg:col-start-1">
+        <CardHeader>
+          <CardTitle>Katalog Produk</CardTitle>
+          {products.length > 0 && (
+            <CardDescription>
+              {products.length} produk terdaftar — klik kartu untuk menambah ke
+              keranjang.
+            </CardDescription>
+          )}
+        </CardHeader>
+        <CardContent>
+          {products.length === 0 ? (
+            <EmptyState
+              icon={Package}
+              title="Belum ada produk"
+              description="Tambahkan produk pertama untuk mulai mencatat penjualan di kasir."
+              action={emptyCatalogAction}
+            />
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              {products.map((p) => {
+                const inCart = cart.get(p.id) ?? 0;
+                const outOfStock = p.stockQty === 0;
+                const lowStock = p.stockQty > 0 && p.stockQty <= 5;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => addToCart(p)}
+                    disabled={outOfStock}
+                    className="group relative flex flex-col justify-between gap-3 rounded-xl border border-border bg-muted/35 p-4 text-left transition-all duration-150 hover:border-border-strong hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-55 dark:bg-background/60"
+                    aria-label={`Tambah ${p.name} ke keranjang, stok ${p.stockQty}`}
+                  >
+                    <div className="flex w-full items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="block truncate font-heading text-sm font-semibold text-foreground">
+                          {p.name}
+                        </span>
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          {p.sku}
+                        </span>
+                      </div>
+                      {inCart > 0 && (
+                        <Badge variant="info" className="tabular-nums">
+                          ×{inCart}
+                        </Badge>
+                      )}
+                    </div>
+
+                    <div className="flex w-full items-center justify-between gap-2 pt-1">
+                      <span className="font-heading text-sm font-semibold tabular-nums text-foreground">
+                        {formatIDR(p.price)}
+                      </span>
+                      <Badge
+                        variant={
+                          outOfStock
+                            ? "destructive"
+                            : lowStock
+                              ? "warning"
+                              : "success"
+                        }
+                        dot
+                      >
+                        Stok {p.stockQty}
+                      </Badge>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <div className="space-y-6 lg:sticky lg:top-20 lg:col-start-2 lg:row-span-2 lg:row-start-1">
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between gap-3">
+            <div>
+              <CardTitle className="flex items-center gap-2">
+                <ShoppingCart
+                  className="size-4 text-brand-text"
+                  aria-hidden="true"
+                />
+                Keranjang
+              </CardTitle>
+              <CardDescription>
+                {products.length === 0
+                  ? "Tambahkan produk terlebih dahulu untuk memulai transaksi."
+                  : cartItems.length === 0
+                    ? "Klik kartu produk di katalog untuk menambah ke keranjang."
+                    : `${cartItems.reduce((s, x) => s + x.qty, 0)} item dipilih.`}
+              </CardDescription>
+            </div>
+            {cartItems.length > 0 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => setCart(new Map())}
               >
-                stok {p.stockQty}
-              </span>
-            </button>
-          ))
-        )}
+                Kosongkan
+              </Button>
+            )}
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {cartItems.length > 0 && (
+              <ul className="divide-y divide-border">
+                {cartItems.map(({ product, qty }) => (
+                  <li
+                    key={product.id}
+                    className="flex items-center justify-between gap-3 py-2.5 text-sm first:pt-0 last:pb-0"
+                  >
+                    <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                      {product.name}
+                    </span>
+                    <span className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="icon-xs"
+                        onClick={() => dec(product.id)}
+                        aria-label={`Kurangi ${product.name}`}
+                      >
+                        <Minus className="size-3" aria-hidden="true" />
+                      </Button>
+                      <span className="w-7 text-center text-xs font-semibold tabular-nums">
+                        {qty}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="icon-xs"
+                        onClick={() => addToCart(product)}
+                        aria-label={`Tambah ${product.name}`}
+                      >
+                        <Plus className="size-3" aria-hidden="true" />
+                      </Button>
+                    </span>
+                    <span className="w-28 text-right text-xs font-medium tabular-nums">
+                      {unsafe(product.price * qty)
+                        ? "—"
+                        : formatIDR(product.price * qty)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {totalsUsable ? (
+              <div className="space-y-1.5 rounded-xl border border-border bg-muted/40 p-3.5 text-sm tabular-nums dark:bg-background/60">
+                <p className="flex justify-between text-xs text-muted-foreground">
+                  <span>Subtotal</span>
+                  <span>{formatIDR(subtotal)}</span>
+                </p>
+                <p className="flex justify-between text-xs text-muted-foreground">
+                  <span>PPN</span>
+                  <span>{formatIDR(taxAmount)}</span>
+                </p>
+                <p className="flex justify-between border-t border-border pt-2 font-heading text-base font-semibold text-foreground">
+                  <span>Total</span>
+                  <span>{formatIDR(total)}</span>
+                </p>
+              </div>
+            ) : (
+              <p className="rounded-xl border border-status-error-border bg-status-error-bg px-3.5 py-2.5 text-xs text-status-error-fg">
+                Total keranjang melebihi batas aman. Kurangi jumlah item.
+              </p>
+            )}
+
+            <Button
+              className="w-full"
+              size="lg"
+              disabled={cartItems.length === 0 || !totalsUsable}
+              onClick={() => setCheckoutOpen(true)}
+            >
+              Checkout
+            </Button>
+          </CardContent>
+        </Card>
+
+        {restockSlot}
       </div>
 
-      <div className="rounded-lg border p-4">
-        <p className="mb-2 text-sm font-medium">Keranjang</p>
-        {cartItems.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            Klik produk untuk menambah.
-          </p>
-        ) : (
-          <ul className="space-y-2">
-            {cartItems.map(({ product, qty }) => (
-              <li
-                key={product.id}
-                className="flex items-center justify-between gap-2 text-sm"
-              >
-                <span className="min-w-0 flex-1 truncate">{product.name}</span>
-                <span className="flex items-center gap-1">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon"
-                    className="size-7"
-                    onClick={() => dec(product.id)}
-                    aria-label={`Kurangi ${product.name}`}
-                  >
-                    −
-                  </Button>
-                  <span className="w-8 text-center tabular-nums">{qty}</span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon"
-                    className="size-7"
-                    onClick={() => addToCart(product)}
-                    aria-label={`Tambah ${product.name}`}
-                  >
-                    +
-                  </Button>
-                </span>
-                <span className="w-24 text-right tabular-nums">
-                  {unsafe(product.price * qty)
-                    ? "—"
-                    : formatIDR(product.price * qty)}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-        {totalsUsable ? (
-          <div className="mt-3 space-y-1 border-t pt-3 text-sm tabular-nums">
-            <p className="flex justify-between">
-              <span className="text-muted-foreground">Subtotal</span>
-              <span>{formatIDR(subtotal)}</span>
-            </p>
-            <p className="flex justify-between">
-              <span className="text-muted-foreground">PPN</span>
-              <span>{formatIDR(taxAmount)}</span>
-            </p>
-            <p className="flex justify-between font-semibold">
-              <span>Total</span>
-              <span>{formatIDR(total)}</span>
-            </p>
-          </div>
-        ) : (
-          <p className="mt-3 border-t pt-3 text-sm text-destructive">
-            Total keranjang melebihi batas aman. Kurangi jumlah item.
-          </p>
-        )}
-        <Button
-          className="mt-3 w-full"
-          disabled={cartItems.length === 0 || !totalsUsable}
-          onClick={() => setCheckoutOpen(true)}
-        >
-          Checkout
-        </Button>
-      </div>
+      {recentSalesSlot && (
+        <div className="lg:col-start-1">{recentSalesSlot}</div>
+      )}
 
       <Dialog open={checkoutOpen} onOpenChange={setCheckoutOpen}>
         <DialogContent>
@@ -222,27 +318,29 @@ export function ProductGrid({ products }: { products: Product[] }) {
             <DialogHeader>
               <DialogTitle>Konfirmasi Checkout</DialogTitle>
               <DialogDescription>
-                {cartItems.length} produk, stok dipotong, jurnal posted
+                {cartItems.length} produk, stok dipotong, jurnal tercatat
                 otomatis.
               </DialogDescription>
             </DialogHeader>
-            <p className="text-lg font-semibold tabular-nums">
-              {totalsUsable ? formatIDR(total) : "—"}
-            </p>
+            <div className="rounded-xl border border-border bg-muted/40 px-4 py-3 dark:bg-background/60">
+              <p className="text-xs text-muted-foreground">Total Bayar</p>
+              <p className="font-heading text-2xl font-bold tabular-nums text-foreground">
+                {totalsUsable ? formatIDR(total) : "—"}
+              </p>
+            </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-2">
                 <Label htmlFor="pos-pay">Metode bayar</Label>
-                <select
+                <NativeSelect
                   id="pos-pay"
                   name="paymentMethod"
                   defaultValue="cash"
                   aria-label="Metode bayar"
-                  className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
                 >
                   <option value="cash">Kas</option>
                   <option value="transfer">Transfer</option>
                   <option value="qris">QRIS</option>
-                </select>
+                </NativeSelect>
               </div>
               <div className="space-y-2">
                 <Label htmlFor="pos-date">Tanggal</Label>

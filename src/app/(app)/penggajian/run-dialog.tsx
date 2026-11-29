@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { formatIDR } from "@/lib/money";
 import { previewPayrollAction, runPayrollAction } from "./actions";
 
@@ -100,18 +101,17 @@ export function RunPayrollDialog() {
           >
             <div className="flex-1 space-y-1">
               <Label htmlFor="dialog-month">Bulan</Label>
-              <select
+              <NativeSelect
                 id="dialog-month"
                 name="month"
                 defaultValue={now.getMonth() + 1}
-                className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
               >
                 {MONTHS.map((m, i) => (
                   <option key={m} value={i + 1}>
                     {m}
                   </option>
                 ))}
-              </select>
+              </NativeSelect>
             </div>
             <div className="space-y-1">
               <Label htmlFor="dialog-year">Tahun</Label>

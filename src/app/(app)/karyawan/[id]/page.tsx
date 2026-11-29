@@ -24,6 +24,8 @@ function Row({ label, value }: { label: string; value: React.ReactNode }) {
   );
 }
 
+export const instant = false;
+
 export default async function KaryawanDetailPage({
   params,
 }: {
@@ -51,11 +53,14 @@ export default async function KaryawanDetailPage({
             {employee.name}
           </h1>
           <Badge
-            className={
+            variant={
               employee.status === "active"
-                ? "bg-green-100 text-green-800"
-                : "bg-gray-100 text-gray-700"
+                ? "success"
+                : employee.status === "suspended"
+                  ? "destructive"
+                  : "neutral"
             }
+            dot
           >
             {STATUS_LABEL[employee.status] ?? employee.status}
           </Badge>

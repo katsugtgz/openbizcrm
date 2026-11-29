@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import {
   createCompanyAction,
   createContactAction,
@@ -353,9 +354,9 @@ export function NewContactDialog({
             <DialogTitle>Kontak Baru</DialogTitle>
           </DialogHeader>
           <div className="space-y-2">
-            <Label>Perusahaan</Label>
-            <select
-              className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm"
+            <Label htmlFor="contact-company">Perusahaan</Label>
+            <NativeSelect
+              id="contact-company"
               value={companyId}
               onChange={(e) => setCompanyId(e.target.value)}
               aria-label="Perusahaan kontak"
@@ -366,7 +367,7 @@ export function NewContactDialog({
                   {c.name}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </div>
           <div className="space-y-2">
             <Label htmlFor="contact-name">Nama</Label>

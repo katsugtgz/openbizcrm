@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { recordPaymentAction } from "./actions";
 
 export function PaymentDialog({
@@ -74,17 +75,16 @@ export function PaymentDialog({
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-2">
               <Label htmlFor="pay-method">Metode</Label>
-              <select
+              <NativeSelect
                 id="pay-method"
                 name="method"
                 defaultValue="transfer"
                 aria-label="Metode pembayaran"
-                className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
               >
                 <option value="transfer">Transfer</option>
                 <option value="cash">Kas</option>
                 <option value="qris">QRIS</option>
-              </select>
+              </NativeSelect>
             </div>
             <div className="space-y-2">
               <Label htmlFor="pay-date">Tanggal bayar</Label>

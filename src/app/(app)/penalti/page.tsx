@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { ShieldAlert, ShieldCheck } from "lucide-react";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { hasRole, requireOrgRole } from "@/lib/org-scope";
@@ -6,6 +7,9 @@ import { listEmployees } from "@/lib/repos/hrm-repo";
 import { PENALTY_LIST_LIMIT, listPenalties } from "@/lib/penalty/service";
 import { PENALTY_SEVERITY_LABEL } from "@/lib/penalty/validate";
 import type { PenaltySeverity } from "@/db/schema";
+import { EmptyState } from "@/components/empty-state";
+import { PageHeader } from "@/components/page-header";
+import { StatCard } from "@/components/stat-card";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -20,16 +24,21 @@ import { IssuePenaltyForm } from "./issue-form";
 
 export const metadata = { title: "Penalti" };
 
-const SEVERITY_BADGE: Record<PenaltySeverity, string> = {
-  ringan: "bg-green-100 text-green-800",
-  sedang: "bg-amber-100 text-amber-800",
-  berat: "bg-red-100 text-red-800",
+const SEVERITY_VARIANT: Record<
+  PenaltySeverity,
+  "success" | "warning" | "destructive"
+> = {
+  ringan: "success",
+  sedang: "warning",
+  berat: "destructive",
 };
 
 function formatWIB(date: Date): string {
   const shifted = new Date(date.getTime() + 7 * 60 * 60_000);
   return shifted.toISOString().replace("T", " ").slice(0, 16) + " WIB";
 }
+
+export const instant = false;
 
 export default async function PenaltiPage() {
   const user = await session.getSession();
@@ -46,30 +55,26 @@ export default async function PenaltiPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Poin Penalti</h1>
-        <p className="text-sm text-muted-foreground">
-          {result.scope === "own"
+      <PageHeader
+        eyebrow="SDM & Tim"
+        title="Poin Penalti"
+        description={
+          result.scope === "own"
             ? "Catatan pelanggaran kebijakan Anda — transparan dan terdokumentasi."
-            : "Catatan pelanggaran kebijakan seluruh karyawan."}
-        </p>
+            : "Catatan pelanggaran kebijakan seluruh karyawan."
+        }
+      />
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <StatCard
+          label={
+            result.scope === "own" ? "Total Poin Anda" : "Total Poin Tercatat"
+          }
+          value={`${result.totalPoints} poin`}
+          sublabel={`Dari ${result.rows.length} catatan${result.truncated ? ` (ditampilkan ${PENALTY_LIST_LIMIT})` : ""}`}
+          icon={result.totalPoints > 0 ? ShieldAlert : ShieldCheck}
+          tone={result.totalPoints > 0 ? "warning" : "success"}
+        />
       </div>
-      <Card>
-        <CardHeader>
-          <CardTitle>
-            {result.scope === "own" ? "Total Poin Anda" : "Total Poin Tercatat"}
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <p className="text-3xl font-bold tabular-nums">
-            {result.totalPoints}
-            <span className="ml-2 text-sm font-normal text-muted-foreground">
-              poin dari {result.rows.length} catatan
-              {result.truncated ? ` (ditampilkan ${PENALTY_LIST_LIMIT})` : ""}
-            </span>
-          </p>
-        </CardContent>
-      </Card>
       <Card>
         <CardHeader>
           <CardTitle>
@@ -78,11 +83,19 @@ export default async function PenaltiPage() {
         </CardHeader>
         <CardContent>
           {result.rows.length === 0 ? (
-            <p className="py-8 text-center text-sm text-muted-foreground">
-              {result.scope === "own"
-                ? "Bersih — tidak ada catatan penalti."
-                : "Belum ada catatan penalti."}
-            </p>
+            <EmptyState
+              icon={ShieldCheck}
+              title={
+                result.scope === "own"
+                  ? "Catatan bersih"
+                  : "Belum ada catatan penalti"
+              }
+              description={
+                result.scope === "own"
+                  ? "Tidak ada pelanggaran kebijakan yang tercatat pada akun Anda."
+                  : "Pelanggaran kebijakan yang dicatat akan tampil pada tabel ini."
+              }
+            />
           ) : (
             <Table>
               <TableHeader>
@@ -109,7 +122,7 @@ export default async function PenaltiPage() {
                       </TableCell>
                     )}
                     <TableCell>
-                      <Badge className={SEVERITY_BADGE[r.severity]}>
+                      <Badge variant={SEVERITY_VARIANT[r.severity]} dot>
                         {PENALTY_SEVERITY_LABEL[r.severity]}
                       </Badge>
                     </TableCell>

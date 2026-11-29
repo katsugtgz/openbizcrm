@@ -21,11 +21,11 @@ function parseDay(s: string): number {
 }
 
 const STATUS_BG: Record<string, string> = {
-  todo: "bg-gray-400",
-  in_progress: "bg-blue-500",
-  review: "bg-orange-400",
-  done: "bg-green-500",
-  blocked: "bg-red-500",
+  todo: "bg-status-neutral-dot",
+  in_progress: "bg-status-info-dot",
+  review: "bg-status-orange-dot",
+  done: "bg-status-success-dot",
+  blocked: "bg-status-error-dot",
 };
 
 /**
@@ -104,7 +104,7 @@ export function GanttChart({ tasks }: { tasks: GanttTask[] }) {
           {weeks.map((w) => (
             <div
               key={w}
-              className="border-l p-2 text-center text-[10px] text-muted-foreground"
+              className="border-l p-2 text-center text-[11px] text-muted-foreground"
             >
               {fmt.format(new Date(w))}
             </div>
@@ -126,7 +126,7 @@ export function GanttChart({ tasks }: { tasks: GanttTask[] }) {
               <div key={w} className="relative h-8 border-l">
                 {i + 1 === start && (
                   <div
-                    className={`absolute top-1/2 h-3 -translate-y-1/2 rounded-full ${STATUS_BG[task.status] ?? "bg-gray-400"}`}
+                    className={`absolute top-1/2 h-3 -translate-y-1/2 rounded-full ${STATUS_BG[task.status] ?? "bg-status-neutral-dot"}`}
                     style={{
                       left: 4,
                       width: `calc(${span} * 100% + ${(span - 1) * 1}px - 8px)`,

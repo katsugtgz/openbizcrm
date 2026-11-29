@@ -256,6 +256,7 @@ export function VoiceRecorder({
         variant="outline"
         size="icon"
         disabled
+        className="rounded-full"
         title="Peramban tidak mendukung perekaman audio"
         aria-label="Rekam pesan suara (tidak didukung)"
       >
@@ -268,12 +269,12 @@ export function VoiceRecorder({
     return (
       <span className="inline-flex items-center gap-2">
         <span
-          className="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-red-50 px-2 py-1 text-xs font-medium text-red-700 tabular-nums"
+          className="inline-flex items-center gap-1.5 rounded-full border border-status-error-border bg-status-error-bg px-2.5 py-1 text-xs font-medium text-status-error-fg tabular-nums"
           role="timer"
           aria-label={`Merekam ${formatVoiceDuration(elapsed)}`}
         >
           <span
-            className="size-2 animate-pulse rounded-full bg-red-500"
+            className="size-2 animate-pulse rounded-full bg-status-error-dot"
             aria-hidden="true"
           />
           {formatVoiceDuration(elapsed)}
@@ -281,6 +282,7 @@ export function VoiceRecorder({
         <Button
           type="button"
           size="icon"
+          className="rounded-full"
           onClick={() => recorderRef.current?.stop()}
           aria-label="Berhenti merekam"
         >
@@ -290,6 +292,7 @@ export function VoiceRecorder({
           type="button"
           variant="outline"
           size="icon"
+          className="rounded-full"
           onClick={cancelRecording}
           aria-label="Batalkan rekaman"
         >
@@ -305,6 +308,7 @@ export function VoiceRecorder({
         type="button"
         variant="outline"
         size="icon"
+        className="rounded-full"
         onClick={start}
         disabled={state === "sending"}
         title="Rekam pesan suara"
@@ -317,7 +321,7 @@ export function VoiceRecorder({
         <div
           role="dialog"
           aria-label="Pratinjau pesan suara"
-          className="fixed bottom-4 left-1/2 z-40 w-[min(28rem,calc(100%-2rem))] -translate-x-1/2 rounded-lg border bg-background p-3 shadow-lg"
+          className="fixed bottom-4 left-1/2 z-40 w-[min(28rem,calc(100%-2rem))] -translate-x-1/2 rounded-2xl border border-border bg-popover p-3.5 text-popover-foreground shadow-elevation-high"
         >
           <audio
             controls

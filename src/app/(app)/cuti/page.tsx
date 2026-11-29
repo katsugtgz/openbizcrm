@@ -1,6 +1,7 @@
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { redirect } from "next/navigation";
+import { CalendarCheck, CalendarClock, CalendarOff } from "lucide-react";
 import {
   listLeaveRequests,
   listBalances,
@@ -8,6 +9,9 @@ import {
 } from "@/lib/leave/repo";
 import { submitLeaveAction, actLeaveAction } from "./actions";
 import { LeaveToasts } from "./toasts";
+import { EmptyState } from "@/components/empty-state";
+import { PageHeader } from "@/components/page-header";
+import { StatCard } from "@/components/stat-card";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -18,6 +22,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -38,10 +43,16 @@ const TYPE_LABEL: Record<string, string> = {
   wfh: "WFH",
 };
 
-const STATUS_BADGE: Record<string, string> = {
-  pending: "bg-yellow-100 text-yellow-800",
-  approved: "bg-green-100 text-green-800",
-  rejected: "bg-red-100 text-red-800",
+const STATUS_VARIANT: Record<string, "warning" | "success" | "destructive"> = {
+  pending: "warning",
+  approved: "success",
+  rejected: "destructive",
+};
+
+const STATUS_LABEL: Record<string, string> = {
+  pending: "Menunggu",
+  approved: "Disetujui",
+  rejected: "Ditolak",
 };
 
 type Balances = Awaited<ReturnType<typeof listBalances>>;
@@ -62,18 +73,13 @@ function BalanceCard({
       : bal.izinRemaining
     : null;
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-sm font-medium text-muted-foreground">
-          Sisa {TYPE_LABEL[kind]} {year}
-        </CardTitle>
-      </CardHeader>
-      <CardContent>
-        <p className="text-3xl font-semibold tabular-nums">
-          {remaining ?? "—"}
-        </p>
-      </CardContent>
-    </Card>
+    <StatCard
+      label={`Sisa ${TYPE_LABEL[kind]} ${year}`}
+      value={remaining !== null ? `${remaining} hari` : "—"}
+      sublabel={kind === "cuti" ? "Berlaku sejak 1 Juli" : "Berlaku sebelum 1 Juli"}
+      icon={kind === "cuti" ? CalendarCheck : CalendarClock}
+      tone={kind === "cuti" ? "brand" : "teal"}
+    />
   );
 }
 
@@ -117,16 +123,11 @@ async function LeaveSection({
             </div>
             <div className="flex flex-col gap-2">
               <Label htmlFor="type">Jenis</Label>
-              <select
-                id="type"
-                name="type"
-                className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs"
-                defaultValue=""
-              >
+              <NativeSelect id="type" name="type" defaultValue="">
                 <option value="">Otomatis (dari tanggal)</option>
                 <option value="cuti">Cuti</option>
                 <option value="izin">Izin</option>
-              </select>
+              </NativeSelect>
             </div>
             <div className="flex flex-col gap-2">
               <Label htmlFor="reason">Alasan</Label>
@@ -145,9 +146,11 @@ async function LeaveSection({
         </CardHeader>
         <CardContent>
           {requests.length === 0 ? (
-            <p className="py-8 text-center text-sm text-muted-foreground">
-              Belum ada pengajuan cuti/izin.
-            </p>
+            <EmptyState
+              icon={CalendarOff}
+              title="Belum ada pengajuan cuti/izin"
+              description="Ajukan cuti atau izin lewat formulir di atas untuk memantau status persetujuan."
+            />
           ) : (
             <Table>
               <TableHeader>
@@ -175,8 +178,11 @@ async function LeaveSection({
                       ) + 1}
                     </TableCell>
                     <TableCell>
-                      <Badge className={STATUS_BADGE[r.status] ?? ""}>
-                        {r.status}
+                      <Badge
+                        variant={STATUS_VARIANT[r.status] ?? "neutral"}
+                        dot
+                      >
+                        {STATUS_LABEL[r.status] ?? r.status}
                       </Badge>
                     </TableCell>
                     <TableCell className="text-right">
@@ -253,6 +259,8 @@ function SectionSkeleton() {
   );
 }
 
+export const instant = false;
+
 export default async function CutiPage({
   searchParams,
 }: {
@@ -268,14 +276,11 @@ export default async function CutiPage({
 
   return (
     <div className="flex flex-col gap-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">
-          Cuti &amp; Izin
-        </h1>
-        <p className="text-sm text-muted-foreground">
-          Ajukan cuti/izin dan pantau status persetujuan.
-        </p>
-      </div>
+      <PageHeader
+        eyebrow="SDM & Tim"
+        title="Cuti & Izin"
+        description="Ajukan cuti atau izin dan pantau status persetujuan berjenjang."
+      />
       <Suspense fallback={<SectionSkeleton />}>
         <LeaveSection userId={userId} orgId={orgId} />
       </Suspense>

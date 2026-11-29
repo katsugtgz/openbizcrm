@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import { Plus } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -106,7 +107,10 @@ export function NewDealDialog({
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
-        <Button>Deal Baru</Button>
+        <Button size="sm">
+          <Plus className="size-3.5" aria-hidden="true" />
+          Deal Baru
+        </Button>
       </DialogTrigger>
       <DialogContent>
         <form action={submit} className="space-y-4">

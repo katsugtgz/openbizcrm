@@ -10,6 +10,8 @@ import { updateEmployeeAction } from "../../actions";
 import { EmployeeForm } from "../../employee-form";
 import { Button } from "@/components/ui/button";
 
+export const instant = false;
+
 export default async function KaryawanEditPage({
   params,
   searchParams,

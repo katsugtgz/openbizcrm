@@ -13,7 +13,9 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import type { ReviewFormField } from "@/db/schema";
@@ -44,7 +46,7 @@ export function ReviewFormActions({
   }
 
   return (
-    <div className="flex items-center gap-1">
+    <div className="flex flex-wrap items-center gap-1.5">
       {form.status === "draft" && (
         <Button
           size="sm"
@@ -52,7 +54,7 @@ export function ReviewFormActions({
           disabled={pending}
           onClick={() => run(publishFormAction)}
         >
-          Publish
+          Terbitkan
         </Button>
       )}
       {form.status === "active" && (
@@ -154,21 +156,19 @@ export function SubmitReviewForm({
           {fields.map((f) => (
             <div key={f.key} className="space-y-2">
               {f.type === "checkbox" ? (
-                <label className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
+                <label className="flex cursor-pointer items-center gap-2.5 text-sm">
+                  <Checkbox
                     name={f.key}
                     aria-label={f.label}
-                    className="h-4 w-4"
                   />
                   {f.label}
-                  {f.required && <span className="text-red-600">*</span>}
+                  {f.required && <span className="text-destructive">*</span>}
                 </label>
               ) : (
                 <>
                   <Label htmlFor={`${f.key}-${assignmentId}`}>
                     {f.label}
-                    {f.required && <span className="text-red-600"> *</span>}
+                    {f.required && <span className="text-destructive"> *</span>}
                   </Label>
                   {f.type === "textarea" && (
                     <Textarea
@@ -200,12 +200,11 @@ export function SubmitReviewForm({
                     />
                   )}
                   {f.type === "select" && (
-                    <select
+                    <NativeSelect
                       id={`${f.key}-${assignmentId}`}
                       name={f.key}
                       required={f.required}
                       aria-label={f.label}
-                      className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
                     >
                       <option value="">— Pilih —</option>
                       {(f.options ?? []).map((o) => (
@@ -213,7 +212,7 @@ export function SubmitReviewForm({
                           {o}
                         </option>
                       ))}
-                    </select>
+                    </NativeSelect>
                   )}
                 </>
               )}

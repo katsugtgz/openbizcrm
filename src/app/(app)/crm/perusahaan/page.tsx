@@ -182,6 +182,8 @@ function TablesSkeleton() {
   );
 }
 
+export const instant = false;
+
 export default async function PerusahaanPage() {
   const user = await session.getSession();
   if (!user) redirect("/login");

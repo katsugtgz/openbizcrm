@@ -67,16 +67,16 @@ export function NewTaskDialog({ projectId }: { projectId: string }) {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-2">
-              <Label>Prioritas</Label>
+              <Label htmlFor="task-priority">Prioritas</Label>
               <Select value={priority} onValueChange={setPriority}>
-                <SelectTrigger className="w-full">
+                <SelectTrigger id="task-priority" className="w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="low">Rendah</SelectItem>
                   <SelectItem value="medium">Sedang</SelectItem>
                   <SelectItem value="high">Tinggi</SelectItem>
-                  <SelectItem value="urgent">Urgent</SelectItem>
+                  <SelectItem value="urgent">Mendesak</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -132,7 +132,7 @@ export function GenerateTodayButton({
       <div className="flex items-end gap-2">
         <div className="w-56">
           <Select value={target} onValueChange={setTarget}>
-            <SelectTrigger aria-label="Proyek tujuan generate">
+            <SelectTrigger aria-label="Proyek tujuan generate" className="w-full">
               <SelectValue placeholder="Pilih proyek" />
             </SelectTrigger>
             <SelectContent>
@@ -184,16 +184,16 @@ export function TemplateForm() {
         />
       </div>
       <div className="w-36">
-        <Label>Prioritas</Label>
+        <Label htmlFor="template-priority">Prioritas</Label>
         <Select value={priority} onValueChange={setPriority}>
-          <SelectTrigger className="mt-1 w-full">
+          <SelectTrigger id="template-priority" className="mt-1 w-full">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="low">Rendah</SelectItem>
             <SelectItem value="medium">Sedang</SelectItem>
             <SelectItem value="high">Tinggi</SelectItem>
-            <SelectItem value="urgent">Urgent</SelectItem>
+            <SelectItem value="urgent">Mendesak</SelectItem>
           </SelectContent>
         </Select>
       </div>
@@ -217,7 +217,7 @@ export function DeleteTemplateButton({ templateId }: { templateId: string }) {
     <Button
       variant="ghost"
       size="sm"
-      className="text-red-600"
+      className="text-destructive hover:text-destructive"
       onClick={remove}
       disabled={pending}
     >

@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { jakartaDateISO } from "@/lib/attendance/rules";
 import { disposeAssetAction } from "../actions";
 
@@ -96,13 +97,12 @@ export function DisposeAssetButton({
           </div>
           <div className="space-y-2">
             <Label htmlFor="dispose-asset-acc">Akun aset tetap</Label>
-            <select
+            <NativeSelect
               id="dispose-asset-acc"
               required
               value={assetAcc}
               onChange={(e) => setAssetAcc(e.target.value)}
               aria-label="Akun aset tetap"
-              className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
             >
               <option value="">Pilih akun…</option>
               {assetAccounts.map((a) => (
@@ -110,17 +110,16 @@ export function DisposeAssetButton({
                   {a.code} — {a.name}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </div>
           <div className="space-y-2">
             <Label htmlFor="dispose-loss-acc">Akun rugi disposal</Label>
-            <select
+            <NativeSelect
               id="dispose-loss-acc"
               required
               value={lossAcc}
               onChange={(e) => setLossAcc(e.target.value)}
               aria-label="Akun rugi disposal"
-              className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
             >
               <option value="">Pilih akun…</option>
               {expenseAccounts.map((a) => (
@@ -128,7 +127,7 @@ export function DisposeAssetButton({
                   {a.code} — {a.name}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </div>
           <DialogFooter>
             <Button

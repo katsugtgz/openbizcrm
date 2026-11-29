@@ -19,9 +19,8 @@ const nextConfig: NextConfig = {
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
           {
             key: "Permissions-Policy",
-            // geolocation=(self): PresensiForm.locate() needs GPS check-in
-            // on the app origin (cubic pr10 next.config:19).
-            value: "camera=(), microphone=(), geolocation=(self)",
+            // geolocation=(self) for Presensi GPS; microphone=(self) for Obrolan voice notes.
+            value: "camera=(), microphone=(self), geolocation=(self)",
           },
           {
             key: "Content-Security-Policy",

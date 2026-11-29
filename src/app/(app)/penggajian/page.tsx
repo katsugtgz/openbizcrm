@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
+import { ArrowRight, Wallet } from "lucide-react";
 import { desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { payrollRuns } from "@/db/schema";
@@ -9,6 +10,8 @@ import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
 import { RunPayrollDialog } from "./run-dialog";
 import { PayrollToasts } from "./toasts";
+import { EmptyState } from "@/components/empty-state";
+import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -27,6 +30,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+
+export const metadata = { title: "Penggajian" };
 
 const MONTHS = [
   "Januari",
@@ -54,12 +59,17 @@ async function RunsTable({ orgId }: { orgId: string }) {
     <Card>
       <CardHeader>
         <CardTitle>Riwayat Payroll</CardTitle>
+        <CardDescription>
+          Daftar periode penggajian beserta slip gaji dan status finalisasi.
+        </CardDescription>
       </CardHeader>
       <CardContent>
         {runs.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted-foreground">
-            Belum ada payroll. Jalankan payroll pertama Anda di atas.
-          </p>
+          <EmptyState
+            icon={Wallet}
+            title="Belum ada payroll"
+            description="Jalankan payroll pertama Anda lewat tombol di kanan atas."
+          />
         ) : (
           <Table>
             <TableHeader>
@@ -72,19 +82,23 @@ async function RunsTable({ orgId }: { orgId: string }) {
             <TableBody>
               {runs.map((run) => (
                 <TableRow key={run.id}>
-                  <TableCell>
+                  <TableCell className="font-medium text-foreground">
                     {MONTHS[run.month - 1]} {run.year}
                   </TableCell>
                   <TableCell>
                     <Badge
-                      variant={run.status === "final" ? "default" : "secondary"}
+                      variant={run.status === "final" ? "success" : "warning"}
+                      dot
                     >
                       {run.status === "final" ? "Final" : "Draf"}
                     </Badge>
                   </TableCell>
                   <TableCell className="text-right">
                     <Button asChild variant="outline" size="sm">
-                      <Link href={`/penggajian/${run.id}`}>Detail</Link>
+                      <Link href={`/penggajian/${run.id}`}>
+                        Detail
+                        <ArrowRight className="size-3.5" aria-hidden="true" />
+                      </Link>
                     </Button>
                   </TableCell>
                 </TableRow>
@@ -105,12 +119,14 @@ function RunsSkeleton() {
       </CardHeader>
       <CardContent className="space-y-3">
         {[0, 1, 2].map((i) => (
-          <Skeleton key={i} className="h-10 w-full" />
+          <Skeleton key={i} className="h-11 w-full" />
         ))}
       </CardContent>
     </Card>
   );
 }
+
+export const instant = false;
 
 export default async function PenggajianPage({
   searchParams,
@@ -119,8 +135,6 @@ export default async function PenggajianPage({
 }) {
   const user = await session.getSession();
   if (!user) redirect("/login");
-  // WorkOS session IDs -> internal UUIDs; null juga berarti user belum
-  // terprovision, jadi redirect sesuai kontrak pages di ids.ts.
   const ids = await resolveSessionIds(user);
   if (!ids) redirect("/dashboard");
   const { userId, orgId } = ids;
@@ -128,19 +142,13 @@ export default async function PenggajianPage({
   const sp = await searchParams;
 
   return (
-    <div className="space-y-6">
-      <Card>
-        <CardHeader>
-          <CardTitle>Penggajian</CardTitle>
-          <CardDescription>
-            Jalankan payroll bulanan. THR otomatis disertakan untuk periode
-            Desember, proporsional masa kerja (Perpres 20/2018).
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <RunPayrollDialog />
-        </CardContent>
-      </Card>
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        eyebrow="SDM & Tim"
+        title="Penggajian"
+        description="Jalankan payroll bulanan. THR otomatis disertakan untuk periode Desember, proporsional masa kerja (Perpres 20/2018)."
+        actions={<RunPayrollDialog />}
+      />
 
       <Suspense fallback={<RunsSkeleton />}>
         <RunsTable orgId={orgId} />

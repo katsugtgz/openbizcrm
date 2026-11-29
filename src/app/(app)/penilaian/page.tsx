@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
+import { Award, CalendarRange, ClipboardList } from "lucide-react";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
@@ -9,6 +10,8 @@ import {
   listMyAssignments,
   listPeriods,
 } from "@/lib/review/service";
+import { EmptyState } from "@/components/empty-state";
+import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import {
   Card,
@@ -30,20 +33,24 @@ import {
 export const metadata = { title: "Penilaian 360" };
 
 const STATUS_LABEL: Record<string, string> = {
-  draft: "Draft",
+  draft: "Draf",
   active: "Aktif",
   closed: "Ditutup",
   open: "Berjalan",
 };
 
 function StatusBadge({ status }: { status: string }) {
-  const tone =
+  const variant =
     status === "active" || status === "open"
-      ? "bg-green-100 text-green-800"
+      ? "success"
       : status === "closed"
-        ? "bg-gray-200 text-gray-700"
-        : "bg-yellow-100 text-yellow-800";
-  return <Badge className={tone}>{STATUS_LABEL[status] ?? status}</Badge>;
+        ? "neutral"
+        : "warning";
+  return (
+    <Badge variant={variant} dot>
+      {STATUS_LABEL[status] ?? status}
+    </Badge>
+  );
 }
 
 async function FormsSection({
@@ -57,7 +64,7 @@ async function FormsSection({
   const forms = await listForms(orgId);
   return (
     <Card>
-      <CardHeader className="flex flex-row items-center justify-between">
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
         <div>
           <CardTitle>Form Penilaian</CardTitle>
           <CardDescription>Definisi pertanyaan review 360.</CardDescription>
@@ -66,12 +73,16 @@ async function FormsSection({
       </CardHeader>
       <CardContent className="space-y-3">
         {forms.length === 0 && (
-          <p className="text-sm text-muted-foreground">Belum ada form.</p>
+          <EmptyState
+            icon={ClipboardList}
+            title="Belum ada form penilaian"
+            description="Buat form pertanyaan pertama untuk membuka periode evaluasi 360."
+          />
         )}
         {forms.map((f) => (
           <div
             key={f.id}
-            className="flex items-center justify-between gap-3 rounded-md border p-3"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/35 p-3.5 dark:bg-background/60"
           >
             <div className="min-w-0">
               <p className="truncate text-sm font-medium">{f.title}</p>
@@ -114,7 +125,7 @@ async function PeriodsSection({
   }));
   return (
     <Card>
-      <CardHeader className="flex flex-row items-center justify-between">
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
         <div>
           <CardTitle>Periode Penilaian</CardTitle>
           <CardDescription>
@@ -129,11 +140,18 @@ async function PeriodsSection({
       </CardHeader>
       <CardContent className="space-y-3">
         {periods.length === 0 && (
-          <p className="text-sm text-muted-foreground">Belum ada periode.</p>
+          <EmptyState
+            icon={CalendarRange}
+            title="Belum ada periode penilaian"
+            description="Aktifkan form penilaian terlebih dahulu untuk membuka periode evaluasi baru."
+          />
         )}
         {periods.map((p) => (
-          <div key={p.id} className="rounded-md border p-3">
-            <div className="flex items-center justify-between gap-3">
+          <div
+            key={p.id}
+            className="rounded-xl border border-border bg-muted/35 p-3.5 dark:bg-background/60"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="truncate text-sm font-medium">{p.title}</p>
               <div className="flex items-center gap-2">
                 <StatusBadge status={p.status} />
@@ -162,7 +180,7 @@ async function PeriodsSection({
             ) : (
               p.status === "open" && (
                 <p className="mt-2 text-xs text-muted-foreground">
-                  Assignments berjalan; tutup periode untuk agregat.
+                  Penilaian berjalan; tutup periode untuk agregat.
                 </p>
               )
             )}
@@ -217,12 +235,16 @@ async function MyAssignmentsSection({
       </CardHeader>
       <CardContent className="space-y-3">
         {assignments.length === 0 && (
-          <p className="text-sm text-muted-foreground">Belum ada assignment.</p>
+          <EmptyState
+            icon={Award}
+            title="Belum ada penugasan penilaian"
+            description="Penugasan evaluasi 360 untuk Anda akan tampil otomatis ketika periode dibuka."
+          />
         )}
         {assignments.map((a) => (
           <div
             key={a.id}
-            className="flex items-center justify-between gap-3 rounded-md border p-3"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/35 p-3.5 dark:bg-background/60"
           >
             <div>
               <p className="text-sm font-medium">
@@ -246,8 +268,10 @@ async function MyAssignmentsSection({
 }
 
 function SectionSkeleton() {
-  return <Skeleton className="h-48 w-full" />;
+  return <Skeleton className="h-48 w-full rounded-2xl" />;
 }
+
+export const instant = false;
 
 export default async function PenilaianPage() {
   const user = await session.getSession();
@@ -255,13 +279,12 @@ export default async function PenilaianPage() {
   const ids = await resolveSessionIds(user);
   if (!ids) redirect("/");
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold">Penilaian 360</h1>
-        <p className="text-sm text-muted-foreground">
-          Form, periode, dan penilaian atasan/rekan/bawahan/diri.
-        </p>
-      </div>
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        eyebrow="SDM & Tim"
+        title="Penilaian 360"
+        description="Form, periode, dan penilaian atasan, rekan, bawahan, serta evaluasi diri."
+      />
       <Suspense fallback={<SectionSkeleton />}>
         <MyAssignmentsSection orgId={ids.orgId} userId={ids.userId} />
       </Suspense>

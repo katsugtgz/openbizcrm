@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { createJournalEntryAction } from "./actions";
 
 interface AccountOption {
@@ -75,7 +76,7 @@ export function NewEntryDialog({
       if (result.ok) {
         setOpen(false);
         setLines([EMPTY, EMPTY]);
-        toast.success("Entri jurnal draft dibuat. Posting untuk efek saldo.");
+        toast.success("Entri jurnal draf dibuat. Posting untuk efek saldo.");
       } else {
         toast.error(result.error ?? "Gagal.");
       }
@@ -92,7 +93,7 @@ export function NewEntryDialog({
           <DialogHeader>
             <DialogTitle>Entri Jurnal Baru</DialogTitle>
             <DialogDescription>
-              Debit harus sama dengan credit; tersimpan sebagai draft.
+              Debit harus sama dengan kredit; tersimpan sebagai draf.
             </DialogDescription>
           </DialogHeader>
           <div className="flex gap-3">
@@ -118,12 +119,16 @@ export function NewEntryDialog({
           </div>
           <div className="space-y-2">
             {lines.map((line, i) => (
-              <div key={i} className="grid grid-cols-[2fr_1fr_1fr] gap-2">
-                <select
+              <div
+                key={i}
+                className="grid grid-cols-2 gap-2 sm:grid-cols-[2fr_1fr_1fr]"
+              >
+                <NativeSelect
                   value={line.accountId}
                   onChange={(e) => setLine(i, { accountId: e.target.value })}
                   aria-label={`Akun baris ${i + 1}`}
-                  className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm"
+                  wrapperClassName="col-span-2 sm:col-span-1"
+                  className="pl-2"
                 >
                   <option value="">Pilih akun…</option>
                   {accounts.map((a) => (
@@ -131,7 +136,7 @@ export function NewEntryDialog({
                       {a.code} — {a.name}
                     </option>
                   ))}
-                </select>
+                </NativeSelect>
                 <Input
                   inputMode="numeric"
                   value={line.debit}
@@ -148,8 +153,8 @@ export function NewEntryDialog({
                   onChange={(e) =>
                     setLine(i, { credit: e.target.value, debit: "" })
                   }
-                  placeholder="Credit"
-                  aria-label={`Credit baris ${i + 1}`}
+                  placeholder="Kredit"
+                  aria-label={`Kredit baris ${i + 1}`}
                   className="tabular-nums"
                 />
               </div>
@@ -166,14 +171,14 @@ export function NewEntryDialog({
           <div
             role="status"
             aria-live="polite"
-            className="rounded-md border p-3 text-sm"
+            className="rounded-xl border border-border p-3 text-sm"
           >
             <p className="flex justify-between tabular-nums">
               <span>Total debit</span>
               <span>{formatIDR(totalDebit)}</span>
             </p>
             <p className="flex justify-between tabular-nums">
-              <span>Total credit</span>
+              <span>Total kredit</span>
               <span>{formatIDR(totalCredit)}</span>
             </p>
             <p
@@ -201,7 +206,7 @@ export function NewEntryDialog({
               Batal
             </Button>
             <Button type="submit" disabled={pending || !balanced}>
-              {pending ? "Menyimpan..." : "Simpan Draft"}
+              {pending ? "Menyimpan..." : "Simpan Draf"}
             </Button>
           </DialogFooter>
         </form>

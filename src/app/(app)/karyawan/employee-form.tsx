@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useFormStatus } from "react-dom";
 import { formatIDR, parseIDRInput } from "@/lib/money";
+import { formatTaxStatus } from "@/lib/hrm/tax-status";
 import type { Employee } from "@/lib/repos/hrm-repo";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,8 +13,10 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 
 const TAX_STATUSES = ["TK0", "TK1", "TK2", "TK3", "KI0", "KI1", "KI2", "KI3"];
 
@@ -88,31 +91,29 @@ export function EmployeeForm({
             </div>
             <div className="flex flex-col gap-2">
               <Label htmlFor="status">Status</Label>
-              <select
+              <NativeSelect
                 id="status"
                 name="status"
                 defaultValue={employee?.status ?? "active"}
-                className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs"
               >
                 <option value="active">Aktif</option>
                 <option value="resigned">Resign</option>
-                <option value="suspended">Suspended</option>
-              </select>
+                <option value="suspended">Ditangguhkan</option>
+              </NativeSelect>
             </div>
             <div className="flex flex-col gap-2">
               <Label htmlFor="taxStatus">Status Pajak (TER)</Label>
-              <select
+              <NativeSelect
                 id="taxStatus"
                 name="taxStatus"
                 defaultValue={employee?.taxStatus ?? "TK0"}
-                className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs"
               >
                 {TAX_STATUSES.map((t) => (
                   <option key={t} value={t}>
-                    {t}
+                    {formatTaxStatus(t)}
                   </option>
                 ))}
-              </select>
+              </NativeSelect>
             </div>
             <div className="flex flex-col gap-2">
               <Label htmlFor="baseSalary">Gaji Pokok (Rp/bulan)</Label>
@@ -170,14 +171,12 @@ export function EmployeeForm({
               {/* Checkbox: dikirim "on" bila dicentang, tidak dikirim bila kosong. */}
               <label
                 htmlFor="waNotifyOptIn"
-                className="flex items-center gap-2 text-sm"
+                className="flex items-center gap-2.5 text-sm font-medium text-foreground"
               >
-                <input
+                <Checkbox
                   id="waNotifyOptIn"
                   name="waNotifyOptIn"
-                  type="checkbox"
                   defaultChecked={employee?.waNotifyOptIn ?? false}
-                  className="h-4 w-4"
                 />
                 Terima notifikasi WhatsApp
               </label>
@@ -188,11 +187,10 @@ export function EmployeeForm({
             </div>
             <div className="flex flex-col gap-2">
               <Label htmlFor="linkedUserId">Akun User Tertaut</Label>
-              <select
+              <NativeSelect
                 id="linkedUserId"
                 name="linkedUserId"
                 defaultValue={employee?.userId ?? ""}
-                className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs"
               >
                 <option value="">— Tanpa tautan —</option>
                 {employee?.userId &&
@@ -207,7 +205,7 @@ export function EmployeeForm({
                     {m.name ?? m.email} ({m.email})
                   </option>
                 ))}
-              </select>
+              </NativeSelect>
               <p className="text-xs text-muted-foreground">
                 Tautkan ke akun login karyawan agar ia bisa melihat slip
                 gajinya sendiri.

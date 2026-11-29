@@ -74,9 +74,10 @@ describe("landing page CTAs", () => {
 });
 
 describe("dashboard", () => {
-  it("renders the 4 stat cards with placeholder values and the empty activity state", async () => {
+  it("renders the 4 stat cards with placeholder values and the empty activity state when signed out", async () => {
+    setFakeUser(null);
     const { default: Dashboard } = await import("@/app/(app)/dashboard/page");
-    render(<Dashboard />);
+    render(await Dashboard());
 
     for (const label of [
       "Karyawan Hadir",

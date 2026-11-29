@@ -1,8 +1,17 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { session } from "@/lib/auth";
+import { resolveSessionIds } from "@/lib/auth/ids";
+import { getOrg } from "@/lib/repos/org-repo";
 import { AppShell } from "@/components/app-shell";
+import { BrandMark } from "@/components/brand-mark";
 import { Toaster } from "@/components/ui/sonner";
+
+/**
+ * Authenticated workspace subtree: opt out of instant-navigation prerender
+ * validation per Next.js 16 authentication-with-cache-components guide.
+ */
+export const instant = false;
 
 /**
  * Runtime session gate + chrome. Session read lives in the Suspense hole
@@ -21,12 +30,24 @@ async function AuthenticatedShell({
     [user.firstName, user.lastName].filter(Boolean).join(" ") ||
     user.email.split("@")[0];
 
+  let organizationName: string | null = null;
+  try {
+    const ids = await resolveSessionIds(user);
+    if (ids) {
+      const org = await getOrg(ids.orgId);
+      organizationName = org?.name ?? null;
+    }
+  } catch {
+    // Non-fatal: fallback ke organizationId / "Organisasi" di AppShell.
+  }
+
   return (
     <AppShell
       user={{
         name: displayName,
         email: user.email,
         organizationId: user.organizationId ?? null,
+        organizationName,
       }}
     >
       {children}
@@ -43,8 +64,9 @@ export default function AppLayout({
   return (
     <Suspense
       fallback={
-        <div className="flex min-h-dvh items-center justify-center text-sm text-muted-foreground">
-          Memuat…
+        <div className="flex min-h-dvh flex-col items-center justify-center gap-3 bg-background text-sm text-muted-foreground">
+          <BrandMark size="md" className="animate-pulse" />
+          <span>Memuat ruang kerja…</span>
         </div>
       }
     >

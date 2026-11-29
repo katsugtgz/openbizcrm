@@ -31,10 +31,10 @@ const TYPE_LABEL: Record<string, string> = {
   note: "Catatan",
 };
 
-const STATUS_BADGE: Record<string, string> = {
-  open: "bg-yellow-100 text-yellow-800",
-  won: "bg-green-100 text-green-800",
-  lost: "bg-red-100 text-red-800",
+const STATUS_VARIANT: Record<string, "warning" | "success" | "destructive"> = {
+  open: "warning",
+  won: "success",
+  lost: "destructive",
 };
 
 const STATUS_LABEL: Record<string, string> = {
@@ -51,6 +51,8 @@ const HISTORY_LABEL: Record<string, string> = {
   "crm.deal.lost": "Close Lost",
   "crm.deal.quotation_status": "Quotation",
 };
+
+export const instant = false;
 
 export default async function DealDetailPage({
   params,
@@ -84,7 +86,7 @@ export default async function DealDetailPage({
             <h1 className="text-2xl font-semibold tracking-tight">
               {deal.title}
             </h1>
-            <Badge className={STATUS_BADGE[deal.status] ?? ""}>
+            <Badge variant={STATUS_VARIANT[deal.status] ?? "neutral"} dot>
               {STATUS_LABEL[deal.status] ?? deal.status}
             </Badge>
           </div>

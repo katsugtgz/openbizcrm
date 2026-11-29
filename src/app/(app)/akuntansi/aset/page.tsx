@@ -7,7 +7,6 @@ import { listAssets, monthlyDepreciation } from "@/lib/assets/service";
 import { listAccounts } from "@/lib/accounting/service";
 import { formatIDR } from "@/lib/money";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -24,6 +23,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { PageHeader } from "@/components/page-header";
+import { AkuntansiNav } from "../akuntansi-nav";
 import { AddAssetDialog } from "./add-asset-dialog";
 import { RunDepreciationDialog } from "./run-depreciation-dialog";
 import { DisposeAssetButton } from "./dispose-asset-button";
@@ -45,7 +46,7 @@ async function Assets({ orgId, userId }: { orgId: string; userId: string }) {
         <div>
           <CardTitle>Daftar Aset</CardTitle>
           <CardDescription>
-            Penyusutan garis lurus bulanan: floor((cost − salvage) / umur).
+            Penyusutan garis lurus bulanan: floor((perolehan − residu) / umur).
           </CardDescription>
         </div>
         <div className="flex gap-2">
@@ -103,9 +104,10 @@ async function Assets({ orgId, userId }: { orgId: string; userId: string }) {
                   </TableCell>
                   <TableCell>
                     <Badge
-                      variant={a.status === "active" ? "default" : "secondary"}
+                      variant={a.status === "active" ? "success" : "neutral"}
+                      dot
                     >
-                      {a.status === "active" ? "aktif" : "disposed"}
+                      {a.status === "active" ? "Aktif" : "Dilepas"}
                     </Badge>
                   </TableCell>
                   <TableCell className="text-right">
@@ -140,8 +142,10 @@ async function Assets({ orgId, userId }: { orgId: string; userId: string }) {
 }
 
 function AssetsSkeleton() {
-  return <Skeleton className="h-72 w-full" />;
+  return <Skeleton className="h-72 w-full rounded-2xl" />;
 }
+
+export const instant = false;
 
 export default async function AsetPage() {
   const user = await session.getSession();
@@ -152,17 +156,12 @@ export default async function AsetPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Aset Tetap</h1>
-          <p className="text-sm text-muted-foreground">
-            Penyusutan bulanan posting jurnal otomatis per aset.
-          </p>
-        </div>
-        <Button asChild variant="ghost">
-          <a href="/akuntansi">← Akuntansi</a>
-        </Button>
-      </div>
+      <PageHeader
+        eyebrow="Keuangan · Akuntansi"
+        title="Aset Tetap"
+        description="Penyusutan bulanan posting jurnal otomatis per aset."
+      />
+      <AkuntansiNav />
       <Suspense fallback={<AssetsSkeleton />}>
         <Assets orgId={orgId} userId={userId} />
       </Suspense>

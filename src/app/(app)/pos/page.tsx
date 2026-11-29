@@ -1,10 +1,13 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
+import { ShoppingBag } from "lucide-react";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
 import { listProducts, recentSales } from "@/lib/pos/service";
 import { formatIDR } from "@/lib/money";
+import { EmptyState } from "@/components/empty-state";
+import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import {
   Card,
@@ -34,97 +37,114 @@ async function PosData({ orgId, userId }: { orgId: string; userId: string }) {
     listProducts(orgId),
     recentSales(orgId, 10),
   ]);
-  return (
-    <div className="grid gap-6 lg:grid-cols-[3fr_2fr]">
-      <ProductGrid
-        products={products.map((p) => ({
-          id: p.id,
-          name: p.name,
-          sku: p.sku,
-          price: p.price,
-          stockQty: p.stockQty,
-        }))}
-      />
-      <div className="space-y-6">
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between">
-            <div>
-              <CardTitle>Produk</CardTitle>
-              <CardDescription>
-                {products.length} item terdaftar.
-              </CardDescription>
-            </div>
-            <AddProductDialog />
-          </CardHeader>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle>Penjualan Terakhir</CardTitle>
-            <CardDescription>10 transaksi terbaru.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {sales.length === 0 ? (
-              <p className="py-4 text-center text-sm text-muted-foreground">
-                Belum ada penjualan.
-              </p>
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Struk</TableHead>
-                    <TableHead>Item</TableHead>
-                    <TableHead className="text-right">Total</TableHead>
+
+  const recentSalesCard =
+    products.length > 0 || sales.length > 0 ? (
+      <Card>
+        <CardHeader>
+          <CardTitle>Penjualan Terakhir</CardTitle>
+          <CardDescription>
+            {sales.length === 0
+              ? "Riwayat transaksi kasir akan tampil di sini."
+              : `Menampilkan ${sales.length} transaksi terbaru.`}
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {sales.length === 0 ? (
+            <EmptyState
+              icon={ShoppingBag}
+              title="Belum ada penjualan"
+              description="Pilih produk dari katalog lalu lakukan checkout untuk mencatat transaksi."
+            />
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Struk</TableHead>
+                  <TableHead>Item</TableHead>
+                  <TableHead className="text-right">Total</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {sales.map(({ sale, items }) => (
+                  <TableRow key={sale.id}>
+                    <TableCell>
+                      <div className="flex flex-col gap-1">
+                        <span className="font-mono text-xs font-medium">
+                          {sale.saleNumber}
+                        </span>
+                        <Badge variant="neutral" className="w-fit uppercase">
+                          {sale.paymentMethod}
+                        </Badge>
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-xs whitespace-normal text-muted-foreground">
+                      {items
+                        .map((i) => `${i.productName} ×${i.qty}`)
+                        .join(", ")}
+                    </TableCell>
+                    <TableCell className="text-right text-[13px] font-medium tabular-nums">
+                      {formatIDR(sale.total)}
+                    </TableCell>
                   </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {sales.map(({ sale, items }) => (
-                    <TableRow key={sale.id}>
-                      <TableCell>
-                        <p className="font-mono text-xs">{sale.saleNumber}</p>
-                        <Badge variant="outline">{sale.paymentMethod}</Badge>
-                      </TableCell>
-                      <TableCell className="text-xs">
-                        {items
-                          .map((i) => `${i.productName} ×${i.qty}`)
-                          .join(", ")}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {formatIDR(sale.total)}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle>Restock</CardTitle>
-            <CardDescription>Tambah stok produk.</CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-wrap gap-2">
-            {products.length === 0 ? (
-              <p className="text-sm text-muted-foreground">Belum ada produk.</p>
-            ) : (
-              products.map((p) => (
-                <RestockButton
-                  key={p.id}
-                  productId={p.id}
-                  productName={p.name}
-                />
-              ))
-            )}
-          </CardContent>
-        </Card>
-      </div>
-    </div>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+    ) : null;
+
+  const restockCard =
+    products.length > 0 ? (
+      <Card>
+        <CardHeader>
+          <CardTitle>Restock Cepat</CardTitle>
+          <CardDescription>Tambah stok produk tersedia.</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-wrap gap-2">
+          {products.map((p) => (
+            <RestockButton
+              key={p.id}
+              productId={p.id}
+              productName={p.name}
+            />
+          ))}
+        </CardContent>
+      </Card>
+    ) : null;
+
+  return (
+    <ProductGrid
+      products={products.map((p) => ({
+        id: p.id,
+        name: p.name,
+        sku: p.sku,
+        price: p.price,
+        stockQty: p.stockQty,
+      }))}
+      emptyCatalogAction={
+        <AddProductDialog label="Tambah Produk Pertama" variant="outline" />
+      }
+      recentSalesSlot={recentSalesCard}
+      restockSlot={restockCard}
+    />
   );
 }
 
 function PosSkeleton() {
-  return <Skeleton className="h-96 w-full" />;
+  return (
+    <div className="grid gap-6 lg:grid-cols-[3fr_2fr]">
+      <div className="space-y-6">
+        <Skeleton className="h-64 w-full rounded-2xl" />
+        <Skeleton className="h-56 w-full rounded-2xl" />
+      </div>
+      <Skeleton className="h-80 w-full rounded-2xl" />
+    </div>
+  );
 }
+
+export const instant = false;
 
 export default async function PosPage() {
   const user = await session.getSession();
@@ -135,12 +155,12 @@ export default async function PosPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">POS</h1>
-        <p className="text-sm text-muted-foreground">
-          Kasir: pilih produk, checkout, stok dan jurnal otomatis.
-        </p>
-      </div>
+      <PageHeader
+        eyebrow="Operasi & Penjualan"
+        title="POS"
+        description="Kasir cepat: pilih produk, checkout, pemotongan stok dan jurnal otomatis."
+        actions={<AddProductDialog />}
+      />
       <Suspense fallback={<PosSkeleton />}>
         <PosData orgId={orgId} userId={userId} />
       </Suspense>

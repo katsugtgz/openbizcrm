@@ -39,14 +39,14 @@ const STATUS_LABEL: Record<
   string,
   {
     label: string;
-    variant: "default" | "secondary" | "destructive" | "outline";
+    variant: "neutral" | "info" | "success" | "destructive";
   }
 > = {
-  draft: { label: "draft", variant: "secondary" },
-  sent: { label: "terkirim", variant: "default" },
-  paid: { label: "lunas", variant: "default" },
-  overdue: { label: "jatuh tempo", variant: "destructive" },
-  cancelled: { label: "batal", variant: "outline" },
+  draft: { label: "Draft", variant: "neutral" },
+  sent: { label: "Terkirim", variant: "info" },
+  paid: { label: "Lunas", variant: "success" },
+  overdue: { label: "Jatuh Tempo", variant: "destructive" },
+  cancelled: { label: "Batal", variant: "neutral" },
 };
 
 async function InvoiceDetail({
@@ -72,7 +72,7 @@ async function InvoiceDetail({
   const remaining = invoice.total - invoice.paidAmount;
   const s = STATUS_LABEL[invoice.status] ?? {
     label: invoice.status,
-    variant: "outline" as const,
+    variant: "neutral" as const,
   };
   const payable = invoice.status === "sent" || invoice.status === "overdue";
 
@@ -86,7 +86,9 @@ async function InvoiceDetail({
           >
             ← Faktur
           </Link>
-          <Badge variant={s.variant}>{s.label}</Badge>
+          <Badge variant={s.variant} dot>
+            {s.label}
+          </Badge>
         </div>
         <div className="flex flex-wrap gap-2">
           <PrintButton />
@@ -201,8 +203,10 @@ async function InvoiceDetail({
 }
 
 function DetailSkeleton() {
-  return <Skeleton className="h-96 w-full" />;
+  return <Skeleton className="h-96 w-full rounded-2xl" />;
 }
+
+export const instant = false;
 
 export default async function InvoiceDetailPage({
   params,
