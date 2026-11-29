@@ -126,7 +126,7 @@ Yang dikerjakan skrip untuk setiap keadaan database:
 
 | Keadaan database                                                   | Rencana                                                                                     |
 | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
-| Kosong (tidak ada tabel, tidak ada riwayat)                        | Tidak ada. Lihat batasan 1 di bawah.                                                        |
+| Kosong (tidak ada tabel, tidak ada riwayat)                        | Tidak ada; jalankan `bun run db:migrate` biasa.                                             |
 | Dibuat `db:push`, tanpa baris riwayat                              | Catat 0000 sampai migrasi terakhir yang terlihat di schema.                                 |
 | Riwayat mencatat 0029, 0033, 0034; 0030 sampai 0032 terlewat       | Jalankan statement 0030 sampai 0032 yang efeknya belum ada, lalu catat ketiganya.           |
 | Baris riwayat 0030 sampai 0032 memakai `when` lama                 | Pindahkan `created_at` ke `when` yang baru. Tanpa ini Drizzle menjalankan ulang migrasinya. |
@@ -149,26 +149,16 @@ yang digandakan di skrip.
 
 ### 4.3 Batasan
 
-1. `bun run db:migrate` belum bisa membangun database dari nol. SQL
-   migrasi tidak pernah membuat sembilan tabel (`approval_requests`,
-   `attendances`, `departments`, `employees`, `leave_balances`,
-   `leave_requests`, `office_wifi`, `positions`, `shifts`) dan lima enum
-   (`attendance_method`, `attendance_status`, `employee_status`,
-   `leave_type`, `tax_status`), meskipun keduanya sudah tercantum di
-   `drizzle/meta/0001_snapshot.json`. Migrasi berhenti di 0001 pada
-   `ALTER TABLE "employees" ADD COLUMN "bank_name"`. Karena itu database
-   kosong dibuat dengan `bun run db:push`, lalu `db:migrate:repair
--- --apply` mencatat riwayatnya. Cacat ini terpisah dari issue #23.
-2. `db:push` membuat schema tetapi tidak menjalankan statement data di
+1. `db:push` membuat schema tetapi tidak menjalankan statement data di
    migrasi 0014, 0015, 0024, 0029, dan 0030. Repair hanya menjalankan
    statement data 0030 (saat efek 0030 di schema belum lengkap) dan
    seluruh file 0015 (saat CHECK `tasks_daily_date_required` belum ada).
    Backfill 0024 dan 0029 tidak diulang.
-3. Database `db:push` yang schema-nya lebih tua dari 0029 ditolak.
+2. Database `db:push` yang schema-nya lebih tua dari 0029 ditolak.
    Jalankan `bun run db:push` dulu untuk menyamakan schema, lalu repair.
-4. `hash` di tabel riwayat adalah SHA-256 dari isi file SQL. Git mengubah
+3. `hash` di tabel riwayat adalah SHA-256 dari isi file SQL. Git mengubah
    baris baru antar-OS, jadi file yang sama punya hash berbeda di Windows
    dan Linux. Drizzle tidak memakai hash itu. Untuk baris `when` lama,
    skrip menerima hash dari salah satu bentuk baris baru.
-5. Untuk Neon, pakai connection string yang sama dengan yang dipakai
+4. Untuk Neon, pakai connection string yang sama dengan yang dipakai
    `bun run db:migrate`.

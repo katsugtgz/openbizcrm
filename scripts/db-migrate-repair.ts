@@ -538,11 +538,8 @@ export function buildRepairPlan({
     return refused();
   }
   if (state === "fresh") {
-    // bun run db:migrate cannot build a database from scratch yet: the
-    // migration SQL never creates the employees table and eight others, so it
-    // stops at 0001. db:push creates the schema from src/db/schema.ts.
     notes.push(
-      "The database is empty. Create the schema with bun run db:push, then run this repair again with --apply to record the history",
+      "The database is empty. Run bun run db:migrate to create the schema and migration history from scratch",
     );
     return {
       state,

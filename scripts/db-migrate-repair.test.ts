@@ -54,6 +54,46 @@ describe("drizzle/meta/_journal.json (issue #23 regression)", () => {
       );
     }
   });
+
+  it("chains every snapshot prevId back to zero without breaks", () => {
+    let prev = "00000000-0000-0000-0000-000000000000";
+    for (const entry of realJournal().entries) {
+      const idx = String(entry.idx).padStart(4, "0");
+      const snap = JSON.parse(
+        readFileSync(join(MIGRATIONS, "meta", `${idx}_snapshot.json`), "utf8"),
+      ) as { id: string; prevId: string };
+      expect(snap.prevId, `${idx}_snapshot.json`).toBe(prev);
+      prev = snap.id;
+    }
+  });
+
+  it("creates every table and enum in 0001_snapshot across 0000 and 0001 SQL", () => {
+    const snap01 = JSON.parse(
+      readFileSync(join(MIGRATIONS, "meta", "0001_snapshot.json"), "utf8"),
+    ) as {
+      tables: Record<string, { name: string }>;
+      enums: Record<string, { name: string }>;
+    };
+    const sql00 = readFileSync(
+      join(MIGRATIONS, `${realJournal().entries[0].tag}.sql`),
+      "utf8",
+    );
+    const sql01 = readFileSync(
+      join(MIGRATIONS, `${realJournal().entries[1].tag}.sql`),
+      "utf8",
+    );
+    const baseline = `${sql00}\n${sql01}`;
+    for (const table of Object.values(snap01.tables)) {
+      expect(baseline, `CREATE TABLE ${table.name}`).toContain(
+        `CREATE TABLE "${table.name}"`,
+      );
+    }
+    for (const enumType of Object.values(snap01.enums)) {
+      expect(baseline, `CREATE TYPE ${enumType.name}`).toContain(
+        `"${enumType.name}" AS ENUM`,
+      );
+    }
+  });
 });
 
 describe("validateJournalMonotonicity", () => {
@@ -329,6 +369,8 @@ describe("buildRepairPlan", () => {
     expect(plan.state).toBe("fresh");
     expect(plan.steps).toEqual([]);
     expect(plan.blockers).toEqual([]);
+    expect(plan.notes).toEqual([expect.stringContaining("bun run db:migrate")]);
+    expect(plan.notes[0]).not.toContain("db:push");
   });
 
   it("refuses a database that has history rows but no organizations table", () => {
