@@ -161,6 +161,7 @@ export async function actLeaveAction(formData: FormData): Promise<void> {
         orgId,
         approvalRowId,
       );
+      // react-doctor-disable-next-line react-doctor/server-sequential-independent-await -- satu transaksi, satu koneksi: dua baca berurutan by design, paralel tanpa gain
       const [leave] = await tx
         .select({
           employeeId: leaveRequestsTable.employeeId,

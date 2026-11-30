@@ -390,6 +390,7 @@ export async function reclaimStuckOutbox(
         ),
       );
     for (const row of stuck) {
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- pembaruan antrean di satu transaksi, di balik advisory lock per org
       await tx
         .update(whatsappOutbox)
         .set(

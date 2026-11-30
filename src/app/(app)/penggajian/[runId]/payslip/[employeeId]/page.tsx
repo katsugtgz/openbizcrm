@@ -52,8 +52,10 @@ export default async function PayslipPage({
 }: {
   params: Promise<{ runId: string; employeeId: string }>;
 }) {
-  const { runId, employeeId } = await params;
-  const user = await session.getSession();
+  const [{ runId, employeeId }, user] = await Promise.all([
+    params,
+    session.getSession(),
+  ]);
   if (!user) redirect("/login");
   // WorkOS session IDs -> internal UUIDs (cubic P1).
   const ids = await resolveSessionIds(user);

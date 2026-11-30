@@ -59,8 +59,7 @@ export default async function DealDetailPage({
 }: {
   params: Promise<{ dealId: string }>;
 }) {
-  const { dealId } = await params;
-  const user = await session.getSession();
+  const [{ dealId }, user] = await Promise.all([params, session.getSession()]);
   if (!user) redirect("/login");
   // WorkOS session IDs -> internal UUIDs before the org-scoped reads.
   const ids = await resolveSessionIds(user);

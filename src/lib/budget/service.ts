@@ -154,33 +154,36 @@ export async function actualVsBudget(
   period: string, // "YYYY-MM"
 ): Promise<BudgetVsActual[]> {
   assertPeriod(period);
-  const accountRows = await db
-    .select()
-    .from(accounts)
-    .where(and(eq(accounts.orgId, orgId), eq(accounts.type, "expense")));
-  const budgetRows = await db
-    .select()
-    .from(budgets)
-    .where(and(eq(budgets.orgId, orgId), eq(budgets.period, period)));
+  // Tiga bacaan independen (pool db, bukan tx; tanpa gate) — jalur bersamaan.
+  // Aktual per akun = sum(debit - credit) posted pada bulan kalender period.
+  const [accountRows, budgetRows, actualRows] = await Promise.all([
+    db
+      .select()
+      .from(accounts)
+      .where(and(eq(accounts.orgId, orgId), eq(accounts.type, "expense"))),
+    db
+      .select()
+      .from(budgets)
+      .where(and(eq(budgets.orgId, orgId), eq(budgets.period, period))),
+    db
+      .select({
+        accountId: journalLines.accountId,
+        actual: sql<number>`coalesce(sum(${journalLines.debit} - ${journalLines.credit}), 0)`,
+      })
+      .from(journalLines)
+      .innerJoin(journalEntries, eq(journalLines.entryId, journalEntries.id))
+      .where(
+        and(
+          eq(journalLines.orgId, orgId),
+          eq(journalEntries.status, "posted"),
+          sql`to_char(${journalEntries.date}::text::date, 'YYYY-MM') = ${period}`,
+        ),
+      )
+      .groupBy(journalLines.accountId),
+  ]);
   const budgetByAccount = new Map(
     budgetRows.map((b) => [b.accountId, b.amount]),
   );
-  // Aktual per akun = sum(debit - credit) posted pada bulan kalender period.
-  const actualRows = await db
-    .select({
-      accountId: journalLines.accountId,
-      actual: sql<number>`coalesce(sum(${journalLines.debit} - ${journalLines.credit}), 0)`,
-    })
-    .from(journalLines)
-    .innerJoin(journalEntries, eq(journalLines.entryId, journalEntries.id))
-    .where(
-      and(
-        eq(journalLines.orgId, orgId),
-        eq(journalEntries.status, "posted"),
-        sql`to_char(${journalEntries.date}::text::date, 'YYYY-MM') = ${period}`,
-      ),
-    )
-    .groupBy(journalLines.accountId);
   const actualByAccount = new Map(
     actualRows.map((r) => [
       r.accountId,

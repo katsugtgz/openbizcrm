@@ -1,12 +1,13 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { computeLineTotals, floorTax } from "@/lib/invoicing/totals";
-import { formatIDR, parseIDRInput } from "@/lib/money";
+import { formatIDR } from "@/lib/money";
 import { jakartaDateISO } from "@/lib/attendance/rules";
+import { useOpenTimeValue } from "@/hooks/use-open-time-value";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -28,25 +29,39 @@ interface CompanyOption {
 }
 
 interface Item {
+  /** Key React stabil (identitas item, bukan indeks) — tidak dikirim ke server. */
+  key: string;
   description: string;
   qty: string;
   unitPrice: string;
 }
 
-const EMPTY: Item = { description: "", qty: "1", unitPrice: "" };
+const EMPTY: Omit<Item, "key"> = { description: "", qty: "1", unitPrice: "" };
+const INITIAL_ITEMS: Item[] = [{ key: "0", ...EMPTY }];
+
+/** formatIDR melempar untuk angka di atas batas aman number; total seperti itu tampil "—". */
+function idrOrDash(amount: number): string {
+  return Number.isSafeInteger(amount) ? formatIDR(amount) : "—";
+}
 
 /** Live totals via totals.ts (pure) — angka identik dengan server. */
 export function NewInvoiceDialog({
   companies,
+  today,
 }: {
   companies: CompanyOption[];
+  /** Tanggal WIB dari server; nilai awal sama di server dan di klien. */
+  today: string;
 }) {
   const [open, setOpen] = useState(false);
   const [companyId, setCompanyId] = useState("");
   const [taxPct, setTaxPct] = useState("0");
-  const [items, setItems] = useState<Item[]>([{ ...EMPTY }]);
+  const [items, setItems] = useState(INITIAL_ITEMS);
+  // Penghitung key item baru; di ref agar aman saat Fast Refresh.
+  const nextKey = useRef(INITIAL_ITEMS.length);
   const [pending, startTransition] = useTransition();
   const router = useRouter();
+  const issueDate = useOpenTimeValue(today, () => jakartaDateISO(new Date()));
 
   const totals = useMemo(() => {
     let subtotal = 0;
@@ -54,8 +69,9 @@ export function NewInvoiceDialog({
     for (const it of items) {
       // digit-only sama dengan server (cubic r2: "1e3"/spasi lolos
       // Number() tapi ditolak parseIDRInput — jangan tampilkan total
-      // yang pasti gagal submit)
-      if (!it.description.trim() || parseIDRInput(it.unitPrice) === null) {
+      // yang pasti gagal submit). Cek dengan regex: parseIDRInput melempar
+      // untuk ""/bukan digit, jadi harga kosong tidak boleh crash saat render.
+      if (!it.description.trim() || !/^\d+$/.test(it.unitPrice)) {
         ok = false;
         continue;
       }
@@ -87,9 +103,18 @@ export function NewInvoiceDialog({
   }
 
   function resetDraft() {
-    setItems([{ ...EMPTY }]);
+    setItems(INITIAL_ITEMS);
     setCompanyId("");
     setTaxPct("0");
+  }
+
+  // Batal/X/Escape harus bersihkan draft juga — buka ulang tidak boleh
+  // menampilkan faktur lama (cubic r2). Selama penyimpanan masih berjalan draf
+  // dipertahankan, supaya isinya tetap ada kalau penyimpanan gagal.
+  function handleOpenChange(next: boolean) {
+    setOpen(next);
+    issueDate.onOpen(next);
+    if (!next && !pending) resetDraft();
   }
 
   function submit(e: React.FormEvent<HTMLFormElement>) {
@@ -104,7 +129,16 @@ export function NewInvoiceDialog({
     }
     const formData = new FormData(e.currentTarget);
     formData.set("companyId", companyId);
-    formData.set("items", JSON.stringify(items));
+    formData.set(
+      "items",
+      JSON.stringify(
+        items.map((it) => ({
+          description: it.description,
+          qty: it.qty,
+          unitPrice: it.unitPrice,
+        })),
+      ),
+    );
     startTransition(async () => {
       const result = await createInvoiceAction(formData);
       if (result.ok) {
@@ -118,19 +152,12 @@ export function NewInvoiceDialog({
     });
   }
 
-  const today = jakartaDateISO(new Date());
-  const in30 = jakartaDateISO(new Date(Date.now() + 30 * 86_400_000));
+  const dueDate = jakartaDateISO(
+    new Date(Date.parse(`${issueDate.value}T00:00:00Z`) + 30 * 86_400_000),
+  );
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        // cubic r2: Batal/X/Escape harus bersihkan draft juga —
-        // buka ulang tidak boleh menampilkan faktur lama
-        if (!next) resetDraft();
-      }}
-    >
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
         <Button>Faktur Baru</Button>
       </DialogTrigger>
@@ -180,7 +207,7 @@ export function NewInvoiceDialog({
                 name="issueDate"
                 type="date"
                 required
-                defaultValue={today}
+                defaultValue={issueDate.value}
                 aria-label="Tanggal terbit (WIB)"
               />
             </div>
@@ -191,7 +218,7 @@ export function NewInvoiceDialog({
                 name="dueDate"
                 type="date"
                 required
-                defaultValue={in30}
+                defaultValue={dueDate}
                 aria-label="Jatuh tempo (WIB)"
               />
             </div>
@@ -199,7 +226,7 @@ export function NewInvoiceDialog({
           <div className="space-y-2">
             <p className="text-sm font-medium">Item</p>
             {items.map((it, i) => (
-              <div key={i} className="grid grid-cols-[2fr_70px_1fr] gap-2">
+              <div key={it.key} className="grid grid-cols-[2fr_70px_1fr] gap-2">
                 <Input
                   value={it.description}
                   onChange={(e) => setItem(i, { description: e.target.value })}
@@ -229,7 +256,10 @@ export function NewInvoiceDialog({
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => setItems((p) => [...p, { ...EMPTY }])}
+              onClick={() => {
+                const item = { key: String(nextKey.current++), ...EMPTY };
+                setItems((p) => [...p, item]);
+              }}
             >
               + Item
             </Button>
@@ -252,15 +282,15 @@ export function NewInvoiceDialog({
           >
             <p className="flex justify-between tabular-nums">
               <span>Subtotal</span>
-              <span>{formatIDR(totals.subtotal)}</span>
+              <span>{idrOrDash(totals.subtotal)}</span>
             </p>
             <p className="flex justify-between tabular-nums">
               <span>PPN {taxPct || 0}%</span>
-              <span>{formatIDR(totals.taxAmount)}</span>
+              <span>{idrOrDash(totals.taxAmount)}</span>
             </p>
             <p className="flex justify-between border-t pt-1 font-semibold tabular-nums">
               <span>Total</span>
-              <span>{formatIDR(totals.total)}</span>
+              <span>{idrOrDash(totals.total)}</span>
             </p>
           </div>
           <div className="space-y-2">
@@ -271,7 +301,7 @@ export function NewInvoiceDialog({
             <Button
               type="button"
               variant="outline"
-              onClick={() => setOpen(false)}
+              onClick={() => handleOpenChange(false)}
             >
               Batal
             </Button>

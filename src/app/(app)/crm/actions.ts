@@ -303,6 +303,7 @@ export async function deleteDealAction(id: string): Promise<ActionResult> {
 export async function listCompanyContactsAction(
   companyId: string,
 ): Promise<{ id: string; name: string }[]> {
+  // react-doctor-disable-next-line react-doctor/async-defer-await -- requireSession() adalah gerbang login: wajib lewat sebelum return apa pun
   const { orgId } = await requireSession();
   if (!companyId) return [];
   const rows = await listContacts(orgId, companyId);

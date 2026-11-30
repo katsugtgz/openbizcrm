@@ -53,12 +53,13 @@ import {
   runWorker,
   stubSender,
 } from "./worker";
-import { claimOutbox, listQueuedOutbox } from "./service";
+import { claimOutbox, listQueuedOutbox, reclaimStuckOutbox } from "./service";
 
 beforeEach(() => {
   // Kembalikan implementasi default: mockResolvedValue di test lain bertahan.
   vi.mocked(claimOutbox).mockResolvedValue(true);
   vi.mocked(listQueuedOutbox).mockResolvedValue(defaultRows);
+  vi.mocked(reclaimStuckOutbox).mockImplementation(async () => 0);
 });
 
 afterEach(() => {
@@ -232,6 +233,33 @@ describe("runWorker (mocked service)", () => {
     expect(okSender).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(okSender).toHaveBeenCalledTimes(2);
+    abort.abort();
+    await done;
+  });
+
+  it("reclaim saat start: tiap org dijalankan tanpa menunggu org sebelumnya", async () => {
+    vi.useFakeTimers();
+    // Reclaim org-a baru selesai setelah reclaim org-b dimulai. Kode yang
+    // menunggu bergiliran akan menggantung: org-b tak pernah terpanggil.
+    let mulaiB: () => void = () => {};
+    const bDimulai = new Promise<void>((resolve) => {
+      mulaiB = resolve;
+    });
+    vi.mocked(reclaimStuckOutbox).mockImplementation(async (orgId) => {
+      if (orgId === "org-a") await bDimulai;
+      else mulaiB();
+      return 0;
+    });
+    const abort = new AbortController();
+    const done = runWorker("u", ["org-a", "org-b"], {
+      intervalMs: 60_000,
+      signal: abort.signal,
+      sender: okSender,
+    });
+    expect(vi.mocked(reclaimStuckOutbox).mock.calls.map((c) => c[0])).toEqual([
+      "org-a",
+      "org-b",
+    ]);
     abort.abort();
     await done;
   });

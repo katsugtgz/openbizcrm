@@ -195,6 +195,7 @@ async function NewEntryGate({
 }) {
   await requireOrgRole(userId, orgId, "member");
   const accounts = await listAccounts(orgId);
+  const today = jakartaDateISO(new Date());
   return (
     <NewEntryDialog
       accounts={accounts.map((a) => ({
@@ -202,7 +203,7 @@ async function NewEntryGate({
         code: a.code,
         name: a.name,
       }))}
-      defaultDate={jakartaDateISO(new Date())}
+      defaultDate={today}
     />
   );
 }

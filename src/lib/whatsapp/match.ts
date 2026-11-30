@@ -64,6 +64,7 @@ export function validateAutoReplyInput(input: {
   if (matchType === "regex") {
     try {
       // Kompilasi saja — validasi, bukan eksekusi.
+      // react-doctor-disable-next-line react-doctor/no-unescaped-dynamic-string-in-regexp -- jenis "regex": kata kunci ADALAH pola yang ditulis admin, bukan teks harfiah; escape akan mematikan fitur
       new RegExp(keyword.trim(), "i");
     } catch {
       return "Pola regex tidak valid.";

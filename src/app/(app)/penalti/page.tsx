@@ -4,7 +4,11 @@ import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { hasRole, requireOrgRole } from "@/lib/org-scope";
 import { listEmployees } from "@/lib/repos/hrm-repo";
-import { PENALTY_LIST_LIMIT, listPenalties } from "@/lib/penalty/service";
+import {
+  PENALTY_LIST_LIMIT,
+  listPenalties,
+  type PenaltyRow,
+} from "@/lib/penalty/service";
 import { PENALTY_SEVERITY_LABEL } from "@/lib/penalty/validate";
 import type { PenaltySeverity } from "@/db/schema";
 import { EmptyState } from "@/components/empty-state";
@@ -36,6 +40,85 @@ const SEVERITY_VARIANT: Record<
 function formatWIB(date: Date): string {
   const shifted = new Date(date.getTime() + 7 * 60 * 60_000);
   return shifted.toISOString().replace("T", " ").slice(0, 16) + " WIB";
+}
+
+/** Riwayat penalti: tabel, atau keadaan kosong bila belum ada catatan. */
+function PenaltyHistory({
+  scope,
+  rows,
+}: {
+  scope: "all" | "own";
+  rows: PenaltyRow[];
+}) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>
+          {scope === "own" ? "Riwayat Saya" : "Riwayat Penalti"}
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        {rows.length === 0 ? (
+          <EmptyState
+            icon={ShieldCheck}
+            title={
+              scope === "own" ? "Catatan bersih" : "Belum ada catatan penalti"
+            }
+            description={
+              scope === "own"
+                ? "Tidak ada pelanggaran kebijakan yang tercatat pada akun Anda."
+                : "Pelanggaran kebijakan yang dicatat akan tampil pada tabel ini."
+            }
+          />
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Tanggal</TableHead>
+                {scope === "all" && <TableHead>Karyawan</TableHead>}
+                <TableHead>Tingkat</TableHead>
+                <TableHead className="text-right">Poin</TableHead>
+                <TableHead>Alasan</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((r) => (
+                <TableRow key={r.id}>
+                  <TableCell className="whitespace-nowrap text-sm">
+                    {formatWIB(r.issuedAt)}
+                  </TableCell>
+                  {scope === "all" && (
+                    <TableCell className="font-medium">
+                      {r.employeeName}
+                      <span className="ml-2 text-xs text-muted-foreground tabular-nums">
+                        {r.employeeNo}
+                      </span>
+                    </TableCell>
+                  )}
+                  <TableCell>
+                    <Badge variant={SEVERITY_VARIANT[r.severity]} dot>
+                      {PENALTY_SEVERITY_LABEL[r.severity]}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="text-right font-semibold tabular-nums">
+                    {r.points}
+                  </TableCell>
+                  <TableCell>
+                    {r.reason}
+                    {r.note && (
+                      <span className="block text-xs text-muted-foreground">
+                        {r.note}
+                      </span>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </CardContent>
+    </Card>
+  );
 }
 
 export const instant = false;
@@ -75,75 +158,7 @@ export default async function PenaltiPage() {
           tone={result.totalPoints > 0 ? "warning" : "success"}
         />
       </div>
-      <Card>
-        <CardHeader>
-          <CardTitle>
-            {result.scope === "own" ? "Riwayat Saya" : "Riwayat Penalti"}
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          {result.rows.length === 0 ? (
-            <EmptyState
-              icon={ShieldCheck}
-              title={
-                result.scope === "own"
-                  ? "Catatan bersih"
-                  : "Belum ada catatan penalti"
-              }
-              description={
-                result.scope === "own"
-                  ? "Tidak ada pelanggaran kebijakan yang tercatat pada akun Anda."
-                  : "Pelanggaran kebijakan yang dicatat akan tampil pada tabel ini."
-              }
-            />
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Tanggal</TableHead>
-                  {result.scope === "all" && <TableHead>Karyawan</TableHead>}
-                  <TableHead>Tingkat</TableHead>
-                  <TableHead className="text-right">Poin</TableHead>
-                  <TableHead>Alasan</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {result.rows.map((r) => (
-                  <TableRow key={r.id}>
-                    <TableCell className="whitespace-nowrap text-sm">
-                      {formatWIB(r.issuedAt)}
-                    </TableCell>
-                    {result.scope === "all" && (
-                      <TableCell className="font-medium">
-                        {r.employeeName}
-                        <span className="ml-2 text-xs text-muted-foreground tabular-nums">
-                          {r.employeeNo}
-                        </span>
-                      </TableCell>
-                    )}
-                    <TableCell>
-                      <Badge variant={SEVERITY_VARIANT[r.severity]} dot>
-                        {PENALTY_SEVERITY_LABEL[r.severity]}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="text-right font-semibold tabular-nums">
-                      {r.points}
-                    </TableCell>
-                    <TableCell>
-                      {r.reason}
-                      {r.note && (
-                        <span className="block text-xs text-muted-foreground">
-                          {r.note}
-                        </span>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+      <PenaltyHistory scope={result.scope} rows={result.rows} />
       {canIssue && (
         <Card>
           <CardHeader>

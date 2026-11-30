@@ -78,9 +78,8 @@ export default async function ObrolanPage({
   const ids = await resolveSessionIds(user);
   if (!ids) redirect("/dashboard");
   await requireOrgRole(ids.userId, ids.orgId, "member");
-  const { c: requestedId } = await searchParams;
-
-  const [conversations, members] = await Promise.all([
+  const [{ c: requestedId }, conversations, members] = await Promise.all([
+    searchParams,
     listConversations(ids.userId, ids.orgId),
     listMembers(ids.userId, ids.orgId),
   ]);

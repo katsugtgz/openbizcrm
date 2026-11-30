@@ -220,6 +220,7 @@ export async function notifyAnnouncement(
   // FIFO: urutan antre = urutan daftar (worker menguras asc createdAt).
   const enqueued: WhatsappOutboxRow[] = [];
   for (const phone of valid) {
+    // react-doctor-disable-next-line react-doctor/async-await-in-loop -- FIFO: urutan antre = urutan daftar
     enqueued.push(await enqueueWhatsappMessage(userId, orgId, { phone, message }));
   }
   await recordAudit({

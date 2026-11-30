@@ -108,8 +108,10 @@ export default async function ProjectDetailPage({
 }: {
   params: Promise<{ projectId: string }>;
 }) {
-  const { projectId } = await params;
-  const user = await session.getSession();
+  const [{ projectId }, user] = await Promise.all([
+    params,
+    session.getSession(),
+  ]);
   if (!user) redirect("/login");
   // WorkOS session IDs -> internal UUIDs before the org-scoped reads.
   const ids = await resolveSessionIds(user);

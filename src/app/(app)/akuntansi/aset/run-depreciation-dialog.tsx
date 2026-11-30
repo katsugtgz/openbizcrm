@@ -15,17 +15,26 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { jakartaDateISO } from "@/lib/attendance/rules";
+import { useOpenTimeValue } from "@/hooks/use-open-time-value";
 import { runDepreciationAction } from "../actions";
 
-function currentPeriod(): string {
-  // "YYYY-MM" WIB: shift +7 jam sebelum ambil ISO.
-  const shifted = new Date(Date.now() + 7 * 60 * 60_000);
-  return shifted.toISOString().slice(0, 7);
-}
-
-export function RunDepreciationDialog() {
+export function RunDepreciationDialog({
+  period,
+}: {
+  /** Periode "YYYY-MM" WIB dari server; nilai awal sama di server dan di klien. */
+  period: string;
+}) {
   const [open, setOpen] = useState(false);
   const [pending, startTransition] = useTransition();
+  const periodEnd = useOpenTimeValue(period, () =>
+    jakartaDateISO(new Date()).slice(0, 7),
+  );
+
+  function handleOpenChange(next: boolean) {
+    setOpen(next);
+    periodEnd.onOpen(next);
+  }
 
   function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -42,7 +51,7 @@ export function RunDepreciationDialog() {
   }
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
         <Button size="sm" variant="outline">
           Jalankan Penyusutan
@@ -64,7 +73,7 @@ export function RunDepreciationDialog() {
               name="periodEnd"
               required
               pattern="\d{4}-\d{2}"
-              defaultValue={currentPeriod()}
+              defaultValue={periodEnd.value}
               className="font-mono"
             />
           </div>

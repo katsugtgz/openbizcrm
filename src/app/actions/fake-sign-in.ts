@@ -13,14 +13,19 @@ import { FAKE_USERS, type FakeUserId } from "@/lib/auth/fake-users";
  * FAKE_USERS — posted email/name are ignored so enabling AUTH_FAKE on a
  * reachable host cannot let a caller impersonate an arbitrary identity.
  */
+// False positive by the rule's own definition: a sign-in endpoint is where the
+// credential is established, so there is no prior session to check. It only
+// runs with AUTH_FAKE=1 outside production (first statement below).
+// react-doctor-disable-next-line react-doctor/server-auth-actions
 export async function fakeSignInAction(formData: FormData): Promise<void> {
   if (process.env.AUTH_FAKE !== "1" || process.env.NODE_ENV === "production") {
     redirect("/login");
   }
 
   const id = String(formData.get("id") ?? "") as FakeUserId;
-  const seeded = FAKE_USERS[id];
-  if (!seeded) redirect("/login");
+  // Own-property check: FAKE_USERS["constructor"] is a truthy inherited
+  // function, not a seeded user (the cookie reader already rejects it).
+  if (!Object.hasOwn(FAKE_USERS, id)) redirect("/login");
 
   // Per-browser cookie (httpOnly, session-lived): concurrent dev browsers no
   // longer share one process-global identity. The value carries only the

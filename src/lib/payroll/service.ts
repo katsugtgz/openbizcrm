@@ -249,8 +249,11 @@ export async function runPayroll(
   // Sumber staff bersama preview (cubic pr10 hrm:184): TANPA cap —
   // run membayar semua, preview harus menghitung semua.
   const staff = await listEmployeesForPayroll(orgId);
-  const selected = period.employeeIds
-    ? staff.filter((e) => period.employeeIds!.includes(e.id))
+  // Set sekali di luar filter: employeeIds stabil selama loop dan has =
+  // includes (SameValueZero); urutan hasil tetap urutan roster.
+  const selectedIds = period.employeeIds && new Set(period.employeeIds);
+  const selected = selectedIds
+    ? staff.filter((e) => selectedIds.has(e.id))
     : staff.filter((e) => e.status === "active");
   if (selected.length === 0) {
     throw new PayrollError(
@@ -282,6 +285,7 @@ export async function runPayroll(
       const breakdown = computePayslip(
         buildPayslipInput(emp, unpaid.get(emp.id) ?? 0, year, month),
       );
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi, satu koneksi: sisipan slip berurutan by design
       const [slip] = await tx
         .insert(payslips)
         .values({
@@ -381,13 +385,16 @@ export async function exportBankTransfer(
   runId: string,
 ): Promise<string> {
   await requireOrgRole(userId, orgId, "admin");
-  const rows = await db
-    .select({ slip: payslips, emp: employees })
-    .from(payslips)
-    .innerJoin(employees, eq(employees.id, payslips.employeeId))
-    .where(and(eq(payslips.orgId, orgId), eq(payslips.runId, runId)))
-    .orderBy(employees.name);
-  const run = await getRun(userId, orgId, runId);
+  // Dua baca bebas di pool (bukan tx): slip run ini dan run-nya sendiri.
+  const [rows, run] = await Promise.all([
+    db
+      .select({ slip: payslips, emp: employees })
+      .from(payslips)
+      .innerJoin(employees, eq(employees.id, payslips.employeeId))
+      .where(and(eq(payslips.orgId, orgId), eq(payslips.runId, runId)))
+      .orderBy(employees.name),
+    getRun(userId, orgId, runId),
+  ]);
   const ym = `${run.year}${String(run.month).padStart(2, "0")}`;
   const lines = ["bank,rekening,nama,jumlah,berita"];
   for (const { slip, emp } of rows) {

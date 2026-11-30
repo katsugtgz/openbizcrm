@@ -7,6 +7,7 @@ import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
 import { listInvoices } from "@/lib/invoicing/service";
 import { listCompanies } from "@/lib/repos/crm-repo";
+import { jakartaDateISO } from "@/lib/attendance/rules";
 import { formatIDR } from "@/lib/money";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
@@ -235,9 +236,11 @@ async function NewInvoiceGate({
 }) {
   await requireOrgRole(userId, orgId, "member");
   const companies = await listCompanies(orgId);
+  const today = jakartaDateISO(new Date());
   return (
     <NewInvoiceDialog
       companies={companies.map((c) => ({ id: c.id, name: c.name }))}
+      today={today}
     />
   );
 }

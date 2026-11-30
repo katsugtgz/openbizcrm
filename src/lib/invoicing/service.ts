@@ -94,21 +94,36 @@ async function ppnOutAccountId(exec: Tx, orgId: string): Promise<string> {
   return created.id;
 }
 
+/**
+ * Allowlist tertutup sumber nomor dokumen. Nama tabel + kolom ditulis sebagai
+ * literal di sini (bukan masukan pemanggil), jadi sql.raw tidak pernah
+ * menerima nilai dinamis.
+ */
+const DOC_NUMBER_SOURCES = {
+  invoices: { table: sql.raw("invoices"), column: sql.raw("invoice_number") },
+  pos_sales: { table: sql.raw("pos_sales"), column: sql.raw("sale_number") },
+} as const;
+
 /** Nomor dokumen "INV-001" / "SLS-001" per org, max numeric suffix + 1
  * (pola nextProjectCode), diserialisasi advisory lock per org. */
 export async function nextDocNumber(
   exec: Tx | typeof db,
   orgId: string,
-  table: "invoices" | "pos_sales",
-  column: string,
+  table: keyof typeof DOC_NUMBER_SOURCES,
   prefix: string,
 ): Promise<string> {
+  // hasOwn menolak kunci prototipe ("constructor" dsb.) yang bukan milik
+  // allowlist.
+  if (!Object.hasOwn(DOC_NUMBER_SOURCES, table)) {
+    throw new InvoiceError("Tabel nomor dokumen tidak valid.");
+  }
+  const { table: tableName, column } = DOC_NUMBER_SOURCES[table];
   const prefixDash = `${prefix}-`;
   const pattern = `^${prefix}-[0-9]+$`;
   const result = await exec.execute<{ maxseq: number }>(sql`
-    SELECT coalesce(max((regexp_replace(${sql.raw(column)}, ${prefixDash}, ''))::int), 0) AS maxseq
-    FROM ${sql.raw(table)}
-    WHERE org_id = ${orgId} AND ${sql.raw(column)} ~ ${pattern}
+    SELECT coalesce(max((regexp_replace(${column}, ${prefixDash}, ''))::int), 0) AS maxseq
+    FROM ${tableName}
+    WHERE org_id = ${orgId} AND ${column} ~ ${pattern}
   `);
   const rows: { maxseq: number }[] =
     Array.isArray(result) === false && "rows" in (result as object)
@@ -259,13 +274,7 @@ export async function createInvoice(
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtext(${`inv:${orgId}`}))`,
     );
-    const invoiceNumber = await nextDocNumber(
-      tx,
-      orgId,
-      "invoices",
-      "invoice_number",
-      "INV",
-    );
+    const invoiceNumber = await nextDocNumber(tx, orgId, "invoices", "INV");
     const [invoice] = await tx
       .insert(invoices)
       .values({
@@ -451,6 +460,7 @@ export async function recordPayment(
     await assertPeriodOpen(tx, orgId, input.paidAt);
     const cashCode = input.method === "cash" ? "1-1000" : "1-1100"; // kas / bank
     const cashId = await accountByCode(orgId, cashCode, tx);
+    // react-doctor-disable-next-line react-doctor/server-sequential-independent-await -- dua baca akun di koneksi transaksi yang sama: paralel tanpa gain
     const arId = await accountByCode(orgId, "1-1300", tx);
     const journalEntryId = await postJournal(tx, orgId, userId, {
       date: input.paidAt,

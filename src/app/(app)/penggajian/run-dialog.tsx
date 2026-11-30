@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -15,6 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 import { formatIDR } from "@/lib/money";
+import { useOpenTimeValue } from "@/hooks/use-open-time-value";
 import { previewPayrollAction, runPayrollAction } from "./actions";
 
 const MONTHS = [
@@ -41,14 +43,36 @@ interface Preview {
 }
 
 /** "Jalankan Payroll": pilih periode, lihat preview total, konfirmasi. */
-export function RunPayrollDialog() {
+export function RunPayrollDialog({
+  now: serverNow,
+}: {
+  /** Stempel waktu dari server (ms); nilai awal sama di server dan di klien. */
+  now: number;
+}) {
   const [open, setOpen] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
-  const now = new Date();
+  const openedAt = useOpenTimeValue(serverNow, () => Date.now());
+  const now = new Date(openedAt.value);
 
-  function loadPreview(formData: FormData) {
+  // Batal/X/Escape lewat jalur yang sama, jadi preview dan error ikut dibersihkan.
+  function handleOpenChange(next: boolean) {
+    setOpen(next);
+    openedAt.onOpen(next);
+    if (!next) {
+      setPreview(null);
+      setError(null);
+    }
+  }
+
+  // onSubmit + preventDefault (bukan form action): React 19 me-reset input
+  // tak terkontrol setelah action selesai, jadi Bulan/Tahun lompat kembali ke
+  // nilai default sementara preview (dan konfirmasi) memakai periode yang
+  // dipilih pengguna.
+  function loadPreview(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const formData = new FormData(e.currentTarget);
     setError(null);
     setPreview(null);
     startTransition(async () => {
@@ -61,10 +85,12 @@ export function RunPayrollDialog() {
   function run(formData: FormData) {
     startTransition(async () => {
       const result = await runPayrollAction(formData);
-      setOpen(false);
       if (!result.ok) {
+        // Dialog tetap terbuka supaya pesan error (yang ada di dalam dialog) terlihat.
         setError(result.error);
         setPreview(null);
+        // Toast juga: dialog bisa saja sudah ditutup pengguna saat run masih berjalan.
+        toast.error(result.error);
         return;
       }
       // Sukses: server action redirect -> toast via searchParams.
@@ -74,16 +100,7 @@ export function RunPayrollDialog() {
 
   return (
     <>
-      <Dialog
-        open={open}
-        onOpenChange={(next) => {
-          setOpen(next);
-          if (!next) {
-            setPreview(null);
-            setError(null);
-          }
-        }}
-      >
+      <Dialog open={open} onOpenChange={handleOpenChange}>
         <DialogTrigger asChild>
           <Button>Jalankan Payroll</Button>
         </DialogTrigger>
@@ -96,7 +113,7 @@ export function RunPayrollDialog() {
           </DialogHeader>
           <form
             id="run-form"
-            action={loadPreview}
+            onSubmit={loadPreview}
             className="flex items-end gap-3"
           >
             <div className="flex-1 space-y-1">
@@ -155,7 +172,7 @@ export function RunPayrollDialog() {
           )}
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)}>
+            <Button variant="outline" onClick={() => handleOpenChange(false)}>
               Batal
             </Button>
             <form action={run} className="contents">

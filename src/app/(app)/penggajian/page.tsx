@@ -140,6 +140,9 @@ export default async function PenggajianPage({
   const { userId, orgId } = ids;
   await requireOrgRole(userId, orgId, "member");
   const sp = await searchParams;
+  // Stempel waktu default untuk dialog payroll dihitung server lalu dikirim
+  // sebagai angka — klien tidak memanggil new Date() saat render.
+  const now = new Date().getTime();
 
   return (
     <div className="flex flex-col gap-6">
@@ -147,7 +150,7 @@ export default async function PenggajianPage({
         eyebrow="SDM & Tim"
         title="Penggajian"
         description="Jalankan payroll bulanan. THR otomatis disertakan untuk periode Desember, proporsional masa kerja (Perpres 20/2018)."
-        actions={<RunPayrollDialog />}
+        actions={<RunPayrollDialog now={now} />}
       />
 
       <Suspense fallback={<RunsSkeleton />}>

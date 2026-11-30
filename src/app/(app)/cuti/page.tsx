@@ -26,14 +26,8 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { TableHeaderRow } from "@/components/table-header-row";
+import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 import { Suspense } from "react";
 
 const TYPE_LABEL: Record<string, string> = {
@@ -92,6 +86,7 @@ async function LeaveSection({
 }) {
   const year = new Date().getFullYear();
   const requests = await listLeaveRequests(userId, orgId);
+  // react-doctor-disable-next-line react-doctor/server-sequential-independent-await -- listLeaveRequests memuat cek keanggotaan (requireOrgRole): baca berikutnya menunggu gerbang itu
   const employee = await getEmployeeByUser(userId, orgId);
   const balances = employee ? await listBalances(userId, orgId, year) : [];
 
@@ -153,16 +148,9 @@ async function LeaveSection({
             />
           ) : (
             <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Karyawan</TableHead>
-                  <TableHead>Jenis</TableHead>
-                  <TableHead>Tanggal</TableHead>
-                  <TableHead>Hari</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Aksi</TableHead>
-                </TableRow>
-              </TableHeader>
+              <TableHeaderRow
+                labels={["Karyawan", "Jenis", "Tanggal", "Hari", "Status"]}
+              />
               <TableBody>
                 {requests.map((r) => (
                   <TableRow key={r.id}>

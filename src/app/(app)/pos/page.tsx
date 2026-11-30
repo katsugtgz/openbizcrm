@@ -5,6 +5,7 @@ import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
 import { listProducts, recentSales } from "@/lib/pos/service";
+import { jakartaDateISO } from "@/lib/attendance/rules";
 import { formatIDR } from "@/lib/money";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
@@ -114,8 +115,13 @@ async function PosData({ orgId, userId }: { orgId: string; userId: string }) {
       </Card>
     ) : null;
 
+  // Tanggal default transaksi dihitung server lalu dikirim sebagai string —
+  // klien tidak memanggil new Date() saat render (hindari hydration mismatch).
+  const today = jakartaDateISO(new Date());
+
   return (
     <ProductGrid
+      today={today}
       products={products.map((p) => ({
         id: p.id,
         name: p.name,

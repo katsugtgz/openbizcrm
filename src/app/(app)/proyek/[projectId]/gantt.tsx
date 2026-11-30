@@ -12,6 +12,13 @@ interface GanttTask {
 
 const DAY_MS = 86_400_000;
 
+// Label minggu (id-ID, UTC) statis: dibuat sekali per modul, bukan per render.
+const WEEK_FMT = new Intl.DateTimeFormat("id-ID", {
+  day: "numeric",
+  month: "short",
+  timeZone: "UTC",
+});
+
 function dateOnly(iso: string): string {
   return iso.slice(0, 10);
 }
@@ -78,12 +85,6 @@ export function GanttChart({ tasks }: { tasks: GanttTask[] }) {
     );
   }
 
-  const fmt = new Intl.DateTimeFormat("id-ID", {
-    day: "numeric",
-    month: "short",
-    timeZone: "UTC",
-  });
-
   return (
     <div className="overflow-x-auto">
       <div
@@ -106,7 +107,7 @@ export function GanttChart({ tasks }: { tasks: GanttTask[] }) {
               key={w}
               className="border-l p-2 text-center text-[11px] text-muted-foreground"
             >
-              {fmt.format(new Date(w))}
+              {WEEK_FMT.format(new Date(w))}
             </div>
           ))}
         </div>

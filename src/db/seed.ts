@@ -165,6 +165,7 @@ async function seed() {
 
     // Branches — org-scoped unique constraint makes this conflict-safe.
     for (const b of SEED_BRANCHES) {
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
       await tx
         .insert(branches)
         .values({ orgId: org.id, ...b })
@@ -248,6 +249,7 @@ async function seed() {
       .from(users)
       .where(eq(users.workosUserId, "seed-owner-1"))
       .limit(1);
+    // react-doctor-disable-next-line react-doctor/server-sequential-independent-await -- dua baca di koneksi transaksi seed yang sama: paralel tanpa gain
     const member = await tx
       .select()
       .from(users)
@@ -261,6 +263,7 @@ async function seed() {
     ];
     const companyIds: Record<string, string> = {};
     for (const c of SEED_COMPANIES) {
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
       const [row] = await tx
         .insert(crmCompanies)
         .values({
@@ -315,6 +318,7 @@ async function seed() {
     const contactByName = new Map(existingContacts.map((c) => [c.name, c]));
     for (const c of SEED_CONTACTS) {
       if (contactByName.has(c.name)) continue;
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
       const [row] = await tx
         .insert(crmContacts)
         .values({
@@ -446,6 +450,7 @@ async function seed() {
       }
       const stage = stageByName.get(d.stage)!;
       const closed = stage.name.startsWith("Close");
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
       const [row] = await tx
         .insert(crmDeals)
         .values({
@@ -487,6 +492,7 @@ async function seed() {
     ];
     for (const a of SEED_ACTIVITIES) {
       if (actContents.has(a.content)) continue;
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
       await tx.insert(crmActivities).values({
         orgId: org.id,
         dealId: dealIds[0],
@@ -521,6 +527,7 @@ async function seed() {
     ];
     for (const p of SEED_PROJECTS) {
       if (!projectByCode.has(p.code)) {
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
         const [row] = await tx
           .insert(projects)
           .values({
@@ -621,6 +628,7 @@ async function seed() {
     let position = 0;
     for (const t of SEED_TASKS) {
       if (taskTitles.has(t.title)) continue;
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed; position++ bergantung pada hasil sisipan sebelumnya
       const [row] = await tx
         .insert(tasks)
         .values({
@@ -674,6 +682,7 @@ async function seed() {
       for (const r of rows) {
         const startedAt = new Date(now - r.offsetMin * 60_000);
         const endedAt = new Date(startedAt.getTime() + r.minutes * 60_000);
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
         await tx.insert(timesheets).values({
           orgId: org.id,
           taskId: r.task.id,
@@ -933,6 +942,7 @@ async function seed() {
     const deptByName = new Map(existingDepts.map((d) => [d.name, d]));
     for (const name of ["Operasional", "Keuangan"]) {
       if (deptByName.has(name)) continue;
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
       const [row] = await tx
         .insert(departments)
         .values({ orgId: org.id, name })
@@ -947,6 +957,7 @@ async function seed() {
     const positionByName = new Map(existingPositions.map((p) => [p.name, p]));
     for (const name of ["Staff", "Supervisor"]) {
       if (positionByName.has(name)) continue;
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
       const [row] = await tx
         .insert(positions)
         .values({ orgId: org.id, name })
@@ -1012,6 +1023,7 @@ async function seed() {
     const preEmployeeNos = new Set(preEmployees.map((e) => e.employeeNo));
     for (const e of SEED_EMPLOYEES) {
       if (preEmployeeNos.has(e.employeeNo)) continue;
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
       await tx
         .insert(employees)
         .values({
@@ -1037,10 +1049,12 @@ async function seed() {
     // Backfill baris demo pra-0035 (phone NULL): hanya yang nomornya masih
     // kosong — nomor yang sudah diisi admin tidak pernah ditimpa.
     for (const e of SEED_EMPLOYEES) {
+      // react-doctor-disable-next-line react-doctor/js-index-maps -- daftar pra-seed hanya beberapa baris; find menjaga kecocokan pertama bila DB lama punya nomor ganda
       const existing = preEmployees.find(
         (row) => row.employeeNo === e.employeeNo,
       );
       if (!existing || existing.phone !== null) continue;
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
       await tx
         .update(employees)
         .set({ phone: e.phone, waNotifyOptIn: e.waNotifyOptIn })
@@ -1081,6 +1095,7 @@ async function seed() {
     ];
     for (const a of SEED_ATTENDANCE) {
       const day = dayISO(seedNow - a.dayOffset * DAY_MS);
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
       await tx
         .insert(attendances)
         .values({
@@ -1105,6 +1120,7 @@ async function seed() {
     // Saldo cuti tahun berjalan + 1 pengajuan cuti.
     const seedYear = new Date(seedNow).getUTCFullYear();
     for (const e of employeeRows) {
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
       await tx
         .insert(leaveBalances)
         .values({
@@ -1199,6 +1215,7 @@ async function seed() {
           monthsWorked: 12,
           includeThr: false,
         });
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
         await tx
           .insert(payslips)
           .values({
@@ -1229,6 +1246,7 @@ async function seed() {
       { code: "5-2000", name: "Beban Operasional", type: "expense" as const },
     ];
     for (const a of SEED_COA) {
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
       await tx
         .insert(accounts)
         .values({ orgId: org.id, ...a })
@@ -1393,6 +1411,7 @@ async function seed() {
       .from(users)
       .where(eq(users.workosUserId, "seed-admin-1"))
       .limit(1);
+    // react-doctor-disable-next-line react-doctor/server-sequential-independent-await -- dua baca di koneksi transaksi seed yang sama: paralel tanpa gain
     let [convo] = await tx
       .select()
       .from(chatConversations)
@@ -1417,6 +1436,7 @@ async function seed() {
     }
     if (convo) {
       for (const u of [owner, admin, member[0] ?? owner]) {
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
         await tx
           .insert(chatConversationMembers)
           .values({

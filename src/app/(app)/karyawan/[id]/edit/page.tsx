@@ -19,8 +19,7 @@ export default async function KaryawanEditPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ error?: string }>;
 }) {
-  const { id } = await params;
-  const user = await session.getSession();
+  const [{ id }, user] = await Promise.all([params, session.getSession()]);
   if (!user) redirect("/login");
   // WorkOS session IDs -> internal UUIDs (cubic P1 karyawan-edit:24).
   const ids = await resolveSessionIds(user);
@@ -29,10 +28,10 @@ export default async function KaryawanEditPage({
   await requireOrgRole(userId, orgId, "admin");
   const employee = await getEmployee(orgId, id);
   if (!employee) notFound();
-  const sp = await searchParams;
   // Sembunyikan user tertaut ke karyawan LAIN (cubic pr10 r2:2232);
   // tautan milik sendiri tetap ditawarkan agar tak terlepas diam-diam.
-  const [linkedIds, allMembers] = await Promise.all([
+  const [sp, linkedIds, allMembers] = await Promise.all([
+    searchParams,
     listLinkedUserIds(orgId),
     listMembers(userId, orgId),
   ]);

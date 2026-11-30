@@ -144,17 +144,27 @@ export function CommandPalette() {
   if (!open) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 p-4 pt-[12vh] backdrop-blur-xs dark:bg-black/65"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) close();
-      }}
-    >
+    <div className="fixed inset-0 z-50 flex items-start justify-center p-4 pt-[12vh]">
+      {/* Backdrop sebagai tombol sungguhan, bukan div ber-handler. tabindex -1
+          + preventDefault di mousedown: urutan Tab dan fokus tidak berubah;
+          Escape tetap jalan pintas keyboard-nya. */}
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label="Tutup pencarian"
+        className="absolute inset-0 cursor-default bg-black/40 backdrop-blur-xs dark:bg-black/65"
+        onMouseDown={(e) => {
+          e.preventDefault();
+          close();
+        }}
+        // click tanpa mousedown (element.click(), teknologi bantuan) juga menutup.
+        onClick={close}
+      />
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Pencarian cepat"
-        className="w-full max-w-xl overflow-hidden rounded-2xl border border-border bg-popover text-popover-foreground shadow-elevation-high animate-in fade-in-0 zoom-in-95 duration-150"
+        className="relative w-full max-w-xl overflow-hidden rounded-2xl border border-border bg-popover text-popover-foreground shadow-elevation-high animate-in fade-in-0 zoom-in-95 duration-150"
       >
         <div className="flex items-center gap-2.5 border-b border-border px-4">
           <Search

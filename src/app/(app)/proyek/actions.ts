@@ -322,6 +322,7 @@ export async function generateTodayAction(
       nextPos = (maxPos ?? -1) + 1;
       for (const t of templates) {
         if (existingTitles.has(t.name)) continue;
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi; nextPos bergantung pada hasil sisipan sebelumnya (onConflictDoNothing)
         const [row] = await tx
           .insert(tasksTable)
           .values({
@@ -346,16 +347,20 @@ export async function generateTodayAction(
         }
       }
     });
-    for (const row of createdRows) {
-      await recordAudit({
-        orgId,
-        userId,
-        action: "task.create",
-        entity: "task",
-        entityId: row.id,
-        metadata: { projectId, title: row.title, daily: true },
-      });
-    }
+    // Satu baris audit per task baru; tulisan ini saling bebas, jadi dikirim
+    // bersamaan.
+    await Promise.all(
+      createdRows.map((row) =>
+        recordAudit({
+          orgId,
+          userId,
+          action: "task.create",
+          entity: "task",
+          entityId: row.id,
+          metadata: { projectId, title: row.title, daily: true },
+        }),
+      ),
+    );
     revalidatePath(`/proyek/${projectId}`);
     return { ok: true, created };
   } catch (error) {

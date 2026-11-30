@@ -3,7 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { hasRole, requireOrgRole } from "@/lib/org-scope";
-import { getEmployee } from "@/lib/repos/hrm-repo";
+import { getEmployee, type Employee } from "@/lib/repos/hrm-repo";
 import { formatIDR } from "@/lib/money";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -24,6 +24,48 @@ function Row({ label, value }: { label: string; value: React.ReactNode }) {
   );
 }
 
+/** Kartu Data Karyawan; gaji + rekening hanya bila canViewPay. */
+function EmployeeDataCard({
+  employee,
+  canViewPay,
+}: {
+  employee: Employee;
+  canViewPay: boolean;
+}) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Data Karyawan</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <Row label="No. Karyawan" value={employee.employeeNo} />
+        <Row label="Status Pajak (TER)" value={employee.taxStatus} />
+        <Row
+          label="Gaji Pokok"
+          value={canViewPay ? formatIDR(employee.baseSalary) : "—"}
+        />
+        <Row label="Tanggal Masuk" value={employee.hireDate ?? "—"} />
+        <Row
+          label="Rekening"
+          value={
+            canViewPay && employee.bankName
+              ? `${employee.bankName} ${employee.bankAccount ?? ""}`.trim()
+              : "—"
+          }
+        />
+        <Row
+          label="No. WhatsApp"
+          value={canViewPay && employee.phone ? employee.phone : "—"}
+        />
+        <Row
+          label="Notifikasi WA"
+          value={employee.waNotifyOptIn ? "Aktif" : "Nonaktif"}
+        />
+      </CardContent>
+    </Card>
+  );
+}
+
 export const instant = false;
 
 export default async function KaryawanDetailPage({
@@ -31,8 +73,7 @@ export default async function KaryawanDetailPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  const { id } = await params;
-  const user = await session.getSession();
+  const [{ id }, user] = await Promise.all([params, session.getSession()]);
   if (!user) redirect("/login");
   // WorkOS session IDs -> internal UUIDs (cubic P1 karyawan-id:37).
   const ids = await resolveSessionIds(user);
@@ -75,33 +116,7 @@ export default async function KaryawanDetailPage({
         </div>
       </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Data Karyawan</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <Row label="No. Karyawan" value={employee.employeeNo} />
-          <Row label="Status Pajak (TER)" value={employee.taxStatus} />
-          <Row label="Gaji Pokok" value={canViewPay ? formatIDR(employee.baseSalary) : "—"} />
-          <Row label="Tanggal Masuk" value={employee.hireDate ?? "—"} />
-          <Row
-            label="Rekening"
-            value={
-              canViewPay && employee.bankName
-                ? `${employee.bankName} ${employee.bankAccount ?? ""}`.trim()
-                : "—"
-            }
-          />
-          <Row
-            label="No. WhatsApp"
-            value={canViewPay && employee.phone ? employee.phone : "—"}
-          />
-          <Row
-            label="Notifikasi WA"
-            value={employee.waNotifyOptIn ? "Aktif" : "Nonaktif"}
-          />
-        </CardContent>
-      </Card>
+      <EmployeeDataCard employee={employee} canViewPay={canViewPay} />
     </div>
   );
 }

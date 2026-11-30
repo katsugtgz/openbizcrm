@@ -398,6 +398,7 @@ export async function confirmUpload(
   let recheckError: unknown = null;
   for (let attempt = 0; attempt < 3 && !recheck; attempt++) {
     try {
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- loop retry: percobaan berikutnya hanya kalau percobaan ini gagal
       recheck = await client.send(
         new HeadObjectCommand({ Bucket: bucket, Key: file.key }),
       );

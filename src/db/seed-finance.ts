@@ -310,6 +310,7 @@ export async function seedFinanceAssetsAndBudgets(
   }: { orgId: string; ownerId: string; seedNow: number },
 ): Promise<void> {
   for (const a of SEED_FINANCE_COA) {
+    // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
     await tx
       .insert(accounts)
       .values({ orgId, ...a })
@@ -340,6 +341,7 @@ export async function seedFinanceAssetsAndBudgets(
   });
 
   for (const asset of buildSeedAssets(seedNow)) {
+    // react-doctor-disable-next-line react-doctor/async-await-in-loop -- cek-lalu-sisip per aset di satu transaksi seed: urutan dijaga
     const [existing] = await tx
       .select({ id: fixedAssets.id })
       .from(fixedAssets)

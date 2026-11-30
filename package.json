@@ -39,7 +39,8 @@
     "db:migrate:repair": "bun scripts/db-migrate-repair.ts",
     "db:push": "drizzle-kit push",
     "db:seed": "bun src/db/seed.ts",
-    "wa:worker": "bun src/lib/whatsapp/worker.ts"
+    "wa:worker": "bun src/lib/whatsapp/worker.ts",
+    "doctor": "npx react-doctor@latest"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.73",

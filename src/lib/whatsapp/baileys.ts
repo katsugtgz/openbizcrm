@@ -372,6 +372,7 @@ class BaileysSessionImpl implements BaileysSession {
   ): Promise<void> {
     const { status } = await requireSession(this.orgId);
     for (const step of transitionPath(status, target)) {
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- transisi status berantai: tiap langkah mensyaratkan status hasil langkah sebelumnya
       await transitionWhatsappSession(
         this.opts.userId,
         this.orgId,

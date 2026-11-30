@@ -28,6 +28,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
+import { useOpenTimeValue } from "@/hooks/use-open-time-value";
 import { checkoutAction } from "./actions";
 
 interface Product {
@@ -38,13 +39,31 @@ interface Product {
   stockQty: number;
 }
 
+/** Satu baris keranjang: produk yang masih ada di katalog beserta jumlahnya. */
+interface CartItem {
+  product: Product;
+  qty: number;
+}
+
+/** Keranjang setelah satu unit `p` ditambah; `null` bila stok tidak cukup. */
+function withOneAdded(cart: Map<string, number>, p: Product) {
+  const cur = cart.get(p.id) ?? 0;
+  if (cur + 1 > p.stockQty) return null;
+  const next = new Map(cart);
+  next.set(p.id, cur + 1);
+  return next;
+}
+
 export function ProductGrid({
   products,
+  today,
   emptyCatalogAction,
   recentSalesSlot,
   restockSlot,
 }: {
   products: Product[];
+  /** Tanggal WIB "YYYY-MM-DD" dari server; nilai awal sama di server dan klien. */
+  today: string;
   emptyCatalogAction?: ReactNode;
   recentSalesSlot?: ReactNode;
   restockSlot?: ReactNode;
@@ -52,6 +71,9 @@ export function ProductGrid({
   const [cart, setCart] = useState<Map<string, number>>(new Map());
   const [taxPct, setTaxPct] = useState("0");
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const checkoutDate = useOpenTimeValue(today, () =>
+    jakartaDateISO(new Date()),
+  );
   const [pending, startTransition] = useTransition();
 
   const cartItems = useMemo(
@@ -78,16 +100,13 @@ export function ProductGrid({
     !unsafe(subtotal) && !unsafe(taxAmount) && !unsafe(total);
 
   function addToCart(p: Product) {
-    setCart((prev) => {
-      const next = new Map(prev);
-      const cur = next.get(p.id) ?? 0;
-      if (cur + 1 > p.stockQty) {
-        toast.error(`Stok ${p.name} hanya ${p.stockQty}.`);
-        return prev;
-      }
-      next.set(p.id, cur + 1);
-      return next;
-    });
+    // Toast diputus di handler: updater harus murni, karena StrictMode
+    // menjalankannya dua kali.
+    if (!withOneAdded(cart, p)) {
+      toast.error(`Stok ${p.name} hanya ${p.stockQty}.`);
+      return;
+    }
+    setCart((prev) => withOneAdded(prev, p) ?? prev);
   }
 
   function dec(id: string) {
@@ -121,189 +140,32 @@ export function ProductGrid({
     });
   }
 
-  const today = jakartaDateISO(new Date());
-
   return (
     <div className="grid items-start gap-6 lg:grid-cols-[3fr_2fr]">
-      <Card className="lg:col-start-1">
-        <CardHeader>
-          <CardTitle>Katalog Produk</CardTitle>
-          {products.length > 0 && (
-            <CardDescription>
-              {products.length} produk terdaftar — klik kartu untuk menambah ke
-              keranjang.
-            </CardDescription>
-          )}
-        </CardHeader>
-        <CardContent>
-          {products.length === 0 ? (
-            <EmptyState
-              icon={Package}
-              title="Belum ada produk"
-              description="Tambahkan produk pertama untuk mulai mencatat penjualan di kasir."
-              action={emptyCatalogAction}
-            />
-          ) : (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-              {products.map((p) => {
-                const inCart = cart.get(p.id) ?? 0;
-                const outOfStock = p.stockQty === 0;
-                const lowStock = p.stockQty > 0 && p.stockQty <= 5;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => addToCart(p)}
-                    disabled={outOfStock}
-                    className="group relative flex flex-col justify-between gap-3 rounded-xl border border-border bg-muted/35 p-4 text-left transition-all duration-150 hover:border-border-strong hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-55 dark:bg-background/60"
-                    aria-label={`Tambah ${p.name} ke keranjang, stok ${p.stockQty}`}
-                  >
-                    <div className="flex w-full items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <span className="block truncate font-heading text-sm font-semibold text-foreground">
-                          {p.name}
-                        </span>
-                        <span className="font-mono text-[11px] text-muted-foreground">
-                          {p.sku}
-                        </span>
-                      </div>
-                      {inCart > 0 && (
-                        <Badge variant="info" className="tabular-nums">
-                          ×{inCart}
-                        </Badge>
-                      )}
-                    </div>
-
-                    <div className="flex w-full items-center justify-between gap-2 pt-1">
-                      <span className="font-heading text-sm font-semibold tabular-nums text-foreground">
-                        {formatIDR(p.price)}
-                      </span>
-                      <Badge
-                        variant={
-                          outOfStock
-                            ? "destructive"
-                            : lowStock
-                              ? "warning"
-                              : "success"
-                        }
-                        dot
-                      >
-                        Stok {p.stockQty}
-                      </Badge>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </CardContent>
-      </Card>
+      <ProductCatalog
+        products={products}
+        cart={cart}
+        onAdd={addToCart}
+        emptyCatalogAction={emptyCatalogAction}
+      />
 
       <div className="space-y-6 lg:sticky lg:top-20 lg:col-start-2 lg:row-span-2 lg:row-start-1">
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between gap-3">
-            <div>
-              <CardTitle className="flex items-center gap-2">
-                <ShoppingCart
-                  className="size-4 text-brand-text"
-                  aria-hidden="true"
-                />
-                Keranjang
-              </CardTitle>
-              <CardDescription>
-                {products.length === 0
-                  ? "Tambahkan produk terlebih dahulu untuk memulai transaksi."
-                  : cartItems.length === 0
-                    ? "Klik kartu produk di katalog untuk menambah ke keranjang."
-                    : `${cartItems.reduce((s, x) => s + x.qty, 0)} item dipilih.`}
-              </CardDescription>
-            </div>
-            {cartItems.length > 0 && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={() => setCart(new Map())}
-              >
-                Kosongkan
-              </Button>
-            )}
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {cartItems.length > 0 && (
-              <ul className="divide-y divide-border">
-                {cartItems.map(({ product, qty }) => (
-                  <li
-                    key={product.id}
-                    className="flex items-center justify-between gap-3 py-2.5 text-sm first:pt-0 last:pb-0"
-                  >
-                    <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-                      {product.name}
-                    </span>
-                    <span className="flex items-center gap-1.5">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="icon-xs"
-                        onClick={() => dec(product.id)}
-                        aria-label={`Kurangi ${product.name}`}
-                      >
-                        <Minus className="size-3" aria-hidden="true" />
-                      </Button>
-                      <span className="w-7 text-center text-xs font-semibold tabular-nums">
-                        {qty}
-                      </span>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="icon-xs"
-                        onClick={() => addToCart(product)}
-                        aria-label={`Tambah ${product.name}`}
-                      >
-                        <Plus className="size-3" aria-hidden="true" />
-                      </Button>
-                    </span>
-                    <span className="w-28 text-right text-xs font-medium tabular-nums">
-                      {unsafe(product.price * qty)
-                        ? "—"
-                        : formatIDR(product.price * qty)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-
-            {totalsUsable ? (
-              <div className="space-y-1.5 rounded-xl border border-border bg-muted/40 p-3.5 text-sm tabular-nums dark:bg-background/60">
-                <p className="flex justify-between text-xs text-muted-foreground">
-                  <span>Subtotal</span>
-                  <span>{formatIDR(subtotal)}</span>
-                </p>
-                <p className="flex justify-between text-xs text-muted-foreground">
-                  <span>PPN</span>
-                  <span>{formatIDR(taxAmount)}</span>
-                </p>
-                <p className="flex justify-between border-t border-border pt-2 font-heading text-base font-semibold text-foreground">
-                  <span>Total</span>
-                  <span>{formatIDR(total)}</span>
-                </p>
-              </div>
-            ) : (
-              <p className="rounded-xl border border-status-error-border bg-status-error-bg px-3.5 py-2.5 text-xs text-status-error-fg">
-                Total keranjang melebihi batas aman. Kurangi jumlah item.
-              </p>
-            )}
-
-            <Button
-              className="w-full"
-              size="lg"
-              disabled={cartItems.length === 0 || !totalsUsable}
-              onClick={() => setCheckoutOpen(true)}
-            >
-              Checkout
-            </Button>
-          </CardContent>
-        </Card>
+        <CartPanel
+          items={cartItems}
+          hasProducts={products.length > 0}
+          unsafe={unsafe}
+          subtotal={subtotal}
+          taxAmount={taxAmount}
+          total={total}
+          totalsUsable={totalsUsable}
+          onDec={dec}
+          onAdd={addToCart}
+          onClear={() => setCart(new Map())}
+          onCheckout={() => {
+            setCheckoutOpen(true);
+            checkoutDate.onOpen(true);
+          }}
+        />
 
         {restockSlot}
       </div>
@@ -312,81 +174,349 @@ export function ProductGrid({
         <div className="lg:col-start-1">{recentSalesSlot}</div>
       )}
 
-      <Dialog open={checkoutOpen} onOpenChange={setCheckoutOpen}>
-        <DialogContent>
-          <form onSubmit={confirmCheckout} className="space-y-4">
-            <DialogHeader>
-              <DialogTitle>Konfirmasi Checkout</DialogTitle>
-              <DialogDescription>
-                {cartItems.length} produk, stok dipotong, jurnal tercatat
-                otomatis.
-              </DialogDescription>
-            </DialogHeader>
-            <div className="rounded-xl border border-border bg-muted/40 px-4 py-3 dark:bg-background/60">
-              <p className="text-xs text-muted-foreground">Total Bayar</p>
-              <p className="font-heading text-2xl font-bold tabular-nums text-foreground">
-                {totalsUsable ? formatIDR(total) : "—"}
-              </p>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-2">
-                <Label htmlFor="pos-pay">Metode bayar</Label>
-                <NativeSelect
-                  id="pos-pay"
-                  name="paymentMethod"
-                  defaultValue="cash"
-                  aria-label="Metode bayar"
-                >
-                  <option value="cash">Kas</option>
-                  <option value="transfer">Transfer</option>
-                  <option value="qris">QRIS</option>
-                </NativeSelect>
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="pos-date">Tanggal</Label>
-                <Input
-                  id="pos-date"
-                  name="date"
-                  type="date"
-                  required
-                  defaultValue={today}
-                  aria-label="Tanggal transaksi (WIB)"
-                />
-              </div>
-              <div className="col-span-2 space-y-2">
-                <Label htmlFor="pos-tax">PPN (%)</Label>
-                <Input
-                  id="pos-tax"
-                  name="taxPct"
-                  type="number"
-                  min={0}
-                  max={100}
-                  step={1}
-                  value={taxPct}
-                  onChange={(e) => setTaxPct(e.target.value)}
-                  className="tabular-nums"
-                />
-              </div>
-            </div>
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setCheckoutOpen(false)}
-              >
-                Batal
-              </Button>
-              <Button type="submit" disabled={pending}>
-                {pending
-                  ? "Memproses…"
-                  : totalsUsable
-                    ? `Bayar ${formatIDR(total)}`
-                    : "Bayar"}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+      <CheckoutDialog
+        open={checkoutOpen}
+        onOpenChange={(next) => {
+          setCheckoutOpen(next);
+          checkoutDate.onOpen(next);
+        }}
+        itemCount={cartItems.length}
+        total={total}
+        totalsUsable={totalsUsable}
+        taxPct={taxPct}
+        onTaxPctChange={setTaxPct}
+        dateValue={checkoutDate.value}
+        pending={pending}
+        onSubmit={confirmCheckout}
+      />
     </div>
+  );
+}
+
+function ProductCard({
+  product: p,
+  inCart,
+  onAdd,
+}: {
+  product: Product;
+  inCart: number;
+  onAdd: (p: Product) => void;
+}) {
+  const outOfStock = p.stockQty === 0;
+  const lowStock = p.stockQty > 0 && p.stockQty <= 5;
+  return (
+    <button
+      type="button"
+      onClick={() => onAdd(p)}
+      disabled={outOfStock}
+      className="group relative flex flex-col justify-between gap-3 rounded-xl border border-border bg-muted/35 p-4 text-left transition-[border-color,background-color,box-shadow,opacity] duration-150 hover:border-border-strong hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-55 dark:bg-background/60"
+      aria-label={`Tambah ${p.name} ke keranjang, stok ${p.stockQty}`}
+    >
+      <div className="flex w-full items-start justify-between gap-2">
+        <div className="min-w-0">
+          <span className="block truncate font-heading text-sm font-semibold text-foreground">
+            {p.name}
+          </span>
+          <span className="font-mono text-[11px] text-muted-foreground">
+            {p.sku}
+          </span>
+        </div>
+        {inCart > 0 && (
+          <Badge variant="info" className="tabular-nums">
+            ×{inCart}
+          </Badge>
+        )}
+      </div>
+
+      <div className="flex w-full items-center justify-between gap-2 pt-1">
+        <span className="font-heading text-sm font-semibold tabular-nums text-foreground">
+          {formatIDR(p.price)}
+        </span>
+        <Badge
+          variant={
+            outOfStock ? "destructive" : lowStock ? "warning" : "success"
+          }
+          dot
+        >
+          Stok {p.stockQty}
+        </Badge>
+      </div>
+    </button>
+  );
+}
+
+function ProductCatalog({
+  products,
+  cart,
+  onAdd,
+  emptyCatalogAction,
+}: {
+  products: Product[];
+  cart: Map<string, number>;
+  onAdd: (p: Product) => void;
+  emptyCatalogAction?: ReactNode;
+}) {
+  return (
+    <Card className="lg:col-start-1">
+      <CardHeader>
+        <CardTitle>Katalog Produk</CardTitle>
+        {products.length > 0 && (
+          <CardDescription>
+            {products.length} produk terdaftar — klik kartu untuk menambah ke
+            keranjang.
+          </CardDescription>
+        )}
+      </CardHeader>
+      <CardContent>
+        {products.length === 0 ? (
+          <EmptyState
+            icon={Package}
+            title="Belum ada produk"
+            description="Tambahkan produk pertama untuk mulai mencatat penjualan di kasir."
+            action={emptyCatalogAction}
+          />
+        ) : (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {products.map((p) => (
+              <ProductCard
+                key={p.id}
+                product={p}
+                inCart={cart.get(p.id) ?? 0}
+                onAdd={onAdd}
+              />
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function CartPanel({
+  items,
+  hasProducts,
+  unsafe,
+  subtotal,
+  taxAmount,
+  total,
+  totalsUsable,
+  onDec,
+  onAdd,
+  onClear,
+  onCheckout,
+}: {
+  items: CartItem[];
+  hasProducts: boolean;
+  unsafe: (v: number) => boolean;
+  subtotal: number;
+  taxAmount: number;
+  total: number;
+  totalsUsable: boolean;
+  onDec: (id: string) => void;
+  onAdd: (p: Product) => void;
+  onClear: () => void;
+  onCheckout: () => void;
+}) {
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center justify-between gap-3">
+        <div>
+          <CardTitle className="flex items-center gap-2">
+            <ShoppingCart
+              className="size-4 text-brand-text"
+              aria-hidden="true"
+            />
+            Keranjang
+          </CardTitle>
+          <CardDescription>
+            {!hasProducts
+              ? "Tambahkan produk terlebih dahulu untuk memulai transaksi."
+              : items.length === 0
+                ? "Klik kartu produk di katalog untuk menambah ke keranjang."
+                : `${items.reduce((s, x) => s + x.qty, 0)} item dipilih.`}
+          </CardDescription>
+        </div>
+        {items.length > 0 && (
+          <Button type="button" variant="ghost" size="xs" onClick={onClear}>
+            Kosongkan
+          </Button>
+        )}
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {items.length > 0 && (
+          <ul className="divide-y divide-border">
+            {items.map(({ product, qty }) => (
+              <li
+                key={product.id}
+                className="flex items-center justify-between gap-3 py-2.5 text-sm first:pt-0 last:pb-0"
+              >
+                <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                  {product.name}
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon-xs"
+                    onClick={() => onDec(product.id)}
+                    aria-label={`Kurangi ${product.name}`}
+                  >
+                    <Minus className="size-3" aria-hidden="true" />
+                  </Button>
+                  <span className="w-7 text-center text-xs font-semibold tabular-nums">
+                    {qty}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon-xs"
+                    onClick={() => onAdd(product)}
+                    aria-label={`Tambah ${product.name}`}
+                  >
+                    <Plus className="size-3" aria-hidden="true" />
+                  </Button>
+                </span>
+                <span className="w-28 text-right text-xs font-medium tabular-nums">
+                  {unsafe(product.price * qty)
+                    ? "—"
+                    : formatIDR(product.price * qty)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {totalsUsable ? (
+          <div className="space-y-1.5 rounded-xl border border-border bg-muted/40 p-3.5 text-sm tabular-nums dark:bg-background/60">
+            <p className="flex justify-between text-xs text-muted-foreground">
+              <span>Subtotal</span>
+              <span>{formatIDR(subtotal)}</span>
+            </p>
+            <p className="flex justify-between text-xs text-muted-foreground">
+              <span>PPN</span>
+              <span>{formatIDR(taxAmount)}</span>
+            </p>
+            <p className="flex justify-between border-t border-border pt-2 font-heading text-base font-semibold text-foreground">
+              <span>Total</span>
+              <span>{formatIDR(total)}</span>
+            </p>
+          </div>
+        ) : (
+          <p className="rounded-xl border border-status-error-border bg-status-error-bg px-3.5 py-2.5 text-xs text-status-error-fg">
+            Total keranjang melebihi batas aman. Kurangi jumlah item.
+          </p>
+        )}
+
+        <Button
+          className="w-full"
+          size="lg"
+          disabled={items.length === 0 || !totalsUsable}
+          onClick={onCheckout}
+        >
+          Checkout
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
+function CheckoutDialog({
+  open,
+  onOpenChange,
+  itemCount,
+  total,
+  totalsUsable,
+  taxPct,
+  onTaxPctChange,
+  dateValue,
+  pending,
+  onSubmit,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  itemCount: number;
+  total: number;
+  totalsUsable: boolean;
+  taxPct: string;
+  onTaxPctChange: (value: string) => void;
+  dateValue: string;
+  pending: boolean;
+  onSubmit: (e: React.FormEvent<HTMLFormElement>) => void;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <form onSubmit={onSubmit} className="space-y-4">
+          <DialogHeader>
+            <DialogTitle>Konfirmasi Checkout</DialogTitle>
+            <DialogDescription>
+              {itemCount} produk, stok dipotong, jurnal tercatat otomatis.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="rounded-xl border border-border bg-muted/40 px-4 py-3 dark:bg-background/60">
+            <p className="text-xs text-muted-foreground">Total Bayar</p>
+            <p className="font-heading text-2xl font-bold tabular-nums text-foreground">
+              {totalsUsable ? formatIDR(total) : "—"}
+            </p>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-2">
+              <Label htmlFor="pos-pay">Metode bayar</Label>
+              <NativeSelect
+                id="pos-pay"
+                name="paymentMethod"
+                defaultValue="cash"
+                aria-label="Metode bayar"
+              >
+                <option value="cash">Kas</option>
+                <option value="transfer">Transfer</option>
+                <option value="qris">QRIS</option>
+              </NativeSelect>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="pos-date">Tanggal</Label>
+              <Input
+                id="pos-date"
+                name="date"
+                type="date"
+                required
+                defaultValue={dateValue}
+                aria-label="Tanggal transaksi (WIB)"
+              />
+            </div>
+            <div className="col-span-2 space-y-2">
+              <Label htmlFor="pos-tax">PPN (%)</Label>
+              <Input
+                id="pos-tax"
+                name="taxPct"
+                type="number"
+                min={0}
+                max={100}
+                step={1}
+                value={taxPct}
+                onChange={(e) => onTaxPctChange(e.target.value)}
+                className="tabular-nums"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => onOpenChange(false)}
+            >
+              Batal
+            </Button>
+            <Button type="submit" disabled={pending}>
+              {pending
+                ? "Memproses…"
+                : totalsUsable
+                  ? `Bayar ${formatIDR(total)}`
+                  : "Bayar"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }

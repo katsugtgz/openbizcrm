@@ -5,6 +5,7 @@ import { resolveSessionIds } from "@/lib/auth/ids";
 import { hasRole, requireOrgRole } from "@/lib/org-scope";
 import { listAssets, monthlyDepreciation } from "@/lib/assets/service";
 import { listAccounts } from "@/lib/accounting/service";
+import { jakartaDateISO } from "@/lib/attendance/rules";
 import { formatIDR } from "@/lib/money";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -40,6 +41,9 @@ async function Assets({ orgId, userId }: { orgId: string; userId: string }) {
   const accountName = new Map(
     accounts.map((a) => [a.id, `${a.code} ${a.name}`]),
   );
+  // Tanggal default dihitung server lalu dikirim sebagai string — klien tidak
+  // memanggil new Date() saat render (hindari hydration mismatch).
+  const today = jakartaDateISO(new Date());
   return (
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
@@ -50,7 +54,7 @@ async function Assets({ orgId, userId }: { orgId: string; userId: string }) {
           </CardDescription>
         </div>
         <div className="flex gap-2">
-          <RunDepreciationDialog />
+          <RunDepreciationDialog period={today.slice(0, 7)} />
           <AddAssetDialog
             isAdmin={hasRole(role, "admin")}
             expenseAccounts={accounts
@@ -59,6 +63,7 @@ async function Assets({ orgId, userId }: { orgId: string; userId: string }) {
             assetAccounts={accounts
               .filter((a) => a.type === "asset")
               .map((a) => ({ id: a.id, code: a.code, name: a.name }))}
+            today={today}
           />
         </div>
       </CardHeader>
@@ -114,6 +119,7 @@ async function Assets({ orgId, userId }: { orgId: string; userId: string }) {
                     {a.status === "active" && (
                       <DisposeAssetButton
                         assetId={a.id}
+                        today={today}
                         assetAccounts={accounts
                           .filter((ac) => ac.type === "asset")
                           .map((ac) => ({

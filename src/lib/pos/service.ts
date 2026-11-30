@@ -195,6 +195,7 @@ export async function checkout(
       lineTotal: number;
     }[] = [];
     for (const [productId, qty] of qtyByProduct) {
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- kunci FOR UPDATE per produk di satu transaksi + subtotal berjalan: berurutan by design
       const [product] = await tx
         .select()
         .from(products)
@@ -262,6 +263,7 @@ export async function checkout(
       .from(accounts)
       .where(and(eq(accounts.orgId, orgId), eq(accounts.code, cashCode)))
       .limit(1);
+    // react-doctor-disable-next-line react-doctor/server-sequential-independent-await -- dua baca akun di koneksi transaksi yang sama: paralel tanpa gain
     const [revenueAccount] = await tx
       .select({ id: accounts.id })
       .from(accounts)
@@ -385,6 +387,7 @@ export async function checkout(
     // Potong stok (produk masih terkunci FOR UPDATE) + kartu mutasi
     // `sale` di transaksi yang sama (cubic pr8 schema:761).
     for (const [productId, qty] of qtyByProduct) {
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- per produk: potong stok lalu tulis kartu mutasi, di satu transaksi: urutan tulisan dijaga
       await tx
         .update(products)
         .set({ stockQty: sql`${products.stockQty} - ${qty}` })

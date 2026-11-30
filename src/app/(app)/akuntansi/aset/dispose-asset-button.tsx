@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 import { jakartaDateISO } from "@/lib/attendance/rules";
+import { useOpenTimeValue } from "@/hooks/use-open-time-value";
 import { disposeAssetAction } from "../actions";
 
 interface AccountOption {
@@ -29,18 +30,25 @@ export function DisposeAssetButton({
   assetId,
   assetAccounts,
   expenseAccounts,
+  today,
 }: {
   assetId: string;
   assetAccounts: AccountOption[];
   expenseAccounts: AccountOption[];
+  /** Tanggal WIB dari server; nilai awal sama di server dan di klien. */
+  today: string;
 }) {
   const [open, setOpen] = useState(false);
   const [pending, startTransition] = useTransition();
   const [assetAcc, setAssetAcc] = useState("");
   const [lossAcc, setLossAcc] = useState("");
+  const disposalDate = useOpenTimeValue(today, () =>
+    jakartaDateISO(new Date()),
+  );
 
   function handleOpenChange(next: boolean) {
     setOpen(next);
+    disposalDate.onOpen(next);
     if (!next) {
       setAssetAcc("");
       setLossAcc("");
@@ -91,7 +99,7 @@ export function DisposeAssetButton({
               name="disposalDate"
               type="date"
               required
-              defaultValue={jakartaDateISO(new Date())}
+              defaultValue={disposalDate.value}
               aria-label="Tanggal disposal (WIB)"
             />
           </div>

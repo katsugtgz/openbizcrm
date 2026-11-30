@@ -155,6 +155,7 @@ export async function sendBlast(
   const { intervalMs } = planBlast(input.recipients.length, ratePerMinute);
   const enqueuedIds: string[] = [];
   for (const r of input.recipients) {
+    // react-doctor-disable-next-line react-doctor/async-await-in-loop -- FIFO: urutan antrean = urutan daftar penerima, dijaga oleh createdAt yang berurutan
     const row = await enqueueWhatsappMessage(userId, orgId, {
       phone: r.phone,
       message,

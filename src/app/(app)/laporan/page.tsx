@@ -41,20 +41,26 @@ export default async function LaporanPage() {
   await requireOrgRole(ids.userId, ids.orgId, "member");
 
   const today = jakartaDateISO(new Date());
-  const completions = await db
-    .selectDistinct({ courseId: courseCompletions.courseId })
-    .from(courseCompletions)
-    .where(eq(courseCompletions.orgId, ids.orgId));
-  const [attendancesToday, deals, reports, courses, announcements] =
-    await Promise.all([
-      listAttendances(ids.orgId, { from: today, to: today }),
-      listDeals(ids.orgId),
-      financialReports(ids.orgId, today.slice(0, 7)).catch(
-        () => "error" as const,
-      ),
-      listCourses(ids.orgId),
-      listAnnouncements(ids.orgId),
-    ]);
+  const [
+    completions,
+    attendancesToday,
+    deals,
+    reports,
+    courses,
+    announcements,
+  ] = await Promise.all([
+    db
+      .selectDistinct({ courseId: courseCompletions.courseId })
+      .from(courseCompletions)
+      .where(eq(courseCompletions.orgId, ids.orgId)),
+    listAttendances(ids.orgId, { from: today, to: today }),
+    listDeals(ids.orgId),
+    financialReports(ids.orgId, today.slice(0, 7)).catch(
+      () => "error" as const,
+    ),
+    listCourses(ids.orgId),
+    listAnnouncements(ids.orgId),
+  ]);
   const revenueMtd: number | "error" | null =
     reports === "error"
       ? "error"

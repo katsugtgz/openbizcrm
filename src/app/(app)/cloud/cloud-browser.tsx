@@ -211,67 +211,77 @@ export function CloudBrowser({
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="space-y-2" role="list" aria-label="Isi folder">
-            {folderId && (
-              <Link
-                href={parentFolderId ? `/cloud?f=${parentFolderId}` : "/cloud"}
-                className="inline-flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <ArrowLeft className="size-4" aria-hidden="true" />
-                Folder induk
-              </Link>
-            )}
-            {folders.map((d) => (
-              <Link
-                key={d.id}
-                role="listitem"
-                href={`/cloud?f=${d.id}`}
-                className="flex items-center gap-3 rounded-xl border border-border bg-muted/35 px-3.5 py-2.5 text-sm font-medium text-foreground transition-colors hover:border-border-strong hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-background/60"
-              >
-                <span
-                  className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-brand-muted text-brand-muted-foreground"
-                  aria-hidden="true"
-                >
-                  <Folder className="size-4" />
-                </span>
-                <span className="truncate">{d.name}</span>
-              </Link>
-            ))}
-            {files.map((f) => (
-              <div
-                key={f.id}
-                role="listitem"
-                className="flex items-center justify-between gap-3 rounded-xl border border-border bg-muted/35 px-3.5 py-2.5 text-sm dark:bg-background/60"
-              >
-                <div className="flex min-w-0 items-center gap-3">
-                  <span
-                    className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-status-neutral-bg text-status-neutral-fg"
-                    aria-hidden="true"
+          {/* Daftar hanya dirender bila berisi link induk, folder, atau berkas
+              (<ul> kosong tetap dibacakan "list"). role="list" dipasang karena
+              WebKit baca <ul> tanpa marker sebagai group. */}
+          <div className="space-y-2">
+            {(folderId || folders.length > 0 || files.length > 0) && (
+              <ul role="list" className="space-y-2" aria-label="Isi folder">
+                {folderId && (
+                  <li>
+                    <Link
+                      href={
+                        parentFolderId ? `/cloud?f=${parentFolderId}` : "/cloud"
+                      }
+                      className="inline-flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <ArrowLeft className="size-4" aria-hidden="true" />
+                      Folder induk
+                    </Link>
+                  </li>
+                )}
+                {folders.map((d) => (
+                  <li key={d.id}>
+                    <Link
+                      href={`/cloud?f=${d.id}`}
+                      className="flex items-center gap-3 rounded-xl border border-border bg-muted/35 px-3.5 py-2.5 text-sm font-medium text-foreground transition-colors hover:border-border-strong hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-background/60"
+                    >
+                      <span
+                        className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-brand-muted text-brand-muted-foreground"
+                        aria-hidden="true"
+                      >
+                        <Folder className="size-4" />
+                      </span>
+                      <span className="truncate">{d.name}</span>
+                    </Link>
+                  </li>
+                ))}
+                {files.map((f) => (
+                  <li
+                    key={f.id}
+                    className="flex items-center justify-between gap-3 rounded-xl border border-border bg-muted/35 px-3.5 py-2.5 text-sm dark:bg-background/60"
                   >
-                    <FileText className="size-4" />
-                  </span>
-                  <div className="min-w-0">
-                    <p className="truncate font-medium text-foreground">
-                      {f.fileName}
-                    </p>
-                    <p className="truncate text-xs text-muted-foreground">
-                      {f.mimeType} · {f.size} · {f.uploadedAt}
-                    </p>
-                  </div>
-                </div>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={pending}
-                  onClick={() => remove(f.id)}
-                  aria-label={`Hapus ${f.fileName}`}
-                  className="text-muted-foreground hover:text-status-error-fg"
-                >
-                  <Trash2 className="size-3.5" aria-hidden="true" />
-                  Hapus
-                </Button>
-              </div>
-            ))}
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span
+                        className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-status-neutral-bg text-status-neutral-fg"
+                        aria-hidden="true"
+                      >
+                        <FileText className="size-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="truncate font-medium text-foreground">
+                          {f.fileName}
+                        </p>
+                        <p className="truncate text-xs text-muted-foreground">
+                          {f.mimeType} · {f.size} · {f.uploadedAt}
+                        </p>
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={pending}
+                      onClick={() => remove(f.id)}
+                      aria-label={`Hapus ${f.fileName}`}
+                      className="text-muted-foreground hover:text-status-error-fg"
+                    >
+                      <Trash2 className="size-3.5" aria-hidden="true" />
+                      Hapus
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
             {folders.length === 0 && files.length === 0 && (
               <EmptyState
                 icon={FolderOpen}

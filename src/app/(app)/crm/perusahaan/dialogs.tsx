@@ -336,6 +336,7 @@ export function NewContactDialog({
       const result = await createContactAction(formData);
       if (result.ok) {
         setOpen(false);
+        setCompanyId("");
         toast.success("Kontak ditambahkan.");
       } else {
         toast.error(result.error ?? "Gagal.");
@@ -343,8 +344,18 @@ export function NewContactDialog({
     });
   }
 
+  // Perusahaan dipilih lewat state React, jadi tidak ikut terhapus saat isi
+  // dialog dilepas tutup. Batal, X, Escape dan klik luar lewat jalur yang sama
+  // supaya pilihan lama tidak muncul lagi saat dialog dibuka ulang; selama
+  // penyimpanan masih berjalan pilihan dipertahankan, supaya draf tetap ada
+  // kalau gagal.
+  function handleOpenChange(next: boolean) {
+    setOpen(next);
+    if (!next && !pending) setCompanyId("");
+  }
+
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
         <Button variant="outline">Kontak Baru</Button>
       </DialogTrigger>
@@ -405,7 +416,7 @@ export function NewContactDialog({
             <Button
               type="button"
               variant="outline"
-              onClick={() => setOpen(false)}
+              onClick={() => handleOpenChange(false)}
             >
               Batal
             </Button>
