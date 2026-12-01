@@ -31,5 +31,7 @@ test("smoke: login -> dashboard org -> karyawan baru", async ({ page }) => {
   await page.getByRole("button", { name: "Tambah" }).click();
 
   await expect(page).toHaveURL(/\/karyawan\?ok=/);
-  await expect(page.getByRole("link", { name })).toBeVisible();
+  // Cocokkan teks link, bukan nama aksesibel: link "Edit <nama>" di kolom aksi
+  // juga memuat nama karyawan, sehingga getByRole("link", { name }) ambigu.
+  await expect(page.getByRole("link").filter({ hasText: name })).toBeVisible();
 });
