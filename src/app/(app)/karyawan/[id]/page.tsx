@@ -5,6 +5,7 @@ import { resolveSessionIds } from "@/lib/auth/ids";
 import { hasRole, requireOrgRole } from "@/lib/org-scope";
 import { getEmployee, type Employee } from "@/lib/repos/hrm-repo";
 import { formatIDR } from "@/lib/money";
+import { formatTaxStatus } from "@/lib/hrm/tax-status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -12,7 +13,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 const STATUS_LABEL: Record<string, string> = {
   active: "Aktif",
   resigned: "Resign",
-  suspended: "Suspended",
+  suspended: "Ditangguhkan",
 };
 
 function Row({ label, value }: { label: string; value: React.ReactNode }) {
@@ -39,7 +40,10 @@ function EmployeeDataCard({
       </CardHeader>
       <CardContent>
         <Row label="No. Karyawan" value={employee.employeeNo} />
-        <Row label="Status Pajak (TER)" value={employee.taxStatus} />
+        <Row
+          label="Status Pajak (TER)"
+          value={formatTaxStatus(employee.taxStatus)}
+        />
         <Row
           label="Gaji Pokok"
           value={canViewPay ? formatIDR(employee.baseSalary) : "—"}

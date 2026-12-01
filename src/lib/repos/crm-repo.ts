@@ -561,6 +561,25 @@ export async function listDeals(
     .limit(limit);
 }
 
+/**
+ * Jumlah deal per perusahaan, SATU query agregat TANPA cap (pola
+ * countContactsByCompany): hitungan chip perusahaan yang diturunkan dari
+ * listDeals (cap 500) diam-diam salah saat deal > 500.
+ */
+export async function countDealsByCompany(
+  orgId: string,
+): Promise<Map<string, number>> {
+  const rows = await db
+    .select({
+      companyId: crmDeals.companyId,
+      n: sql<number>`count(*)::int`,
+    })
+    .from(crmDeals)
+    .where(eq(crmDeals.orgId, orgId))
+    .groupBy(crmDeals.companyId);
+  return new Map(rows.map((r) => [r.companyId, r.n]));
+}
+
 export async function getDeal(
   orgId: string,
   id: string,

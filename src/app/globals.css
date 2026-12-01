@@ -236,119 +236,126 @@
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
 }
 
-.dark {
-  color-scheme: dark;
+/*
+ * Token gelap hanya berlaku di layar: cetak selalu memakai token terang
+ * :root, apa pun tema pengguna (reset warna body saja tidak menjangkau teks
+ * bertoken seperti judul kartu dan label tabel).
+ */
+@media screen {
+  .dark {
+    color-scheme: dark;
 
-  /* Layered dark surfaces (never pure black, clear step separation) */
-  --background: #111113;
-  --foreground: #f4f4f6;
-  --card: #19191d;
-  --card-foreground: #f4f4f6;
-  --popover: #222227;
-  --popover-foreground: #f4f4f6;
+    /* Layered dark surfaces (never pure black, clear step separation) */
+    --background: #111113;
+    --foreground: #f4f4f6;
+    --card: #19191d;
+    --card-foreground: #f4f4f6;
+    --popover: #222227;
+    --popover-foreground: #f4f4f6;
 
-  /* Brand Cobalt (dark mode calibrated) */
-  --brand: #6d9cfe;
-  --brand-text: #8bb4ff;
-  --brand-foreground: #091326;
-  --brand-muted: rgba(109, 156, 254, 0.16);
-  --brand-muted-foreground: #a8cbff;
+    /* Brand Cobalt (dark mode calibrated) */
+    --brand: #6d9cfe;
+    --brand-text: #8bb4ff;
+    --brand-foreground: #091326;
+    --brand-muted: rgba(109, 156, 254, 0.16);
+    --brand-muted-foreground: #a8cbff;
 
-  /* High-contrast monochrome primary in dark mode */
-  --primary: #f4f4f6;
-  --primary-foreground: #111113;
-  --secondary: #26262c;
-  --secondary-foreground: #f4f4f6;
-  --muted: #222227;
-  --muted-foreground: #a1a1ad;
-  --accent: #292930;
-  --accent-foreground: #f4f4f6;
+    /* High-contrast monochrome primary in dark mode */
+    --primary: #f4f4f6;
+    --primary-foreground: #111113;
+    --secondary: #26262c;
+    --secondary-foreground: #f4f4f6;
+    --muted: #222227;
+    --muted-foreground: #a1a1ad;
+    --accent: #292930;
+    --accent-foreground: #f4f4f6;
 
-  --destructive: #ff705d;
-  --destructive-foreground: #140908;
+    --destructive: #ff705d;
+    --destructive-foreground: #140908;
 
-  /* Crisp translucent borders & WCAG 1.4.11 (>=3:1) input/focus tokens */
-  --border: rgba(255, 255, 255, 0.09);
-  --border-strong: rgba(255, 255, 255, 0.15);
-  --input: #71717e;
-  --ring: #6d9cfe;
+    /* Crisp translucent borders & WCAG 1.4.11 (>=3:1) input/focus tokens */
+    --border: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.15);
+    --input: #71717e;
+    --ring: #6d9cfe;
 
-  --overlay-hover: rgba(255, 255, 255, 0.055);
-  --overlay-pressed: rgba(255, 255, 255, 0.1);
+    --overlay-hover: rgba(255, 255, 255, 0.055);
+    --overlay-pressed: rgba(255, 255, 255, 0.1);
 
-  --chart-1: #6d9cfe;
-  --chart-2: #64af4c;
-  --chart-3: #ef9653;
-  --chart-4: #c084fc;
-  --chart-5: #4fd1c5;
+    --chart-1: #6d9cfe;
+    --chart-2: #64af4c;
+    --chart-3: #ef9653;
+    --chart-4: #c084fc;
+    --chart-5: #4fd1c5;
 
-  /* Dark mode muted chromatic status ramps (AstryX DEC-3 chroma dampening) */
-  --status-success-bg: rgba(100, 175, 76, 0.16);
-  --status-success-fg: #a2df95;
-  --status-success-dot: #64af4c;
-  --status-success-border: rgba(100, 175, 76, 0.3);
+    /* Dark mode muted chromatic status ramps (AstryX DEC-3 chroma dampening) */
+    --status-success-bg: rgba(100, 175, 76, 0.16);
+    --status-success-fg: #a2df95;
+    --status-success-dot: #64af4c;
+    --status-success-border: rgba(100, 175, 76, 0.3);
 
-  --status-warning-bg: rgba(235, 198, 92, 0.16);
-  --status-warning-fg: #f3d780;
-  --status-warning-dot: #ffce2f;
-  --status-warning-border: rgba(235, 198, 92, 0.3);
+    --status-warning-bg: rgba(235, 198, 92, 0.16);
+    --status-warning-fg: #f3d780;
+    --status-warning-dot: #ffce2f;
+    --status-warning-border: rgba(235, 198, 92, 0.3);
 
-  --status-error-bg: rgba(255, 112, 93, 0.16);
-  --status-error-fg: #ffb1a8;
-  --status-error-dot: #ff705d;
-  --status-error-border: rgba(255, 112, 93, 0.3);
+    --status-error-bg: rgba(255, 112, 93, 0.16);
+    --status-error-fg: #ffb1a8;
+    --status-error-dot: #ff705d;
+    --status-error-border: rgba(255, 112, 93, 0.3);
 
-  --status-info-bg: rgba(109, 156, 254, 0.16);
-  --status-info-fg: #a8cbff;
-  --status-info-dot: #6d9cfe;
-  --status-info-border: rgba(109, 156, 254, 0.3);
+    --status-info-bg: rgba(109, 156, 254, 0.16);
+    --status-info-fg: #a8cbff;
+    --status-info-dot: #6d9cfe;
+    --status-info-border: rgba(109, 156, 254, 0.3);
 
-  --status-neutral-bg: rgba(255, 255, 255, 0.085);
-  --status-neutral-fg: #d4d4dc;
-  --status-neutral-dot: #a1a1ad;
-  --status-neutral-border: rgba(255, 255, 255, 0.13);
+    --status-neutral-bg: rgba(255, 255, 255, 0.085);
+    --status-neutral-fg: #d4d4dc;
+    --status-neutral-dot: #a1a1ad;
+    --status-neutral-border: rgba(255, 255, 255, 0.13);
 
-  --status-orange-bg: rgba(239, 150, 83, 0.16);
-  --status-orange-fg: #ffc08e;
-  --status-orange-dot: #ef9653;
-  --status-orange-border: rgba(239, 150, 83, 0.3);
+    --status-orange-bg: rgba(239, 150, 83, 0.16);
+    --status-orange-fg: #ffc08e;
+    --status-orange-dot: #ef9653;
+    --status-orange-border: rgba(239, 150, 83, 0.3);
 
-  --status-purple-bg: rgba(216, 133, 235, 0.16);
-  --status-purple-fg: #ebb6f8;
-  --status-purple-dot: #d885eb;
-  --status-purple-border: rgba(216, 133, 235, 0.3);
+    --status-purple-bg: rgba(216, 133, 235, 0.16);
+    --status-purple-fg: #ebb6f8;
+    --status-purple-dot: #d885eb;
+    --status-purple-border: rgba(216, 133, 235, 0.3);
 
-  --status-teal-bg: rgba(79, 209, 197, 0.16);
-  --status-teal-fg: #9ce6dc;
-  --status-teal-dot: #4fd1c5;
-  --status-teal-border: rgba(79, 209, 197, 0.3);
+    --status-teal-bg: rgba(79, 209, 197, 0.16);
+    --status-teal-fg: #9ce6dc;
+    --status-teal-dot: #4fd1c5;
+    --status-teal-border: rgba(79, 209, 197, 0.3);
 
-  --chat-outgoing-bg: #1d4d8f;
-  --chat-outgoing-fg: #f4f7fc;
-  --chat-outgoing-border: rgba(109, 156, 254, 0.38);
+    --chat-outgoing-bg: #1d4d8f;
+    --chat-outgoing-fg: #f4f7fc;
+    --chat-outgoing-border: rgba(109, 156, 254, 0.38);
 
-  --sidebar: #141417;
-  --sidebar-foreground: #f4f4f6;
-  --sidebar-primary: #6d9cfe;
-  --sidebar-primary-foreground: #091326;
-  --sidebar-accent: #24242a;
-  --sidebar-accent-foreground: #f4f4f6;
-  --sidebar-border: rgba(255, 255, 255, 0.08);
-  --sidebar-ring: #6d9cfe;
+    --sidebar: #141417;
+    --sidebar-foreground: #f4f4f6;
+    --sidebar-primary: #6d9cfe;
+    --sidebar-primary-foreground: #091326;
+    --sidebar-accent: #24242a;
+    --sidebar-accent-foreground: #f4f4f6;
+    --sidebar-border: rgba(255, 255, 255, 0.08);
+    --sidebar-ring: #6d9cfe;
 
-  /* AstryX Elevation: top specular rim on cards (no 2px border doubling), crisp bezel on floating layers */
-  --shadow-low:
-    0 1px 3px rgba(0, 0, 0, 0.28),
-    0 4px 10px rgba(0, 0, 0, 0.32),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  --shadow-med:
-    0 2px 6px rgba(0, 0, 0, 0.36),
-    0 8px 20px rgba(0, 0, 0, 0.48),
-    inset 0 1px 0 rgba(255, 255, 255, 0.09);
-  --shadow-high:
-    0 6px 12px rgba(0, 0, 0, 0.48),
-    0 18px 40px rgba(0, 0, 0, 0.66),
-    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    /* AstryX Elevation: top specular rim on cards (no 2px border doubling), crisp bezel on floating layers */
+    --shadow-low:
+      0 1px 3px rgba(0, 0, 0, 0.28),
+      0 4px 10px rgba(0, 0, 0, 0.32),
+      inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    --shadow-med:
+      0 2px 6px rgba(0, 0, 0, 0.36),
+      0 8px 20px rgba(0, 0, 0, 0.48),
+      inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    --shadow-high:
+      0 6px 12px rgba(0, 0, 0, 0.48),
+      0 18px 40px rgba(0, 0, 0, 0.66),
+      inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
 }
 
 @layer base {
@@ -412,14 +419,18 @@
     );
 }
 
-/* Elevation utility aliases matching AstryX tokens */
-.shadow-elevation-low {
+/*
+ * Elevation utility aliases matching AstryX tokens. Dideklarasikan sebagai
+ * @utility supaya masuk @layer utilities (bisa dikalahkan shadow-* lain atau
+ * print:shadow-none) dan varian hover:/focus: ikut terbangun.
+ */
+@utility shadow-elevation-low {
   box-shadow: var(--shadow-low);
 }
-.shadow-elevation-med {
+@utility shadow-elevation-med {
   box-shadow: var(--shadow-med);
 }
-.shadow-elevation-high {
+@utility shadow-elevation-high {
   box-shadow: var(--shadow-high);
 }
 
@@ -511,6 +522,10 @@ select option {
   body {
     background: #ffffff !important;
     color: #111111 !important;
+  }
+  /* next-themes menulis color-scheme lewat style inline pada <html>. */
+  html {
+    color-scheme: light !important;
   }
   nav,
   aside,

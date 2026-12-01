@@ -243,7 +243,7 @@ export default async function LaporanPage({
         </span>
         <Link
           href={`/akuntansi/laporan?period=${thisMonth}`}
-          aria-current={period === thisMonth ? "page" : undefined}
+          aria-current={period === thisMonth ? "true" : undefined}
           className={pill(period === thisMonth)}
         >
           Bulan ini ({thisMonth})
@@ -252,7 +252,11 @@ export default async function LaporanPage({
           <Link
             key={m}
             href={`/akuntansi/laporan?period=${thisYear}-${m}`}
-            aria-current={period === `${thisYear}-${m}` ? "page" : undefined}
+            aria-current={
+              period === `${thisYear}-${m}` && period !== thisMonth
+                ? "true"
+                : undefined
+            }
             className={pill(period === `${thisYear}-${m}`)}
           >
             {m}
@@ -260,7 +264,7 @@ export default async function LaporanPage({
         ))}
         <Link
           href="/akuntansi/laporan"
-          aria-current={!period ? "page" : undefined}
+          aria-current={!period ? "true" : undefined}
           className={pill(!period)}
         >
           Semua (kumulatif)

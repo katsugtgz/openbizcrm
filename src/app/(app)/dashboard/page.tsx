@@ -1,10 +1,10 @@
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { jakartaDateISO } from "@/lib/attendance/rules";
-import { trialBalanceService, financialReports } from "@/lib/accounting/service";
-import { listInvoices } from "@/lib/invoicing/service";
+import { financialReports } from "@/lib/accounting/service";
+import { getInvoiceStats, listInvoices } from "@/lib/invoicing/service";
 import { listLeaveRequests } from "@/lib/leave/repo";
-import { formatIDR } from "@/lib/money";
+import { formatIDR, formatIDRTotal } from "@/lib/money";
 import { listDeals } from "@/lib/repos/crm-repo";
 import { listAttendances, listEmployees } from "@/lib/repos/hrm-repo";
 import { getOrg } from "@/lib/repos/org-repo";
@@ -46,9 +46,9 @@ async function loadDashboardSummary(): Promise<DashboardSummary | null> {
     projRes,
     dealsRes,
     invRes,
+    statsRes,
     annRes,
     repRes,
-    tbRes,
   ] = await Promise.allSettled([
     getOrg(ids.orgId),
     listEmployees(ids.orgId),
@@ -56,10 +56,11 @@ async function loadDashboardSummary(): Promise<DashboardSummary | null> {
     listLeaveRequests(ids.userId, ids.orgId),
     listProjects(ids.orgId),
     listDeals(ids.orgId),
+    // Daftar 100 terbaru hanya untuk feed aktivitas; angka KPI dari agregat.
     listInvoices(ids.orgId),
+    getInvoiceStats(ids.orgId),
     listAnnouncements(ids.orgId),
     financialReports(ids.orgId, month),
-    trialBalanceService(ids.orgId),
   ]);
 
   const org = orgRes.status === "fulfilled" ? orgRes.value : null;
@@ -69,9 +70,10 @@ async function loadDashboardSummary(): Promise<DashboardSummary | null> {
   const projects = projRes.status === "fulfilled" ? projRes.value : [];
   const deals = dealsRes.status === "fulfilled" ? dealsRes.value : [];
   const invoices = invRes.status === "fulfilled" ? invRes.value : [];
+  const invoiceStats =
+    statsRes.status === "fulfilled" ? statsRes.value : null;
   const announcements = annRes.status === "fulfilled" ? annRes.value : [];
   const reports = repRes.status === "fulfilled" ? repRes.value : null;
-  const tb = tbRes.status === "fulfilled" ? tbRes.value : null;
 
   const presentToday = attendances.filter((a) =>
     ["ontime", "late", "wfh"].includes(a.status),
@@ -81,31 +83,21 @@ async function loadDashboardSummary(): Promise<DashboardSummary | null> {
     (p) => p.status === "active" || p.status === "planning",
   ).length;
 
+  // Angka bulan berjalan dari laporan bulan itu. Nol adalah nilai sah (belum
+  // ada penjualan); "—" hanya saat query laporan gagal.
   const revenueMtd = reports
     ? reports.income.revenue.reduce((sum, r) => sum + r.balance, 0)
     : null;
-  const invoiceSalesTotal = invoices
-    .filter((i) => i.status === "paid" || i.status === "sent")
-    .reduce((sum, i) => sum + i.total, 0);
-  const salesValue =
-    revenueMtd !== null && revenueMtd > 0 ? revenueMtd : invoiceSalesTotal;
 
   const openDeals = deals.filter((d) => d.status === "open");
   const wonDeals = deals.filter((d) => d.status === "won");
   const lostDeals = deals.filter((d) => d.status === "lost");
   const openDealsValue = openDeals.reduce((sum, d) => sum + d.value, 0);
 
-  const pickTb = (type: string) =>
-    tb
-      ? tb.lines
-          .filter((l) => l.type === type)
-          .reduce((sum, l) => sum + l.balance, 0)
-      : 0;
-  const netProfit = tb ? pickTb("revenue") - pickTb("expense") : 0;
+  const netProfit = reports ? reports.income.netIncome : null;
 
-  const unpaidInvoicesCount = invoices.filter(
-    (i) => i.status === "sent" || i.status === "overdue" || i.status === "draft",
-  ).length;
+  // Draf belum dikirim, jadi belum menjadi piutang.
+  const unpaidInvoicesCount = invoiceStats ? invoiceStats.unpaidCount : 0;
 
   const pipelineSlices = [
     {
@@ -184,10 +176,12 @@ async function loadDashboardSummary(): Promise<DashboardSummary | null> {
     pendingLeaves,
     activeProjects,
     totalProjects: projects.length,
-    salesMtdFormatted: formatIDR(salesValue),
+    salesMtdFormatted:
+      revenueMtd === null ? "—" : formatIDRTotal(revenueMtd),
     openDealsCount: openDeals.length,
-    openDealsValueFormatted: formatIDR(openDealsValue),
-    netProfitFormatted: formatIDR(netProfit),
+    openDealsValueFormatted: formatIDRTotal(openDealsValue),
+    netProfitFormatted:
+      netProfit === null ? "—" : formatIDRTotal(netProfit),
     unpaidInvoicesCount,
     pipelineSlices,
     activities: activities.slice(0, 6),

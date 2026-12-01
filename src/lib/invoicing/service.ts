@@ -595,6 +595,37 @@ export async function cancelInvoice(
 
 // ---------------- Queries ----------------
 
+export interface InvoiceStats {
+  /** Semua faktur org, termasuk draf dan batal. */
+  count: number;
+  /** Total tagihan faktur non-batal. */
+  billed: number;
+  paid: number;
+  /** Sisa tagihan faktur yang sudah dikirim (piutang usaha 1-1300). Draf
+   * belum diposting dan batal tidak dihitung. */
+  outstanding: number;
+  /** Jumlah faktur terkirim yang belum lunas. */
+  unpaidCount: number;
+}
+
+/**
+ * Angka kartu KPI: SATU query agregat tanpa cap. Menurunkannya dari
+ * listInvoices (cap 100) diam-diam salah saat faktur > 100.
+ */
+export async function getInvoiceStats(orgId: string): Promise<InvoiceStats> {
+  const [row] = await db
+    .select({
+      count: sql<number>`count(*)::int`,
+      billed: sql<number>`coalesce(sum(${invoices.total}) filter (where ${invoices.status} <> 'cancelled'), 0)::float8`,
+      paid: sql<number>`coalesce(sum(${invoices.paidAmount}), 0)::float8`,
+      outstanding: sql<number>`coalesce(sum(${invoices.total} - ${invoices.paidAmount}) filter (where ${invoices.status} in ('sent', 'overdue')), 0)::float8`,
+      unpaidCount: sql<number>`count(*) filter (where ${invoices.status} in ('sent', 'overdue'))::int`,
+    })
+    .from(invoices)
+    .where(eq(invoices.orgId, orgId));
+  return row;
+}
+
 /** Daftar faktur terbaru; dibatasi 100 (cubic pr8 faktur/page:54). */
 export async function listInvoices(
   orgId: string,

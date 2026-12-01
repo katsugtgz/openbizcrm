@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { formatIDR } from "@/lib/money";
+import { formatIDRTotal } from "@/lib/money";
 import {
   Activity,
   ArrowRight,
@@ -297,19 +297,21 @@ function SalesHealthCard({ summary }: { summary: DashboardSummary }) {
       </CardHeader>
       <CardContent className="flex flex-1 flex-col justify-start gap-5">
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 sm:gap-3">
-          <div className="flex items-baseline justify-between gap-2 rounded-xl border border-border bg-muted/45 px-3.5 py-2.5 sm:block sm:p-3.5 dark:bg-background/60">
+          {/* Kotak uang: ukuran angka mengikuti lebar kotak (pola StatCard), jadi
+              nominal panjang menyusut, bukan patah di tengah angka. */}
+          <div className="@container flex items-baseline justify-between gap-2 rounded-xl border border-border bg-muted/45 px-3.5 py-2.5 sm:block sm:p-3.5 dark:bg-background/60">
             <p className="text-xs text-muted-foreground">
               Nilai Pipeline Aktif
             </p>
-            <p className="font-heading text-sm font-semibold break-words tabular-nums sm:mt-1 sm:text-base xl:text-lg">
+            <p className="font-heading font-semibold whitespace-nowrap tabular-nums text-[max(0.75rem,min(0.875rem,11.75cqw))] sm:mt-1 sm:text-[max(0.75rem,min(1rem,11.75cqw))] xl:text-[max(0.8125rem,min(1.125rem,11.75cqw))]">
               {summary.openDealsValueFormatted}
             </p>
           </div>
-          <div className="flex items-baseline justify-between gap-2 rounded-xl border border-border bg-muted/45 px-3.5 py-2.5 sm:block sm:p-3.5 dark:bg-background/60">
+          <div className="@container flex items-baseline justify-between gap-2 rounded-xl border border-border bg-muted/45 px-3.5 py-2.5 sm:block sm:p-3.5 dark:bg-background/60">
             <p className="text-xs text-muted-foreground">
               Laba Bersih Berjalan
             </p>
-            <p className="font-heading text-sm font-semibold break-words tabular-nums sm:mt-1 sm:text-base xl:text-lg">
+            <p className="font-heading font-semibold whitespace-nowrap tabular-nums text-[max(0.75rem,min(0.875rem,11.75cqw))] sm:mt-1 sm:text-[max(0.75rem,min(1rem,11.75cqw))] xl:text-[max(0.8125rem,min(1.125rem,11.75cqw))]">
               {summary.netProfitFormatted}
             </p>
           </div>
@@ -350,7 +352,7 @@ function PipelineDistribution({
           Distribusi Nilai Deal ({totalCount} deal)
         </span>
         <span className="font-medium text-muted-foreground tabular-nums">
-          Total {formatIDR(totalValue)}
+          Total {formatIDRTotal(totalValue)}
         </span>
       </div>
       <div className="flex h-2.5 w-full gap-0.5 overflow-hidden rounded-full bg-muted">
@@ -434,7 +436,7 @@ function RecentActivityCard({ summary }: { summary: DashboardSummary | null }) {
       <CardHeader>
         <CardTitle>Aktivitas Terbaru</CardTitle>
         <CardDescription>
-          Pembaruan terkini dari CRM, faktur, proyek, dan pengumuman.
+          Pembaruan terkini dari CRM, faktur, dan pengumuman.
         </CardDescription>
         <CardAction>
           <Button asChild variant="ghost" size="sm" className="-mr-2">

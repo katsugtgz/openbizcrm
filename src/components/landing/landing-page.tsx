@@ -21,7 +21,12 @@ export function LandingPage() {
 
       <LandingHeader />
 
-      <main id="landing-main" tabIndex={-1} className="flex-1 outline-none">
+      {/* scroll-mt-20: target skip link tidak tertutup header sticky. */}
+      <main
+        id="landing-main"
+        tabIndex={-1}
+        className="flex-1 scroll-mt-20 outline-none"
+      >
         <LandingHero />
         <LandingModules />
         <LandingPricing />

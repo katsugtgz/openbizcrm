@@ -43,7 +43,7 @@ const STATUS_LABEL: Record<
     variant: "neutral" | "info" | "success" | "destructive";
   }
 > = {
-  draft: { label: "Draft", variant: "neutral" },
+  draft: { label: "Draf", variant: "neutral" },
   sent: { label: "Terkirim", variant: "info" },
   paid: { label: "Lunas", variant: "success" },
   overdue: { label: "Jatuh Tempo", variant: "destructive" },

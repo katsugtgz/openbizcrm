@@ -1,0 +1,93 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+
+/**
+ * Gulir otomatis ruang pesan: ikut pesan terbaru selama pembaca masih di
+ * dasar, dan tidak melompat kalau pembaca sudah naik ke atas. jsdom tidak
+ * punya tata letak, jadi ukuran daftar pesan dikendalikan dari tes.
+ */
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
+}));
+vi.mock("sonner", () => ({
+  toast: { error: vi.fn(), success: vi.fn() },
+}));
+vi.mock("@/components/chat/voice-recorder", () => ({
+  VoiceRecorder: () => null,
+}));
+vi.mock("@/app/(app)/obrolan/actions", () => ({
+  sendMessageAction: vi.fn(),
+}));
+
+import { ChatRoom, type ChatMessageView } from "@/app/(app)/obrolan/chat-room";
+
+const message = (id: string, body: string): ChatMessageView => ({
+  id,
+  name: "Ani",
+  body,
+  at: "2026-11-29T09:00:00Z",
+  mine: false,
+});
+
+/** Pasang ukuran daftar yang bisa diubah: jendela 200px di dalam isi 600px. */
+function listBox(list: HTMLElement) {
+  const box = { scrollHeight: 600, clientHeight: 200, scrollTop: 400 };
+  Object.defineProperties(list, {
+    scrollHeight: { configurable: true, get: () => box.scrollHeight },
+    clientHeight: { configurable: true, get: () => box.clientHeight },
+    scrollTop: {
+      configurable: true,
+      get: () => box.scrollTop,
+      set: (value: number) => {
+        box.scrollTop = value;
+      },
+    },
+  });
+  return box;
+}
+
+function openAtBottom() {
+  const view = render(
+    <ChatRoom conversationId="c1" messages={[message("m1", "Halo")]} />,
+  );
+  const list = screen.getByRole("list", { name: "Pesan" });
+  const box = listBox(list);
+  fireEvent.scroll(list);
+  return { ...view, box };
+}
+
+describe("chat room auto-scroll", () => {
+  it("keeps following the newest message when a tall incoming message arrives", () => {
+    const { rerender, box } = openAtBottom();
+    // Pesan baru setinggi 300px sudah masuk daftar saat efek gulir berjalan.
+    box.scrollHeight = 900;
+
+    rerender(
+      <ChatRoom
+        conversationId="c1"
+        messages={[
+          message("m1", "Halo"),
+          message("m2", "Baris satu\nBaris dua\nBaris tiga"),
+        ]}
+      />,
+    );
+
+    expect(box.scrollTop).toBe(900);
+  });
+
+  it("does not jump down when the reader has scrolled up", () => {
+    const { rerender, box } = openAtBottom();
+    box.scrollTop = 100;
+    fireEvent.scroll(screen.getByRole("list", { name: "Pesan" }));
+    box.scrollHeight = 900;
+
+    rerender(
+      <ChatRoom
+        conversationId="c1"
+        messages={[message("m1", "Halo"), message("m2", "Halo juga")]}
+      />,
+    );
+
+    expect(box.scrollTop).toBe(100);
+  });
+});

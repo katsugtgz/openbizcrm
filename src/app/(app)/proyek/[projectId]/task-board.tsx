@@ -165,7 +165,9 @@ function Column({
                 task-board:134). */}
             {/* pointer-events-none default: opacity-0 saja masih menangkap
                 klik kartu (cubic P3 task-board:154). */}
-            <div className="pointer-events-none absolute top-1.5 right-1.5 flex gap-1 opacity-0 transition-opacity group-hover/card:pointer-events-auto group-hover/card:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
+            {/* Di layar sentuh tombol selalu tampil: ditaruh di bawah kartu
+                (static), bukan menimpa baris judul. */}
+            <div className="pointer-events-none absolute top-1.5 right-1.5 flex gap-1 opacity-0 transition-opacity group-hover/card:pointer-events-auto group-hover/card:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:static [@media(hover:none)]:mt-1 [@media(hover:none)]:justify-end [@media(hover:none)]:gap-1.5">
               <button
                 type="button"
                 onClick={(e) => {
@@ -173,7 +175,7 @@ function Column({
                   startTimer(task.id);
                 }}
                 disabled={pending}
-                className="inline-flex min-h-6 items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-foreground shadow-elevation-low hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="inline-flex min-h-6 items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-foreground shadow-elevation-low hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-8"
                 aria-label={`Mulai timer untuk ${task.title}`}
               >
                 <Play className="size-3" aria-hidden="true" />
@@ -186,7 +188,7 @@ function Column({
                   removeTask(task.id);
                 }}
                 disabled={pending}
-                className="inline-flex size-6 items-center justify-center rounded-md border border-border bg-card text-destructive shadow-elevation-low hover:bg-status-error-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="inline-flex size-6 items-center justify-center rounded-md border border-border bg-card text-destructive shadow-elevation-low hover:bg-status-error-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-8"
                 aria-label={`Hapus ${task.title}`}
               >
                 <X className="size-3.5" aria-hidden="true" />

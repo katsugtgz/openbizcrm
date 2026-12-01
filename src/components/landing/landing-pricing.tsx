@@ -6,7 +6,14 @@ const pricingRows = [
   {
     feature: "Harga",
     openbiz: "Rp0, gratis selamanya",
-    competitor: "Flat Rp500rb/bulan",
+    // <wbr>: boleh patah setelah garis miring, jadi tabel muat di layar 360px.
+    competitor: (
+      <>
+        Flat Rp500rb/
+        <wbr />
+        bulan
+      </>
+    ),
   },
   {
     feature: "Lisensi",
@@ -56,13 +63,13 @@ export function LandingPricing() {
               <tr className="border-b border-border bg-muted/45 dark:bg-white/[0.04]">
                 <th
                   scope="col"
-                  className="px-3 py-3 text-left text-xs font-semibold tracking-wide text-muted-foreground uppercase sm:px-5 sm:py-3.5"
+                  className="px-2 py-3 text-left text-xs font-semibold tracking-wide text-muted-foreground uppercase sm:px-5 sm:py-3.5"
                 >
                   Perbandingan
                 </th>
                 <th
                   scope="col"
-                  className="bg-brand-muted/55 px-3 py-3 text-left text-xs font-semibold tracking-wide text-brand-muted-foreground uppercase sm:px-5 sm:py-3.5"
+                  className="bg-brand-muted/55 px-2 py-3 text-left text-xs font-semibold tracking-wide text-brand-muted-foreground uppercase sm:px-5 sm:py-3.5"
                 >
                   <span className="inline-flex items-center gap-1.5 sm:gap-2">
                     <span
@@ -74,7 +81,7 @@ export function LandingPricing() {
                 </th>
                 <th
                   scope="col"
-                  className="px-3 py-3 text-left text-xs font-semibold tracking-wide text-muted-foreground uppercase sm:px-5 sm:py-3.5"
+                  className="px-2 py-3 text-left text-xs font-semibold tracking-wide text-muted-foreground uppercase sm:px-5 sm:py-3.5"
                 >
                   Kolabo
                 </th>
@@ -85,11 +92,11 @@ export function LandingPricing() {
                 <tr key={row.feature}>
                   <th
                     scope="row"
-                    className="px-3 py-3 text-left text-[13px] font-medium text-foreground sm:px-5 sm:py-3.5 sm:text-sm"
+                    className="px-2 py-3 text-left text-[13px] font-medium text-foreground sm:px-5 sm:py-3.5 sm:text-sm"
                   >
                     {row.feature}
                   </th>
-                  <td className="bg-brand-muted/25 px-3 py-3 text-[13px] font-semibold text-foreground sm:px-5 sm:py-3.5 sm:text-sm">
+                  <td className="bg-brand-muted/25 px-2 py-3 text-[13px] font-semibold text-foreground sm:px-5 sm:py-3.5 sm:text-sm">
                     <span className="inline-flex items-center gap-1.5 sm:gap-2">
                       <Check
                         className="size-4 shrink-0 text-status-success-dot"
@@ -98,7 +105,7 @@ export function LandingPricing() {
                       {row.openbiz}
                     </span>
                   </td>
-                  <td className="px-3 py-3 text-[13px] text-muted-foreground sm:px-5 sm:py-3.5 sm:text-sm">
+                  <td className="px-2 py-3 text-[13px] text-muted-foreground sm:px-5 sm:py-3.5 sm:text-sm">
                     <span className="inline-flex items-center gap-1.5 sm:gap-2">
                       <Minus
                         className="size-3.5 shrink-0 text-muted-foreground/60"

@@ -39,8 +39,8 @@ const STATUS_VARIANT: Record<string, "warning" | "success" | "destructive"> = {
 
 const STATUS_LABEL: Record<string, string> = {
   open: "Terbuka",
-  won: "Won",
-  lost: "Lost",
+  won: "Menang",
+  lost: "Kalah",
 };
 
 const HISTORY_LABEL: Record<string, string> = {

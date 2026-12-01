@@ -551,4 +551,52 @@ describe("crm integration", () => {
       }),
     ).rejects.toThrow(/Kontak tidak ditemukan/);
   });
+
+  itDb("countDealsByCompany: hitungan seluruh org, tanpa cap 500 baris listDeals", async () => {
+    const owner = await (
+      await import("@/lib/repos/user-repo")
+    ).createUser({
+      workosUserId: `it-crm-count-${suffix}`,
+      email: `it-crm-count-${suffix}@test.id`,
+    });
+    createdUserIds.push(owner.id);
+    const org = await (
+      await import("@/lib/repos/org-repo")
+    ).createOrg(
+      { name: "CRM Hitung", slug: `it-crm-count-${suffix}` },
+      owner.id,
+    );
+    createdOrgIds.push(org.id);
+    const companyA = await crm.createCompany(owner.id, org.id, {
+      name: `PT Banyak ${suffix}`,
+    });
+    const companyB = await crm.createCompany(owner.id, org.id, {
+      name: `PT Sedikit ${suffix}`,
+    });
+    const { pipeline, stages } = await crm.getOrCreateDefaultPipeline(
+      org.id,
+      companyA.id,
+    );
+    const row = (companyId: string, title: string) => ({
+      orgId: org.id,
+      pipelineId: pipeline.id,
+      stageId: stages[0].id,
+      companyId,
+      title,
+      value: 1,
+    });
+    await db.insert(dealsTable).values([
+      ...Array.from({ length: 501 }, (_, i) => row(companyA.id, `Deal ${i}`)),
+      row(companyB.id, "Deal B"),
+    ]);
+
+    // Daftar terpotong di 500; hitungan tidak.
+    expect(await crm.listDeals(org.id)).toHaveLength(500);
+    expect(await crm.countDealsByCompany(org.id)).toEqual(
+      new Map([
+        [companyA.id, 501],
+        [companyB.id, 1],
+      ]),
+    );
+  });
 });

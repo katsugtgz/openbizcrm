@@ -66,6 +66,9 @@ export function NewInvoiceDialog({
   const totals = useMemo(() => {
     let subtotal = 0;
     let ok = items.length > 0;
+    // Ada item yang belum lengkap (dibedakan dari total yang terlalu besar
+    // supaya pesan kesalahan saat simpan tidak menyesatkan).
+    let incomplete = items.length === 0;
     for (const it of items) {
       // digit-only sama dengan server (cubic r2: "1e3"/spasi lolos
       // Number() tapi ditolak parseIDRInput — jangan tampilkan total
@@ -73,6 +76,7 @@ export function NewInvoiceDialog({
       // untuk ""/bukan digit, jadi harga kosong tidak boleh crash saat render.
       if (!it.description.trim() || !/^\d+$/.test(it.unitPrice)) {
         ok = false;
+        incomplete = true;
         continue;
       }
       try {
@@ -90,9 +94,15 @@ export function NewInvoiceDialog({
       // cubic r2: total melebihi MAX_SAFE → formatIDR melempar; tampilkan
       // sebagai invalid, bukan crash
       if (!Number.isSafeInteger(subtotal + taxAmount)) ok = false;
-      return { subtotal, taxAmount, total: subtotal + taxAmount, ok };
+      return {
+        subtotal,
+        taxAmount,
+        total: subtotal + taxAmount,
+        ok,
+        incomplete,
+      };
     } catch {
-      return { subtotal, taxAmount: 0, total: subtotal, ok: false };
+      return { subtotal, taxAmount: 0, total: subtotal, ok: false, incomplete };
     }
   }, [items, taxPct]);
 
@@ -123,8 +133,14 @@ export function NewInvoiceDialog({
       toast.error("Pilih perusahaan terlebih dahulu.");
       return;
     }
-    if (items.length === 0 || !totals.ok) {
+    if (items.length === 0 || totals.incomplete) {
       toast.error("Lengkapi minimal 1 item (deskripsi, qty, harga).");
+      return;
+    }
+    if (!totals.ok) {
+      toast.error(
+        "Total faktur melebihi batas aman. Kurangi jumlah atau harga item.",
+      );
       return;
     }
     const formData = new FormData(e.currentTarget);

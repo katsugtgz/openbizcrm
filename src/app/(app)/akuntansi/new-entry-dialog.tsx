@@ -4,7 +4,9 @@ import { useMemo, useRef, useState } from "react";
 import { useTransition } from "react";
 import { toast } from "sonner";
 import { validateEntry } from "@/lib/accounting/engine";
+import { jakartaDateISO } from "@/lib/attendance/rules";
 import { formatIDR } from "@/lib/money";
+import { useOpenTimeValue } from "@/hooks/use-open-time-value";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -50,6 +52,12 @@ export function NewEntryDialog({
   // Penghitung key baris baru; di ref agar aman saat Fast Refresh.
   const nextKey = useRef(INITIAL_LINES.length);
   const [pending, startTransition] = useTransition();
+  // Tanggal dari server sampai dialog dibuka; setelah itu tanggal WIB saat
+  // dibuka, seperti dialog faktur dan aset (halaman yang terbuka lewat tengah
+  // malam tidak membawa tanggal kemarin).
+  const entryDate = useOpenTimeValue(defaultDate, () =>
+    jakartaDateISO(new Date()),
+  );
 
   const numeric = useMemo(
     () =>
@@ -81,6 +89,7 @@ export function NewEntryDialog({
   // masih berjalan baris dipertahankan, supaya draf tetap ada kalau gagal.
   function handleOpenChange(next: boolean) {
     setOpen(next);
+    entryDate.onOpen(next);
     if (!next && !pending) setLines(INITIAL_LINES);
   }
 
@@ -134,7 +143,7 @@ export function NewEntryDialog({
                 name="date"
                 type="date"
                 required
-                defaultValue={defaultDate}
+                defaultValue={entryDate.value}
                 aria-label="Tanggal entri (WIB)"
               />
             </div>

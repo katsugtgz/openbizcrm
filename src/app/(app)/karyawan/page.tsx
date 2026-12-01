@@ -140,20 +140,20 @@ async function EmployeeTable({
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="hidden sm:table-cell sm:w-20 sm:px-2.5 lg:w-28 lg:px-3.5">
+                  <TableHead className="hidden sm:table-cell sm:w-20 sm:px-2.5 xl:w-28 lg:px-3.5">
                     ID Karyawan
                   </TableHead>
                   <TableHead className="px-2.5 lg:px-3.5">Nama</TableHead>
-                  <TableHead className="hidden sm:table-cell sm:w-20 sm:px-2.5 lg:w-28 lg:px-3.5">
+                  <TableHead className="hidden sm:table-cell sm:w-20 sm:px-2.5 xl:w-28 lg:px-3.5">
                     Status
                   </TableHead>
-                  <TableHead className="hidden md:table-cell md:w-16 md:px-2.5 lg:w-24 lg:px-3.5">
+                  <TableHead className="hidden md:table-cell md:w-16 md:px-2.5 xl:w-24 lg:px-3.5">
                     Pajak
                   </TableHead>
-                  <TableHead className="px-2 text-right sm:w-28 sm:px-2.5 lg:w-40 lg:px-3.5">
+                  <TableHead className="px-2 text-right sm:w-28 sm:px-2.5 xl:w-40 lg:px-3.5">
                     Gaji Pokok
                   </TableHead>
-                  <TableHead className="w-10 px-1.5 text-right sm:w-16 sm:px-2.5 lg:w-24 lg:px-3.5">
+                  <TableHead className="w-10 px-1.5 text-right sm:w-16 sm:px-2.5 xl:w-24 lg:px-3.5">
                     Aksi
                   </TableHead>
                 </TableRow>
@@ -164,9 +164,11 @@ async function EmployeeTable({
                     <TableCell className="hidden font-mono text-xs text-muted-foreground tabular-nums sm:table-cell sm:px-2.5 lg:px-3.5">
                       {e.employeeNo}
                     </TableCell>
-                    <TableCell className="px-2.5 whitespace-normal sm:whitespace-nowrap lg:px-3.5">
+                    {/* Nama panjang boleh melipat sampai xl: satu baris
+                        (nowrap) membuat tabel meluber di 700–1279px. */}
+                    <TableCell className="px-2.5 whitespace-normal lg:px-3.5 xl:whitespace-nowrap">
                       <Link
-                        className="group inline-flex items-center gap-2 rounded-md font-medium text-foreground hover:text-brand-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:gap-2.5"
+                        className="group inline-flex items-center gap-2 rounded-md font-medium break-words text-foreground hover:text-brand-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:gap-2.5"
                         href={`/karyawan/${e.id}`}
                       >
                         <Avatar className="hidden size-7 shrink-0 border border-border sm:inline-flex">
@@ -217,12 +219,14 @@ async function EmployeeTable({
                     <TableCell className="px-2 text-right text-[13px] font-medium tabular-nums text-foreground sm:px-2.5 sm:text-[13.5px] lg:px-3.5">
                       {showSalary ? formatIDR(e.baseSalary) : "—"}
                     </TableCell>
+                    {/* Tanpa margin negatif: cincin fokus tautan Edit (4px)
+                        terpotong tepi tabel saat tombol ditarik keluar sel. */}
                     <TableCell className="px-1.5 text-right sm:px-2.5 lg:px-3.5">
                       <Button
                         asChild
                         variant="ghost"
                         size="sm"
-                        className="-mr-1.5 px-2 text-muted-foreground hover:text-foreground sm:-mr-2 sm:px-2.5"
+                        className="px-2 text-muted-foreground hover:text-foreground sm:px-2.5"
                       >
                         <Link
                           href={`/karyawan/${e.id}/edit`}

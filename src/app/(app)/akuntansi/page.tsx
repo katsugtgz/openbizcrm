@@ -172,7 +172,7 @@ async function AkuntansiOverview({
                             <Badge
                               variant={meta.variant}
                               dot
-                              className="h-5 px-1.5 text-[10.5px]"
+                              className="h-5 px-1.5 text-[11px]"
                             >
                               {meta.label}
                             </Badge>

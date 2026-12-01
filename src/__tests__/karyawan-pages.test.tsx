@@ -176,7 +176,7 @@ describe("karyawan detail page", () => {
         screen.getByRole("heading", { level: 1, name: EMPLOYEE.name }),
       ).toBeInTheDocument();
       expect(rowValue("No. Karyawan")).toBe("EMP-001");
-      expect(rowValue("Status Pajak (TER)")).toBe("TK1");
+      expect(rowValue("Status Pajak (TER)")).toBe("TK/1");
       expect(rowValue("Gaji Pokok")).toBe("Rp5.000.000");
       expect(rowValue("Tanggal Masuk")).toBe("2024-01-15");
       expect(rowValue("Rekening")).toBe("BCA 1234567890");
@@ -197,7 +197,7 @@ describe("karyawan detail page", () => {
     expect(screen.queryByText("Rp5.000.000")).toBeNull();
     expect(screen.queryByText(/1234567890/)).toBeNull();
     expect(rowValue("No. Karyawan")).toBe("EMP-001");
-    expect(rowValue("Status Pajak (TER)")).toBe("TK1");
+    expect(rowValue("Status Pajak (TER)")).toBe("TK/1");
   });
 
   it("shows pay, bank and WhatsApp to the employee themselves even as a member", async () => {
@@ -237,7 +237,7 @@ describe("karyawan detail page", () => {
   it.each([
     ["active", "Aktif", "success"],
     ["resigned", "Resign", "neutral"],
-    ["suspended", "Suspended", "destructive"],
+    ["suspended", "Ditangguhkan", "destructive"],
     // Status di luar daftar: tampilkan apa adanya, badge netral.
     ["magang", "magang", "neutral"],
   ] as const)(

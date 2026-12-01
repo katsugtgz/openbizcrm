@@ -51,7 +51,8 @@ const OBJECT_URL = "blob:voice-note";
 /** MediaRecorder palsu; `stop()` menembakkan data lalu `stop` sebagai microtask. */
 class FakeMediaRecorder {
   static instances: FakeMediaRecorder[] = [];
-  static isTypeSupported = (mime: string) => mime === "audio/webm";
+  static isTypeSupported: (mime: string) => boolean = (mime) =>
+    mime === "audio/webm";
   mimeType: string;
   state: RecordingState = "inactive";
   timeslice: number | undefined;
@@ -283,6 +284,20 @@ describe("VoiceRecorder", () => {
     expect(createObjectURL).not.toHaveBeenCalled();
   });
 
+  it("komponen dilepas saat merekam: stop yang menyusul tidak membuat URL pratinjau", async () => {
+    const { unmount } = renderRecorder();
+    await act(async () => {
+      click(MIC);
+    });
+    const active = recorder();
+    unmount();
+    // Trek mikrofon sudah dilepas; perekam mengirim potongan terakhir lalu stop.
+    await act(async () => {
+      active.stop();
+    });
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
   it("klik mic dua kali saat izin belum dijawab: hanya satu perekaman", async () => {
     let grant: ((given: MediaStream) => void) | undefined;
     getUserMedia.mockImplementationOnce(
@@ -378,5 +393,36 @@ describe("VoiceRecorder", () => {
     expect(wire.sendVoiceNoteAction).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(revokeObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("perekam bertipe mp4 (Safari): nama berkas, MIME, dan Content-Type ikut perekam, bukan webm", async () => {
+    // Fixture lain memakai audio/webm di semua tempat, jadi regresi yang
+    // meng-hardcode webm tidak ketahuan; di sini perekamnya mp4.
+    FakeMediaRecorder.isTypeSupported = (mime) => mime === "audio/mp4";
+    try {
+      wire.presignVoiceNoteAction.mockResolvedValueOnce({
+        ok: true,
+        uploadUrl: "https://r2.example/voice-note",
+        fileId: "file-1",
+        contentType: "audio/mp4",
+      });
+      await startRecording();
+      await stopRecording();
+      await act(async () => {
+        click("Kirim");
+      });
+
+      const presignForm = wire.presignVoiceNoteAction.mock.calls[0][0];
+      expect(presignForm.get("fileName")).toMatch(/^voice-note-\d+\.m4a$/);
+      expect(String(presignForm.get("mimeType")).split(";")[0]).toBe(
+        "audio/mp4",
+      );
+      expect(fetchMock.mock.calls[0][1]?.headers).toEqual({
+        "Content-Type": "audio/mp4",
+      });
+      expect(wire.sendVoiceNoteAction).toHaveBeenCalledTimes(1);
+    } finally {
+      FakeMediaRecorder.isTypeSupported = (mime) => mime === "audio/webm";
+    }
   });
 });

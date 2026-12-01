@@ -106,6 +106,21 @@ describe("cart panel", () => {
     expect(screen.getByRole("button", { name: "Checkout" })).toBeDisabled();
   });
 
+  it("keeps Kosongkan in place and focused after the cart is cleared", () => {
+    render(<ProductGrid products={[KOPI]} today={TODAY_WIB} />);
+    click("Tambah Kopi ke keranjang, stok 2");
+    const clear = screen.getByRole("button", { name: "Kosongkan" });
+    clear.focus();
+    fireEvent.click(clear);
+
+    // Tombol tidak lepas bersama isi keranjang dan tidak jadi disabled asli
+    // (peramban melepas fokus dari elemen disabled), jadi fokus tetap di sini.
+    expect(screen.getByRole("button", { name: "Kosongkan" })).toBe(clear);
+    expect(clear).toHaveFocus();
+    expect(clear).toHaveAttribute("aria-disabled", "true");
+    expect(clear).not.toHaveAttribute("disabled");
+  });
+
   it("sends items, tax and date to the checkout action, then clears the cart", async () => {
     wire.checkoutAction.mockResolvedValueOnce({
       ok: true,

@@ -5,10 +5,10 @@ import { CheckCircle2, Clock3, Receipt } from "lucide-react";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
-import { listInvoices } from "@/lib/invoicing/service";
+import { getInvoiceStats, listInvoices } from "@/lib/invoicing/service";
 import { listCompanies } from "@/lib/repos/crm-repo";
 import { jakartaDateISO } from "@/lib/attendance/rules";
-import { formatIDR } from "@/lib/money";
+import { formatIDR, formatIDRTotal } from "@/lib/money";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
@@ -55,41 +55,37 @@ async function InvoiceTable({
   userId: string;
 }) {
   await requireOrgRole(userId, orgId, "member");
-  const [invoices, companies] = await Promise.all([
+  const [invoices, companies, stats] = await Promise.all([
     listInvoices(orgId),
     listCompanies(orgId),
+    // Kartu KPI dari agregat seluruh faktur; daftar di bawah tetap 100 terbaru.
+    getInvoiceStats(orgId),
   ]);
   const companyName = new Map(companies.map((c) => [c.id, c.name]));
-
-  const totalBilled = invoices
-    .filter((i) => i.status !== "cancelled")
-    .reduce((sum, i) => sum + i.total, 0);
-  const totalPaid = invoices.reduce((sum, i) => sum + i.paidAmount, 0);
-  const outstanding = Math.max(0, totalBilled - totalPaid);
 
   return (
     <div className="flex flex-col gap-6">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 [&>*:last-child]:col-span-2 sm:[&>*:last-child]:col-span-1">
         <StatCard
           label="Total Tagihan"
-          value={formatIDR(totalBilled)}
-          sublabel={`${invoices.length} faktur tercatat`}
+          value={formatIDRTotal(stats.billed)}
+          sublabel={`${stats.count} faktur tercatat`}
           icon={Receipt}
           tone="brand"
         />
         <StatCard
           label="Sudah Dibayar"
-          value={formatIDR(totalPaid)}
+          value={formatIDRTotal(stats.paid)}
           sublabel="Pembayaran diterima"
           icon={CheckCircle2}
           tone="success"
         />
         <StatCard
           label="Belum Lunas"
-          value={formatIDR(outstanding)}
+          value={formatIDRTotal(stats.outstanding)}
           sublabel="Piutang usaha berjalan"
           icon={Clock3}
-          tone={outstanding > 0 ? "warning" : "neutral"}
+          tone={stats.outstanding > 0 ? "warning" : "neutral"}
         />
       </div>
 

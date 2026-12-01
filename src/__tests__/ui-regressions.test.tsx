@@ -1,4 +1,12 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import {
+  describe,
+  it,
+  expect,
+  vi,
+  beforeEach,
+  beforeAll,
+  afterEach,
+} from "vitest";
 import {
   render,
   screen,
@@ -71,6 +79,7 @@ import {
   runPayrollAction,
 } from "@/app/(app)/penggajian/actions";
 import { NewDealDialog } from "@/app/(app)/crm/new-deal-dialog";
+import { createDealAction } from "@/app/(app)/crm/actions";
 import { ProductGrid } from "@/app/(app)/pos/product-grid";
 import { CloudBrowser } from "@/app/(app)/cloud/cloud-browser";
 
@@ -103,6 +112,18 @@ const waitUntilClosed = (labelInside: string | RegExp) =>
   waitFor(() => expect(screen.queryByLabelText(labelInside)).toBeNull());
 const closeWithEscape = () =>
   fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+// jsdom has no layout, and Radix Select calls this when it moves focus.
+beforeAll(() => {
+  Element.prototype.scrollIntoView = vi.fn();
+});
+
+/** Radix Select in jsdom: open it from the keyboard, then click the option. */
+async function choose(trigger: HTMLElement, option: string) {
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("option", { name: option }));
+  await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+}
 
 // Each test starts with empty call histories, so no test depends on the ones before it.
 beforeEach(() => {
@@ -151,9 +172,11 @@ describe("typing an invalid amount must not take the page down", () => {
       const status = screen.getByRole("status");
       expect(within(status).getAllByText("—")).toHaveLength(dashes);
       click("Simpan Draft");
+      // Itemnya lengkap; yang salah totalnya. Pesan "lengkapi item" menyesatkan.
       expect(toast.error).toHaveBeenCalledWith(
-        "Lengkapi minimal 1 item (deskripsi, qty, harga).",
+        "Total faktur melebihi batas aman. Kurangi jumlah atau harga item.",
       );
+      expect(wire.createInvoiceAction).not.toHaveBeenCalled();
     },
   );
 
@@ -249,6 +272,34 @@ describe("closing a dialog must not keep part of what was typed", () => {
 
     click("Deal Baru");
     expect(await screen.findByLabelText("Judul")).toHaveValue("");
+  });
+
+  it("new deal: the draft survives Batal while the save is still running", async () => {
+    let finish: ((reply: Reply) => void) | undefined;
+    vi.mocked(createDealAction).mockImplementationOnce(
+      () => new Promise<Reply>((resolve) => (finish = resolve)),
+    );
+    try {
+      render(<NewDealDialog companies={[COMPANY]} />);
+      click("Deal Baru");
+      await choose(
+        screen.getByRole("combobox", { name: "Perusahaan" }),
+        COMPANY.name,
+      );
+      type("Judul", "Proyek ERP ABC");
+      click("Simpan");
+      await waitFor(() => expect(createDealAction).toHaveBeenCalledTimes(1));
+      click("Batal");
+      await waitUntilClosed("Judul");
+
+      click("Deal Baru");
+      expect(await screen.findByLabelText("Judul")).toHaveValue(
+        "Proyek ERP ABC",
+      );
+    } finally {
+      // Never leave the save hanging, also when an assertion fails.
+      finish?.({ ok: false });
+    }
   });
 
   it.each(["Batal", "Escape"])("journal: %s clears the rows", async (how) => {
@@ -558,6 +609,17 @@ describe("default dates come from the moment the dialog is opened", () => {
     expect(
       await screen.findByLabelText("Sampai periode (YYYY-MM)"),
     ).toHaveValue("2026-11");
+  });
+
+  it("journal: entry date is today", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(JUST_PAST_MIDNIGHT_WIB);
+    render(<NewEntryDialog accounts={ACCOUNTS} defaultDate={STALE_DAY} />);
+
+    click("Entri Baru");
+    expect(await screen.findByLabelText("Tanggal entri (WIB)")).toHaveValue(
+      TODAY_WIB,
+    );
   });
 
   it("payroll: period is the current month and year", async () => {

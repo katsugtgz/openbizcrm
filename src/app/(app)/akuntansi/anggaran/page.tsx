@@ -203,7 +203,7 @@ export default async function AnggaranPage({
         </span>
         <Link
           href={`/akuntansi/anggaran?period=${thisMonth}`}
-          aria-current={period === thisMonth ? "page" : undefined}
+          aria-current={period === thisMonth ? "true" : undefined}
           className={linkClass(period === thisMonth)}
         >
           Bulan ini ({thisMonth})
@@ -212,7 +212,11 @@ export default async function AnggaranPage({
           <Link
             key={m}
             href={`/akuntansi/anggaran?period=${thisYear}-${m}`}
-            aria-current={period === `${thisYear}-${m}` ? "page" : undefined}
+            aria-current={
+              period === `${thisYear}-${m}` && period !== thisMonth
+                ? "true"
+                : undefined
+            }
             className={linkClass(period === `${thisYear}-${m}`)}
           >
             {m}

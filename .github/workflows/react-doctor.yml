@@ -3,6 +3,10 @@
 #
 # Docs: https://www.react.doctor/ci
 # Source: https://github.com/millionco/react-doctor
+#
+# Action versions verified via GitHub API on 2026-12-01
+# (millionco/react-doctor v2.4.0 = commit 695e46eee203a5d1855020191aa7e9c010a1250e,
+# the same commit the floating v2 tag pointed at).
 
 name: React Doctor
 
@@ -16,8 +20,9 @@ on:
 
 permissions:
   contents: read
+  # The action only edits its own PR comment, inline review comments, and the
+  # commit status; it never files issues.
   pull-requests: write
-  issues: write
   statuses: write
 
 # Cancels any in-flight scan for the same PR (or branch, on push) the moment a new commit arrives, so reviewers only ever see the latest run.
@@ -30,11 +35,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # fetch-depth: 0 gives React Doctor the full git history it needs to find the merge base with the target branch. Without it a shallow checkout has no merge base, so PR runs can't compare against the base and fall back to reporting every issue in the changed files (pre-existing ones included) instead of only the ones the PR introduced.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
 
-      - uses: millionco/react-doctor@v2
+      # Pinned to an exact release tag, like every other workflow here; a
+      # floating major tag can be moved upstream and would then run with the
+      # write permissions granted above.
+      - uses: millionco/react-doctor@v2.4.0
+        with:
+          # Pin the CLI the action downloads too, instead of "latest".
+          version: "0.9.23"
         # Advisory by default: React Doctor reports findings on every PR — a
         # sticky summary comment, inline review comments, and a commit status
         # with the health score — but never fails the check, so it won't red-X
@@ -43,9 +54,9 @@ jobs:
         # on new error-severity findings) or "warning" (fail on any finding).
         # Full reference: https://www.react.doctor/ci
         #
-        # Security: @v2 is a floating major tag that may move. For supply-chain-
-        # hardened CI, pin to a full commit SHA with a version comment instead:
-        # uses: millionco/react-doctor@<sha>  # v2.x.x
+        # To upgrade: pick the new tags on https://github.com/millionco/react-doctor/tags
+        # and https://www.npmjs.com/package/react-doctor, confirm they line up,
+        # and update both values plus the date in the header.
         # with:
         #   blocking: error          # Gate level: "none" (advisory, the default) | "warning" | "error"
         #   scope: full              # On PRs, scan the whole project instead of just changed files
@@ -53,6 +64,5 @@ jobs:
         #   comment-on-clean: false # Skip new comments for clean scans
         #   review-comments: false   # Disable inline review comments on changed lines
         #   commit-status: false     # Disable the commit status (score + counts, links to the run)
-        #   version: "0.4.0"         # Pin to a specific react-doctor version instead of "latest"
         #   directory: apps/web      # Scan a sub-directory (default: ".")
         #   project: "web,admin"     # In a monorepo, scan specific workspace project(s)

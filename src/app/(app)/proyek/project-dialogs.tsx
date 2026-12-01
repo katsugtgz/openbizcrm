@@ -145,7 +145,11 @@ export function ProjectStatusSelect({
 
   return (
     <Select value={status} onValueChange={change} disabled={pending}>
-      <SelectTrigger className="h-8 w-36 text-xs" aria-label="Status proyek">
+      <SelectTrigger
+        size="sm"
+        className="w-36 text-xs"
+        aria-label="Status proyek"
+      >
         <SelectValue />
       </SelectTrigger>
       <SelectContent>

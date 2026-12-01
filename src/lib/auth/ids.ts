@@ -31,6 +31,7 @@
  * callers redirect (pages) or throw (actions).
  */
 import { randomUUID } from "crypto";
+import { cache } from "react";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { organizations, orgMemberships, users } from "@/db/schema";
@@ -166,7 +167,9 @@ async function provision(
   }
 }
 
-export async function resolveSessionIds(
+// Kunci cache-nya objek user dari session.getSession(), yang juga dicache,
+// jadi layout dan halaman (yang masing-masing membaca sesi) berbagi hasil.
+async function resolveSessionIdsOnce(
   user: SessionUser,
 ): Promise<ResolvedIds | null> {
   const dbUser = await getUserByWorkosId(user.id);
@@ -221,3 +224,11 @@ export async function resolveSessionIds(
 
   return { userId: dbUser.id, orgId };
 }
+
+/**
+ * Satu render = satu bacaan: layout (app) dan halaman sama-sama memanggil
+ * ini, dan tiap pemanggil membaca user, org, lalu membership. Di luar render
+ * (server action, worker) cache React tidak aktif, jadi hasil dan keamanannya
+ * sama seperti fungsi biasa.
+ */
+export const resolveSessionIds = cache(resolveSessionIdsOnce);

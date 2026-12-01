@@ -281,6 +281,21 @@ describe("dashboard view with a summary", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows — for a pipeline total above the safe integer limit", () => {
+    // Tiap deal masih valid (≤ MAX_SAFE_INTEGER); jumlahnya tidak.
+    const slices: PipelineSlice[] = [
+      {
+        label: "Terbuka",
+        count: 2,
+        value: 10_000_000_000_000_000,
+        colorClass: "bg-chart-1",
+      },
+    ];
+    render(<DashboardView summary={{ ...SUMMARY, pipelineSlices: slices }} />);
+    const health = cardTitled("Kesehatan Penjualan & Keuangan");
+    expect(within(health).getByText("Total —")).toBeInTheDocument();
+  });
+
   it("keeps a thin pipeline slice visible and drops a slice without any share", () => {
     render(
       <DashboardView
@@ -329,7 +344,7 @@ describe("dashboard view with a summary", () => {
     expect(activity).toHaveClass("lg:col-span-7");
     expect(
       within(activity).getByText(
-        "Pembaruan terkini dari CRM, faktur, proyek, dan pengumuman.",
+        "Pembaruan terkini dari CRM, faktur, dan pengumuman.",
       ),
     ).toBeInTheDocument();
     expect(hrefs(activity)).toEqual([

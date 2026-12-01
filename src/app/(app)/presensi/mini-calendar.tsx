@@ -60,8 +60,7 @@ export async function MiniCalendar({
           <Button
             asChild
             variant="outline"
-            size="icon"
-            className="size-7"
+            size="icon-xs"
             aria-label="Bulan sebelumnya"
           >
             <Link href={`/presensi?m=${prev}`} aria-label="Bulan sebelumnya">
@@ -71,8 +70,7 @@ export async function MiniCalendar({
           <Button
             asChild
             variant="outline"
-            size="icon"
-            className="size-7"
+            size="icon-xs"
             aria-label="Bulan berikutnya"
           >
             <Link href={`/presensi?m=${next}`} aria-label="Bulan berikutnya">

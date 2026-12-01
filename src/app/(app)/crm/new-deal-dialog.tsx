@@ -92,10 +92,12 @@ export function NewDealDialog({
 
   // Reset saat ditutup dengan cara mana pun (Cancel, X, klik luar), bukan
   // hanya setelah submit sukses — data deal yang terbengkalai tidak boleh
-  // muncul lagi saat dialog dibuka ulang.
+  // muncul lagi saat dialog dibuka ulang. Selama penyimpanan masih berjalan
+  // draf dipertahankan (pola dialog faktur dan jurnal): isinya tidak boleh
+  // hilang kalau penyimpanan gagal.
   function handleOpenChange(next: boolean) {
     setOpen(next);
-    if (!next) {
+    if (!next && !pending) {
       setCompanyId("");
       setTitle("");
       setValue("");

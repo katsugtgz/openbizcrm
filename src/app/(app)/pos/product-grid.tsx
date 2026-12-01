@@ -141,7 +141,7 @@ export function ProductGrid({
   }
 
   return (
-    <div className="grid items-start gap-6 lg:grid-cols-[3fr_2fr]">
+    <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
       <ProductCatalog
         products={products}
         cart={cart}
@@ -228,7 +228,8 @@ function ProductCard({
         )}
       </div>
 
-      <div className="flex w-full items-center justify-between gap-2 pt-1">
+      {/* flex-wrap: harga panjang + badge stok tidak muat pada kartu sempit. */}
+      <div className="flex w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 pt-1">
         <span className="font-heading text-sm font-semibold tabular-nums text-foreground">
           {formatIDR(p.price)}
         </span>
@@ -336,15 +337,30 @@ function CartPanel({
                 : `${items.reduce((s, x) => s + x.qty, 0)} item dipilih.`}
           </CardDescription>
         </div>
-        {items.length > 0 && (
-          <Button type="button" variant="ghost" size="xs" onClick={onClear}>
+        {hasProducts && (
+          // Tetap terpasang saat keranjang kosong, dan memakai aria-disabled
+          // (bukan disabled): tombol yang jadi disabled diblur peramban, jadi
+          // fokus papan ketik tetap jatuh ke body saat keranjang dikosongkan.
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            aria-disabled={items.length === 0}
+            className="aria-disabled:opacity-50 aria-disabled:hover:bg-transparent"
+            onClick={() => {
+              if (items.length > 0) onClear();
+            }}
+          >
             Kosongkan
           </Button>
         )}
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* Di desktop daftar item menggulir sendiri supaya tombol Checkout
+            tetap terlihat walau keranjang panjang dan kolomnya sticky: sisakan
+            ruang untuk header halaman, judul + total keranjang, dan tombolnya. */}
         {items.length > 0 && (
-          <ul className="divide-y divide-border">
+          <ul className="divide-y divide-border lg:max-h-[calc(100dvh-29rem)] lg:overflow-y-auto">
             {items.map(({ product, qty }) => (
               <li
                 key={product.id}

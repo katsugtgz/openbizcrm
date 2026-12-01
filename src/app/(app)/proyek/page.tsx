@@ -40,7 +40,7 @@ const STATUS_META: Record<
 > = {
   planning: { label: "Perencanaan", variant: "warning" },
   active: { label: "Aktif", variant: "success" },
-  on_hold: { label: "Ditunda", variant: "orange" },
+  on_hold: { label: "Ditahan", variant: "orange" },
   done: { label: "Selesai", variant: "info" },
   cancelled: { label: "Dibatalkan", variant: "destructive" },
 };

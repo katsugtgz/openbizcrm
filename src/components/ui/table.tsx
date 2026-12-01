@@ -13,10 +13,11 @@ function Table({ className, ...props }: React.ComponentProps<"table">) {
   const updateScroll = React.useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const hasOverflow = el.scrollWidth - el.clientWidth > 2;
-    const left = hasOverflow && el.scrollLeft > 2;
-    const right =
-      hasOverflow && el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    // Fade hanya kalau bagian tersembunyi melewati lebar pita fadenya
+    // (1.75rem kiri, 2rem kanan); dengan ambang 2px kolom yang masih terlihat
+    // utuh ikut memudar.
+    const left = el.scrollLeft > 28;
+    const right = el.scrollWidth - el.scrollLeft - el.clientWidth > 32;
     setScrollEdges((prev) =>
       prev.left === left && prev.right === right ? prev : { left, right },
     );

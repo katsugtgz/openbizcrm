@@ -4,6 +4,7 @@
  * "server-only" and the WorkOS SDK, which must not load under AUTH_FAKE=1
  * (dev without WorkOS, jsdom tests).
  */
+import { cache } from "react";
 import { SessionFake } from "./fake";
 import { isWorkosEnvPresent } from "./config";
 import type { AuthSession } from "./types";
@@ -51,6 +52,8 @@ export function fakeSessionActive(): boolean {
 }
 
 export const session: AuthSession = {
-  getSession: () => pick().then((a) => a.getSession()),
+  // Satu render = satu bacaan sesi: hasilnya juga jadi kunci cache
+  // resolveSessionIds, yang dipanggil layout dan halaman.
+  getSession: cache(() => pick().then((a) => a.getSession())),
   signOut: () => pick().then((a) => a.signOut()),
 };

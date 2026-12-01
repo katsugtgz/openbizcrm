@@ -25,10 +25,9 @@ export function AkuntansiNav() {
   const updateScroll = React.useCallback(() => {
     const el = navRef.current;
     if (!el) return;
-    const hasOverflow = el.scrollWidth - el.clientWidth > 2;
-    const left = hasOverflow && el.scrollLeft > 2;
-    const right =
-      hasOverflow && el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    // Fade hanya kalau bagian tersembunyi melewati lebar pita fadenya.
+    const left = el.scrollLeft > 28;
+    const right = el.scrollWidth - el.scrollLeft - el.clientWidth > 36;
     setScrollEdges((prev) =>
       prev.left === left && prev.right === right ? prev : { left, right },
     );
@@ -38,8 +37,11 @@ export function AkuntansiNav() {
     const el = navRef.current;
     if (!el) return;
     const activeLink = el.querySelector<HTMLElement>('[aria-current="page"]');
-    if (activeLink && typeof activeLink.scrollIntoView === "function") {
-      activeLink.scrollIntoView({ inline: "center", block: "nearest" });
+    // Hanya menggulir bar nav ini: scrollIntoView juga menggulir jendela
+    // (block "nearest") ke atas saat hydrasi menemukan nav sudah lewat layar.
+    if (activeLink) {
+      el.scrollLeft =
+        activeLink.offsetLeft - (el.clientWidth - activeLink.offsetWidth) / 2;
     }
     updateScroll();
     if (typeof ResizeObserver === "undefined") return;

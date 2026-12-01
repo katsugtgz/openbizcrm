@@ -421,7 +421,8 @@ export function AppShell({
         <main
           id="main-content"
           tabIndex={-1}
-          className="flex-1 px-4 py-5 outline-none sm:px-6 sm:py-6 lg:px-8"
+          // scroll-mt-16: target skip link tidak tertutup header sticky (56px).
+          className="flex-1 scroll-mt-16 px-4 py-5 outline-none sm:px-6 sm:py-6 lg:px-8"
         >
           <div className="mx-auto w-full max-w-7xl">{children}</div>
         </main>

@@ -143,6 +143,46 @@ describe("GanttChart week header", () => {
     expect(weekIndexOf(rancang!)).toBe(1);
     expect(weekIndexOf(desain!)).toBe(2);
   });
+
+  it("keeps a task that starts or falls due exactly on a Monday inside that week", () => {
+    // Batas minggu: task di atas dibuat di tengah minggu, jadi pergeseran
+    // satu minggu pada task yang tepat di Senin tidak ketahuan.
+    render(
+      <GanttChart
+        tasks={[
+          {
+            id: "t1",
+            title: "Mulai Senin",
+            status: "todo",
+            dueDate: "2025-05-13",
+            createdAt: "2025-05-12T00:00:00Z",
+          },
+          {
+            id: "t2",
+            title: "Tempo Senin",
+            status: "todo",
+            dueDate: "2025-05-12",
+            createdAt: "2025-05-07T09:00:00Z",
+          },
+        ]}
+      />,
+    );
+    const startsMonday = document.querySelector(
+      '[title="Mulai Senin: 2025-05-12 → 2025-05-13"]',
+    );
+    const dueMonday = document.querySelector(
+      '[title="Tempo Senin: 2025-05-07 → 2025-05-12"]',
+    );
+    expect(startsMonday).not.toBeNull();
+    expect(dueMonday).not.toBeNull();
+
+    // Dibuat Senin 12 Mei: mulai dari minggu kedua, bukan digeser ke pertama.
+    expect(weekIndexOf(startsMonday!)).toBe(2);
+    expect((startsMonday as HTMLElement).style.width).toBe("calc(100% - 8px)");
+    // Tempo Senin 12 Mei: bar menyentuh minggu 5 Mei dan 12 Mei (dua kolom).
+    expect(weekIndexOf(dueMonday!)).toBe(1);
+    expect((dueMonday as HTMLElement).style.width).toBe("calc(200% - 7px)");
+  });
 });
 
 describe("CommandPalette backdrop", () => {

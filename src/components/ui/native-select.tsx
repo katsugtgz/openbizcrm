@@ -22,7 +22,7 @@ function NativeSelect({
       <select
         data-slot="native-select"
         className={cn(
-          "h-10 w-full min-w-0 appearance-none rounded-lg border border-input bg-card py-1.5 pr-9 pl-3 text-sm text-foreground shadow-2xs outline-none transition-[color,box-shadow,border-color] duration-150 hover:border-foreground/45 focus-visible:border-brand focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background in-data-[slot=dialog-content]:focus-visible:ring-offset-popover disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-2 aria-invalid:ring-destructive sm:h-9 dark:bg-card/80 [&_option]:bg-popover [&_option]:text-popover-foreground",
+          "h-10 w-full min-w-0 appearance-none rounded-lg border border-input bg-card py-1.5 pr-9 pl-3 text-base text-foreground shadow-2xs md:text-sm outline-none transition-[color,box-shadow,border-color] duration-150 hover:border-foreground/45 focus-visible:border-brand focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background in-data-[slot=dialog-content]:focus-visible:ring-offset-popover disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-2 aria-invalid:ring-destructive sm:h-9 dark:bg-card/80 [&_option]:bg-popover [&_option]:text-popover-foreground",
           className,
         )}
         {...props}

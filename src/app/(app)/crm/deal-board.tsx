@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import React, { useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import { GripVertical } from "lucide-react";
 import { toast } from "sonner";
@@ -17,7 +17,7 @@ import {
   type DragStartEvent,
 } from "@dnd-kit/core";
 import type { CrmDeal, CrmStage } from "@/lib/repos/crm-repo";
-import { formatIDR } from "@/lib/money";
+import { formatIDR, formatIDRTotal } from "@/lib/money";
 import { Badge } from "@/components/ui/badge";
 import { closeDealAction, moveDealAction } from "./actions";
 import { cn } from "cn";
@@ -70,6 +70,7 @@ function DealCard({ deal }: { deal: BoardDeal }) {
           type="button"
           {...listeners}
           {...attributes}
+          data-deal-grip={deal.id}
           aria-label={`Seret deal ${deal.title}`}
           aria-roledescription="Gagang seret kartu"
           className="-mt-0.5 -ml-1 inline-flex size-8 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing sm:-mt-0.5 sm:-ml-1.5 sm:size-6"
@@ -162,7 +163,7 @@ function Column({
           </Badge>
         </div>
         <p className="text-xs font-medium tabular-nums text-muted-foreground">
-          {deals.length > 0 ? formatIDR(stageTotal) : "—"}
+          {deals.length > 0 ? formatIDRTotal(stageTotal) : "—"}
         </p>
       </div>
 
@@ -212,6 +213,32 @@ export function DealBoard({
 
   const activeDeal = activeId ? deals.find((d) => d.id === activeId) : null;
 
+  // Setelah pindah tahap, refresh server memasang kartu ulang di kolom baru
+  // dan tombol gagang yang tadi fokus ikut lepas. Pegang deal yang baru
+  // berhasil dipindah, lalu fokuskan gagangnya begitu muncul di tahap tujuan.
+  const boardRef = React.useRef<HTMLDivElement>(null);
+  const focusTarget = React.useRef<{
+    dealId: string;
+    stageId: string;
+  } | null>(null);
+  React.useEffect(() => {
+    const target = focusTarget.current;
+    if (!target) return;
+    const moved = deals.find((d) => d.id === target.dealId);
+    if (moved?.stageId !== target.stageId) return;
+    focusTarget.current = null;
+    const grip = Array.from(
+      boardRef.current?.querySelectorAll<HTMLElement>("[data-deal-grip]") ?? [],
+    ).find((el) => el.dataset.dealGrip === target.dealId);
+    grip?.focus();
+  }, [deals]);
+
+  // Pembaca layar mendengar judul deal dan nama tahap, bukan id internal.
+  const dealTitle = (id: string | number) =>
+    deals.find((d) => d.id === String(id))?.title ?? "";
+  const stageName = (id: string | number) =>
+    stages.find((s) => s.id === String(id))?.name ?? "";
+
   function onDragStart(e: DragStartEvent) {
     setActiveId(String(e.active.id));
   }
@@ -237,6 +264,7 @@ export function DealBoard({
           ? await closeDealAction(dealId, closeOutcome)
           : await moveDealAction(dealId, stageId);
         if (result.ok) {
+          focusTarget.current = { dealId, stageId };
           toast.success(
             closeOutcome
               ? closeOutcome === "won"
@@ -264,8 +292,27 @@ export function DealBoard({
       sensors={sensors}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
+      accessibility={{
+        screenReaderInstructions: {
+          draggable:
+            "Tekan spasi untuk mengangkat kartu deal, panah untuk pindah tahap, spasi lagi untuk meletakkan, Escape untuk membatalkan.",
+        },
+        announcements: {
+          onDragStart: ({ active }) =>
+            `Deal ${dealTitle(active.id)} diangkat.`,
+          onDragOver: ({ over }) =>
+            over ? `Di atas tahap ${stageName(over.id)}.` : undefined,
+          onDragEnd: ({ active, over }) =>
+            over
+              ? `Deal ${dealTitle(active.id)} diletakkan di tahap ${stageName(over.id)}.`
+              : undefined,
+          onDragCancel: ({ active }) =>
+            `Pemindahan deal ${dealTitle(active.id)} dibatalkan.`,
+        },
+      }}
     >
       <div
+        ref={boardRef}
         className="grid grid-flow-col auto-cols-[minmax(228px,1fr)] gap-2 overflow-x-auto pb-2 xl:grid-flow-row xl:grid-cols-6 xl:overflow-x-visible 2xl:gap-2.5"
         aria-busy={pending}
         aria-label="Papan deal CRM"

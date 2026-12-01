@@ -168,6 +168,12 @@ export function useVoiceRecorder({
     recorder.onstop = () => {
       stopTimer(timerRef);
       stopStream(streamRef, recorderRef);
+      // Komponen sudah lepas (trek mikrofon dihentikan saat unmount, perekam
+      // menyusul berhenti): tidak ada pratinjau yang bisa ditampilkan.
+      if (!mountedRef.current) {
+        chunksRef.current = [];
+        return;
+      }
       const blob = new Blob(chunksRef.current, { type: mimeRef.current });
       chunksRef.current = [];
       if (blob.size === 0) {

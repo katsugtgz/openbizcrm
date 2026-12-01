@@ -7,6 +7,7 @@ import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
 import {
+  countDealsByCompany,
   getOrCreateDefaultPipeline,
   listCompanies,
   listDeals,
@@ -51,9 +52,10 @@ async function Board({
     );
   }
 
-  const allOrgDeals = await listDeals(orgId);
-  const companyWithDeals = companies.find((c) =>
-    allOrgDeals.some((d) => d.companyId === c.id),
+  // Hitungan chip dari agregat seluruh org; listDeals dibatasi 500 baris.
+  const dealCountByCompany = await countDealsByCompany(orgId);
+  const companyWithDeals = companies.find(
+    (c) => (dealCountByCompany.get(c.id) ?? 0) > 0,
   );
   const activeCompanyId =
     companyId && companies.some((c) => c.id === companyId)
@@ -66,13 +68,6 @@ async function Board({
   );
   const deals = await listDeals(orgId, pipeline.id);
   const companyName = new Map(companies.map((c) => [c.id, c.name]));
-  const dealCountByCompany = new Map<string, number>();
-  for (const d of allOrgDeals) {
-    dealCountByCompany.set(
-      d.companyId,
-      (dealCountByCompany.get(d.companyId) ?? 0) + 1,
-    );
-  }
   const boardDeals = deals.map((d) => ({
     ...d,
     companyName: companyName.get(d.companyId) ?? "-",

@@ -45,6 +45,10 @@ export function ChatRoom({
   const listRef = React.useRef<HTMLUListElement>(null);
   const initializedConvRef = React.useRef<string | null>(null);
   const lastMsgIdRef = React.useRef<string | undefined>(undefined);
+  // Apakah pembaca masih di dasar. Diukur saat pengguna menggulir, bukan di
+  // layout effect: di sana pesan baru sudah masuk daftar, jadi jarak ke dasar
+  // sama dengan tinggi pesan baru dan pesan yang tinggi tidak pernah diikuti.
+  const stickToBottomRef = React.useRef(true);
 
   React.useLayoutEffect(() => {
     const el = listRef.current;
@@ -52,7 +56,7 @@ export function ChatRoom({
     const last = messages[messages.length - 1];
     const isInitialForConv = initializedConvRef.current !== conversationId;
     const hasNewLastMsg = last?.id !== lastMsgIdRef.current;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    const nearBottom = stickToBottomRef.current;
 
     if (isInitialForConv || (hasNewLastMsg && (last?.mine || nearBottom))) {
       el.scrollTop = el.scrollHeight;
@@ -125,6 +129,11 @@ export function ChatRoom({
       <ul
         ref={listRef}
         aria-label="Pesan"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stickToBottomRef.current =
+            el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+        }}
         className="flex-1 space-y-3 overflow-y-auto scroll-pb-4 bg-muted/45 p-3.5 sm:space-y-3.5 sm:p-5 dark:bg-background/50"
       >
         {messages.length === 0 && (

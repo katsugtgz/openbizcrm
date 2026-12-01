@@ -48,7 +48,11 @@ export function StatCard({
   const inner = (
     <div
       className={cn(
-        "group relative flex h-full min-w-0 flex-col gap-2.5 rounded-2xl border border-border bg-card p-3.5 text-card-foreground shadow-elevation-low transition-all duration-150 sm:gap-3 sm:p-5",
+        // @container: ukuran angka mengikuti lebar kartu sendiri. Selama kartu
+        // cukup lebar ukurannya sama seperti sebelumnya; di kartu sempit angka
+        // menyusut (maks 11.75% lebar kartu per em) supaya nominal panjang
+        // tidak patah di tengah angka. Batas bawah 14px.
+        "@container group relative flex h-full min-w-0 flex-col gap-2.5 rounded-2xl border border-border bg-card p-3.5 text-card-foreground shadow-elevation-low transition-all duration-150 sm:gap-3 sm:p-5",
         href &&
           "hover:-translate-y-0.5 hover:border-border-strong hover:shadow-elevation-med",
         className,
@@ -76,7 +80,7 @@ export function StatCard({
         ) : null}
       </div>
       <div className="min-w-0 space-y-1">
-        <p className="font-heading text-[clamp(1.0625rem,4.2vw,1.35rem)] leading-tight font-semibold tracking-tight break-words tabular-nums sm:text-2xl xl:text-[26px]">
+        <p className="font-heading text-[max(0.875rem,min(clamp(1.0625rem,4.2vw,1.35rem),11.75cqw))] leading-tight font-semibold tracking-tight whitespace-nowrap tabular-nums sm:text-[min(1.5rem,11.75cqw)] xl:text-[min(1.625rem,11.75cqw)]">
           {value}
         </p>
         {sublabel && (

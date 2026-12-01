@@ -121,6 +121,26 @@ describe("baca konteks HR berjalan bersamaan", () => {
       { ...EVENT, employeeId: "e-org-lain" },
     ];
     const open = closeGate();
+    // Urutan *waktu* antrean, bukan urutan pemanggilan: antrean paralel tetap
+    // memanggil sesuai urutan events, tapi memulai yang kedua sebelum yang
+    // pertama selesai — createdAt di outbox jadi tidak berurutan.
+    const order: string[] = [];
+    let releaseFirst!: () => void;
+    const firstHold = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    vi.mocked(enqueueWhatsappMessage)
+      .mockImplementationOnce(async (_userId, _orgId, input) => {
+        order.push(`mulai ${input.phone}`);
+        await firstHold;
+        order.push(`selesai ${input.phone}`);
+        // Baris outbox palsu: pemanggil hanya memakai id.
+        return { id: `row-${input.phone}` } as never;
+      })
+      .mockImplementationOnce(async (_userId, _orgId, input) => {
+        order.push(`mulai ${input.phone}`);
+        return { id: `row-${input.phone}` } as never;
+      });
     const pending = sendWaNotifyBatch("u", "o", events);
     await flush();
     expect(fake.started).toHaveLength(3);
@@ -130,15 +150,23 @@ describe("baca konteks HR berjalan bersamaan", () => {
     expect(enqueueWhatsappMessage).not.toHaveBeenCalled();
 
     open();
+    await flush();
+    // Bacaan sudah selesai dan antrean pertama masih ditahan: yang kedua
+    // belum boleh dimulai.
+    expect(order).toEqual(["mulai 6281234567890"]);
+
+    releaseFirst();
     await expect(pending).resolves.toEqual([
       { enqueued: true, outboxId: "row-6281234567890" },
       { enqueued: true, outboxId: "row-6281234567891" },
       { enqueued: false, reason: "missing_phone" },
     ]);
     // Urutan antrean = urutan events (outbox dikuras FIFO menurut createdAt).
-    expect(
-      vi.mocked(enqueueWhatsappMessage).mock.calls.map((call) => call[2].phone),
-    ).toEqual(["6281234567890", "6281234567891"]);
+    expect(order).toEqual([
+      "mulai 6281234567890",
+      "selesai 6281234567890",
+      "mulai 6281234567891",
+    ]);
   });
 
   it("sendWaNotifyBatch: event kosong tetap tanpa antrean", async () => {
