@@ -74,7 +74,13 @@ async function ProjectTable({
           <EmptyState
             icon={FolderKanban}
             title="Belum ada proyek"
-            description="Buat proyek baru untuk mulai mengatur tugas, jadwal, dan timesheet tim."
+            // Tombol buat proyek hanya untuk admin/owner: anggota biasa tidak
+            // boleh diarahkan membuat proyek yang akan ditolak server.
+            description={
+              isAdmin
+                ? "Buat proyek baru untuk mulai mengatur tugas, jadwal, dan timesheet tim."
+                : "Belum ada proyek di organisasi ini."
+            }
           />
         ) : (
           <Table>

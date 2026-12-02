@@ -3,8 +3,8 @@
  * penerima, audit bernomor samar.
  *
  * Kebijakan rate limit (2 lapis, jujur soal batasnya):
- * 1. sendBlast mengantre FIFO ke outbox yang sama (cap BLAST_MAX_RECIPIENTS
- *    per panggilan) — cepat, tanpa sleep.
+ * 1. sendBlast mengantre FIFO ke outbox yang sama dalam satu transaksi atomik
+ *    (cap BLAST_MAX_RECIPIENTS per panggilan) — cepat, tanpa sleep.
  * 2. Penegakan laju kirim ada di WORKER drain (drainOutbox opts
  *    minIntervalMs/maxMessagesPerDrain, ./worker.ts) — gunakan
  *    blastIntervalMs(BLAST_DEFAULT_RATE_PER_MINUTE) agar blast tidak
@@ -16,8 +16,7 @@
 import { and, eq, isNotNull } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { requireOrgRole } from "@/lib/org-scope";
-import { recordAudit } from "@/lib/repos/audit-repo";
-import { enqueueWhatsappMessage, maskPhone } from "./service";
+import { enqueueWhatsappBatch, maskPhone } from "./service";
 
 /** Batas penerima per panggilan sendBlast. */
 export const BLAST_MAX_RECIPIENTS = 500;
@@ -123,10 +122,11 @@ export interface BlastResult {
 }
 
 /**
- * Kirim blast: antrekan `message` yang sama ke semua penerima via outbox
- * (FIFO, idempotent resolve, cek connected dari enqueue — panggilan
- * pertama melempar bila sesi belum connected sebelum ada yang antre).
- * Audit ringkas `whatsapp.blast.send` dicatat dengan sampel nomor samar.
+ * Kirim blast: antrekan `message` yang sama ke semua penerima lewat outbox
+ * dalam SATU transaksi (enqueueWhatsappBatch) — cek connected, INSERT
+ * multi-baris, dan audit blast. Semua penerima masuk antrean atau tidak
+ * sama sekali; sesi belum connected melempar sebelum ada yang antre.
+ * Audit ringkas `whatsapp.blast.send` mencakup sampel nomor samar.
  *
  * Penerima dilewatkan SUDAH ter-resolve (lihat listBlastContacts) agar
  * fungsi ini murni orkestrasi antre + audit dan mudah diuji.
@@ -153,27 +153,20 @@ export async function sendBlast(
   }
   const ratePerMinute = input.ratePerMinute ?? BLAST_DEFAULT_RATE_PER_MINUTE;
   const { intervalMs } = planBlast(input.recipients.length, ratePerMinute);
-  const enqueuedIds: string[] = [];
-  for (const r of input.recipients) {
-    // react-doctor-disable-next-line react-doctor/async-await-in-loop -- FIFO: urutan antrean = urutan daftar penerima, dijaga oleh createdAt yang berurutan
-    const row = await enqueueWhatsappMessage(userId, orgId, {
-      phone: r.phone,
-      message,
-    });
-    enqueuedIds.push(row.id);
-  }
-  await recordAudit({
-    orgId,
+  const rows = await enqueueWhatsappBatch(
     userId,
-    action: "whatsapp.blast.send",
-    entity: "whatsapp_outbox",
-    entityId: null,
-    metadata: {
-      count: enqueuedIds.length,
-      ratePerMinute,
-      intervalMs,
-      phones: maskedPhoneSample(input.recipients.map((r) => r.phone)),
+    orgId,
+    input.recipients.map((r) => ({ phone: r.phone, message })),
+    {
+      action: "whatsapp.blast.send",
+      metadata: {
+        count: input.recipients.length,
+        ratePerMinute,
+        intervalMs,
+        phones: maskedPhoneSample(input.recipients.map((r) => r.phone)),
+      },
     },
-  });
+  );
+  const enqueuedIds = rows.map((r) => r.id);
   return { enqueuedIds, count: enqueuedIds.length, ratePerMinute, intervalMs };
 }

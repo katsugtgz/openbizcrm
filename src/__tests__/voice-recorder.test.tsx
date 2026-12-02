@@ -163,6 +163,22 @@ async function stopRecording() {
   });
 }
 
+/** Tahan peristiwa stop: perekam sudah nonaktif, pratinjau belum dibangun. */
+function holdStopEvent(active: FakeMediaRecorder) {
+  const deliver = active.onstop!;
+  let pending: (() => void) | undefined;
+  active.onstop = () => {
+    pending = deliver;
+  };
+  return {
+    stop: vi.spyOn(active, "stop"),
+    deliverStop: () =>
+      act(async () => {
+        pending?.();
+      }),
+  };
+}
+
 describe("VoiceRecorder", () => {
   it("idle: tombol mic tanpa panel pratinjau", () => {
     renderRecorder();
@@ -229,6 +245,32 @@ describe("VoiceRecorder", () => {
     expect(active.state).toBe("inactive");
     expect(screen.getByRole("dialog", { name: PREVIEW })).toBeInTheDocument();
     expect(screen.getByText(`10:00`)).toBeInTheDocument();
+  });
+
+  it("tick timer setelah berhenti otomatis tidak memanggil stop() lagi", async () => {
+    const active = await startRecording();
+    const held = holdStopEvent(active);
+    vi.setSystemTime(Date.now() + (VOICE_MAX_DURATION_SEC - 2) * 1000);
+    // Lewati batas beberapa tick: stop event baru datang setelahnya.
+    await act(async () => {
+      vi.advanceTimersByTime(2_750);
+    });
+
+    expect(held.stop).toHaveBeenCalledTimes(1);
+    await held.deliverStop();
+    expect(screen.getByRole("dialog", { name: PREVIEW })).toBeInTheDocument();
+  });
+
+  it("Berhenti diketuk dua kali sebelum pratinjau muncul: stop() kedua diabaikan", async () => {
+    const active = await startRecording();
+    const held = holdStopEvent(active);
+    await stopRecording();
+    // Tombol masih terpasang sampai stop event datang.
+    await stopRecording();
+
+    expect(held.stop).toHaveBeenCalledTimes(1);
+    await held.deliverStop();
+    expect(screen.getByRole("dialog", { name: PREVIEW })).toBeInTheDocument();
   });
 
   it("batal saat merekam: mikrofon dilepas, tanpa pratinjau, tanpa URL", async () => {
@@ -393,6 +435,64 @@ describe("VoiceRecorder", () => {
     expect(wire.sendVoiceNoteAction).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(revokeObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("Kirim ulang setelah kegagalan kirim memakai kunci dan fileId yang sama, tanpa unggah ulang", async () => {
+    await startRecording();
+    await stopRecording();
+    wire.sendVoiceNoteAction.mockResolvedValueOnce({
+      ok: false,
+      error: "Gagal mengirim pesan suara.",
+    });
+    await act(async () => {
+      click("Kirim");
+    });
+    await act(async () => {
+      click("Kirim");
+    });
+
+    // Percobaan pertama bisa saja sudah tersimpan di server: kunci dan berkas
+    // yang sama membuat percobaan kedua no-op di sana, bukan pesan kedua.
+    const [first, second] = wire.sendVoiceNoteAction.mock.calls.map(
+      ([fd]) => fd,
+    );
+    expect(second.get("clientMsgId")).toBe(first.get("clientMsgId"));
+    expect(second.get("fileId")).toBe(first.get("fileId"));
+    expect(wire.presignVoiceNoteAction).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(onSent).toHaveBeenCalledTimes(1);
+  });
+
+  it("unggahan gagal: Kirim ulang mengunggah ulang, dan rekaman baru memakai kunci baru", async () => {
+    await startRecording();
+    await stopRecording();
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 502 } as Response);
+    await act(async () => {
+      click("Kirim");
+    });
+    expect(wire.sendVoiceNoteAction).not.toHaveBeenCalled();
+    wire.presignVoiceNoteAction.mockResolvedValueOnce({
+      ok: true,
+      uploadUrl: "https://r2.example/voice-note",
+      fileId: "file-2",
+      contentType: "audio/webm",
+    });
+    await act(async () => {
+      click("Kirim");
+    });
+    const retried = wire.sendVoiceNoteAction.mock.calls[0][0];
+    expect(retried.get("fileId")).toBe("file-2");
+
+    // Rekaman lain bukan retry dari rekaman ini.
+    await act(async () => {
+      click(MIC);
+    });
+    await stopRecording();
+    await act(async () => {
+      click("Kirim");
+    });
+    const next = wire.sendVoiceNoteAction.mock.calls[1][0];
+    expect(next.get("clientMsgId")).not.toBe(retried.get("clientMsgId"));
   });
 
   it("perekam bertipe mp4 (Safari): nama berkas, MIME, dan Content-Type ikut perekam, bukan webm", async () => {

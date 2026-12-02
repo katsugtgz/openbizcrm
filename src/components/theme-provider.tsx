@@ -17,15 +17,11 @@ function ThemeColorSync() {
     const metas = document.querySelectorAll<HTMLMetaElement>(
       'meta[name="theme-color"]',
     );
-    // Browser memakai tag yang media query-nya cocok dengan tema OS.
-    const active =
-      typeof window.matchMedia === "function"
-        ? Array.from(metas).find(
-            (meta) => !meta.media || window.matchMedia(meta.media).matches,
-          )
-        : metas[0];
-    if (active) {
-      active.content = resolvedTheme === "dark" ? "#111113" : "#f5f5f7";
+    // Browser memakai tag yang media query-nya cocok dengan tema OS, dan
+    // pilihan itu bisa berganti saat tema OS berubah. Karena itu semua tag
+    // diisi warna yang sama, supaya bar tidak pernah kembali ke warna server.
+    for (const meta of metas) {
+      meta.content = resolvedTheme === "dark" ? "#111113" : "#f5f5f7";
     }
   }, [resolvedTheme]);
   return null;

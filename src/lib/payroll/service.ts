@@ -265,7 +265,7 @@ export async function runPayroll(
   const unpaid = await unpaidLeaveDaysByEmployee(orgId, year, month);
 
   // Atomik: insert run + seluruh slip + audit dalam satu transaksi —
-  // crash di tengah loop me-rollback semuanya sehingga retry tidak
+  // crash di tengah transaksi me-rollback semuanya sehingga retry tidak
   // terblokir DUPLICATE_PERIOD oleh run parsial.
   const result = await db.transaction(async (tx) => {
     let run!: PayrollRun;
@@ -280,24 +280,27 @@ export async function runPayroll(
     // TS: run pasti terisi (insert gagal selalu melempar).
     const payrollRun: PayrollRun = run;
 
-    const rows: RunPayrollResult["payslips"] = [];
-    for (const emp of selected) {
+    // Hitung semua slip di memori dulu, lalu SATU insert multi-baris — bukan
+    // satu INSERT ... RETURNING per karyawan (N round trip) di dalam tx.
+    // net_amount = breakdown.net (integer rupiah), jadi nilai yang disimpan
+    // tidak perlu dibaca balik.
+    // ponytail: satu statement maks. 65.535 parameter bind (5 per slip ≈
+    // 13.100 karyawan); chunk bila roster sebesar itu.
+    const rows: RunPayrollResult["payslips"] = selected.map((emp) => {
       const breakdown = computePayslip(
         buildPayslipInput(emp, unpaid.get(emp.id) ?? 0, year, month),
       );
-      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi, satu koneksi: sisipan slip berurutan by design
-      const [slip] = await tx
-        .insert(payslips)
-        .values({
-          orgId,
-          runId: payrollRun.id,
-          employeeId: emp.id,
-          breakdown,
-          netAmount: breakdown.net,
-        })
-        .returning();
-      rows.push({ employeeId: emp.id, breakdown, net: slip.netAmount });
-    }
+      return { employeeId: emp.id, breakdown, net: breakdown.net };
+    });
+    await tx.insert(payslips).values(
+      rows.map(({ employeeId, breakdown }) => ({
+        orgId,
+        runId: payrollRun.id,
+        employeeId,
+        breakdown,
+        netAmount: breakdown.net,
+      })),
+    );
 
     await recordAudit(
       {

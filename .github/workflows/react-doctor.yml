@@ -4,9 +4,9 @@
 # Docs: https://www.react.doctor/ci
 # Source: https://github.com/millionco/react-doctor
 #
-# Action versions verified via GitHub API on 2026-12-01
-# (millionco/react-doctor v2.4.0 = commit 695e46eee203a5d1855020191aa7e9c010a1250e,
-# the same commit the floating v2 tag pointed at).
+# Action commit verified with git ls-remote on 2026-12-02: v2.4.0 is an
+# annotated tag that peels to commit 695e46eee203a5d1855020191aa7e9c010a1250e,
+# the same commit the floating v2 tag pointed at.
 
 name: React Doctor
 
@@ -33,36 +33,47 @@ concurrency:
 jobs:
   react-doctor:
     runs-on: ubuntu-latest
+    env:
+      # True when this run's GITHUB_TOKEN keeps the write grants above: on
+      # pushes, and on PRs whose head branch lives in this repository.
+      TOKEN_CAN_WRITE: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       # fetch-depth: 0 gives React Doctor the full git history it needs to find the merge base with the target branch. Without it a shallow checkout has no merge base, so PR runs can't compare against the base and fall back to reporting every issue in the changed files (pre-existing ones included) instead of only the ones the PR introduced.
       - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
 
-      # Pinned to an exact release tag, like every other workflow here; a
-      # floating major tag can be moved upstream and would then run with the
-      # write permissions granted above.
-      - uses: millionco/react-doctor@v2.4.0
+      # Pinned to the commit the v2.4.0 release tag peels to, not to the tag
+      # itself: an exact tag can be moved upstream just like a floating major
+      # tag, and the action then runs with the write permissions granted above.
+      - uses: millionco/react-doctor@695e46eee203a5d1855020191aa7e9c010a1250e # v2.4.0
         with:
           # Pin the CLI the action downloads too, instead of "latest".
           version: "0.9.23"
-        # Advisory by default: React Doctor reports findings on every PR — a
-        # sticky summary comment, inline review comments, and a commit status
-        # with the health score — but never fails the check, so it won't red-X
-        # a teammate's PR on day one. When your team trusts the signal, graduate
-        # the gate: uncomment the block below and set blocking to "error" (fail
-        # on new error-severity findings) or "warning" (fail on any finding).
+          # Publish only when this run's GITHUB_TOKEN can write. A fork PR's
+          # pull_request run gets a read-only token, so GitHub downgrades the
+          # two write grants above and each publish call would fail with a
+          # warning. Fork PRs still get the scan; the action mirrors the report
+          # into the run's job summary.
+          comment: ${{ env.TOKEN_CAN_WRITE }}
+          review-comments: ${{ env.TOKEN_CAN_WRITE }}
+          commit-status: ${{ env.TOKEN_CAN_WRITE }}
+        # Advisory by default: React Doctor reports findings on every PR, but
+        # never fails the check, so it won't red-X a teammate's PR on day one.
+        # When your team trusts the signal, graduate the gate: uncomment the
+        # block below and set blocking to "error" (fail on new error-severity
+        # findings) or "warning" (fail on any finding).
         # Full reference: https://www.react.doctor/ci
         #
         # To upgrade: pick the new tags on https://github.com/millionco/react-doctor/tags
         # and https://www.npmjs.com/package/react-doctor, confirm they line up,
-        # and update both values plus the date in the header.
+        # then resolve the action tag to its commit SHA with
+        #   git ls-remote https://github.com/millionco/react-doctor.git 'refs/tags/vX.Y.Z^{}'
+        # and update that SHA, its trailing tag comment, the CLI version, and
+        # the date in the header.
         # with:
         #   blocking: error          # Gate level: "none" (advisory, the default) | "warning" | "error"
         #   scope: full              # On PRs, scan the whole project instead of just changed files
-        #   comment: false           # Disable the sticky PR summary comment
         #   comment-on-clean: false # Skip new comments for clean scans
-        #   review-comments: false   # Disable inline review comments on changed lines
-        #   commit-status: false     # Disable the commit status (score + counts, links to the run)
         #   directory: apps/web      # Scan a sub-directory (default: ".")
         #   project: "web,admin"     # In a monorepo, scan specific workspace project(s)

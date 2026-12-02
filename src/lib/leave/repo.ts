@@ -64,6 +64,34 @@ export async function listLeaveRequests(
   });
 }
 
+/**
+ * Jumlah cuti yang menunggu persetujuan, query agregat TANPA cap: KPI
+ * dashboard yang diturunkan dari listLeaveRequests (cap 500) salah saat
+ * permintaan > 500. Peran dan cakupan sama dengan listLeaveRequests tanpa
+ * filter employeeId; status dibaca dari state approval, dan baris tanpa state
+ * dihitung pending (persis pemetaan listLeaveRequests).
+ */
+export async function countPendingLeaves(
+  userId: string,
+  orgId: string,
+): Promise<number> {
+  await requireOrgRole(userId, orgId, "member");
+  const [row] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(leaveRequests)
+    .leftJoin(
+      approvalRequests,
+      eq(approvalRequests.id, leaveRequests.approvalId),
+    )
+    .where(
+      and(
+        eq(leaveRequests.orgId, orgId),
+        sql`coalesce(${approvalRequests.state}->>'status', 'pending') = 'pending'`,
+      ),
+    );
+  return row?.n ?? 0;
+}
+
 export async function getLeaveState(
   userId: string,
   orgId: string,

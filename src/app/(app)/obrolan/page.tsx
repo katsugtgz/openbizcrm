@@ -169,7 +169,7 @@ export default async function ObrolanPage({
                   href={`/obrolan?c=${c.id}`}
                   aria-current={isSelected ? "page" : undefined}
                   className={cn(
-                    "flex items-center gap-3 rounded-xl px-2.5 py-2.5 text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "flex items-center gap-3 rounded-xl px-2.5 py-2.5 text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                     isSelected
                       ? "bg-accent font-medium text-accent-foreground shadow-2xs dark:bg-secondary dark:ring-1 dark:ring-border-strong/70"
                       : "text-foreground/90 hover:bg-accent/55",

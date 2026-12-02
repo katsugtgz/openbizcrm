@@ -38,6 +38,7 @@ const PREVIEW_ROWS = [
 export function LandingProductPreview() {
   return (
     <div
+      role="img"
       aria-label="Pratinjau antarmuka OpenBizCRM"
       className="mt-8 w-full max-w-5xl rounded-3xl border border-border bg-card/95 p-2.5 text-left shadow-elevation-high sm:p-3.5"
     >

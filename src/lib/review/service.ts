@@ -842,12 +842,17 @@ export async function createAnnouncement(
   return row;
 }
 
-export async function listAnnouncements(orgId: string) {
-  return db
+export async function listAnnouncements(
+  orgId: string,
+  opts?: { limit?: number },
+) {
+  const query = db
     .select()
     .from(announcements)
     .where(eq(announcements.orgId, orgId))
     .orderBy(desc(announcements.createdAt));
+  // Tanpa limit: seluruh riwayat, seperti sebelum opsi ini ada.
+  return opts?.limit === undefined ? query : query.limit(opts.limit);
 }
 
 export async function listResponsesForPeriod(orgId: string, periodId: string) {

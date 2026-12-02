@@ -1,28 +1,40 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
+import type { SensorContext } from "@dnd-kit/core";
 
 /**
- * Papan deal: total nilai per tahap dan letak fokus setelah kartu dipindah.
- * dnd-kit diganti tiruan yang hanya menyerahkan event drag ke komponen, dan
- * server action diganti spy.
+ * Papan deal: total nilai per tahap, letak fokus setelah kartu dipindah, dan
+ * gerak keyboard. dnd-kit diganti tiruan yang hanya menyerahkan event drag ke
+ * komponen (overlay merender isinya), dan server action diganti spy.
  */
+type DragStart = (event: { active: { id: string } }) => void;
 type DragEnd = (event: {
   active: { id: string };
   over: { id: string };
 }) => void;
 const dnd = vi.hoisted(() => ({
-  handlers: null as null | { onDragEnd: DragEnd },
+  handlers: null as null | {
+    onDragStart: DragStart;
+    onDragEnd: DragEnd;
+    onDragCancel: DragStart;
+  },
 }));
 
 vi.mock("@dnd-kit/core", async () => {
   const { createElement } = await import("react");
   return {
-    DndContext: (props: { children: unknown; onDragEnd: DragEnd }) => {
+    DndContext: (props: {
+      children: unknown;
+      onDragStart: DragStart;
+      onDragEnd: DragEnd;
+      onDragCancel: DragStart;
+    }) => {
       dnd.handlers = props;
       return createElement("div", null, props.children as never);
     },
-    DragOverlay: () => null,
+    DragOverlay: ({ children }: { children: unknown }) =>
+      createElement("div", null, children as never),
     KeyboardSensor: class {},
     PointerSensor: class {},
     useSensor: () => ({}),
@@ -46,6 +58,7 @@ vi.mock("@/app/(app)/crm/actions", () => ({
 
 import { moveDealAction } from "@/app/(app)/crm/actions";
 import { DealBoard } from "@/app/(app)/crm/deal-board";
+import { stageJumpCoordinateGetter } from "@/app/(app)/crm/stage-jump";
 
 type Deal = ComponentProps<typeof DealBoard>["deals"][number];
 type Stage = ComponentProps<typeof DealBoard>["stages"][number];
@@ -117,5 +130,69 @@ describe("deal board", () => {
       <DealBoard stages={STAGES} deals={[deal("d1", "s2", 1_000_000)]} />,
     );
     expect(gripOf("d1")).toHaveFocus();
+  });
+
+  it("Escape during a drag hides the lifted card", () => {
+    render(<DealBoard stages={STAGES} deals={[deal("d1", "s1", 1_000_000)]} />);
+    act(() => dnd.handlers!.onDragStart({ active: { id: "d1" } }));
+    // Kartu terangkat tampil di overlay di samping kartu aslinya.
+    expect(screen.getAllByText("Ekspansi d1")).toHaveLength(2);
+
+    act(() => dnd.handlers!.onDragCancel({ active: { id: "d1" } }));
+    expect(screen.getAllByText("Ekspansi d1")).toHaveLength(1);
+  });
+});
+
+// Papan uji: tiga kolom berjejer, tiap kolom 258 px di kanan kolom
+// sebelumnya. Kartu d1 bersandar 10 px masuk ke dalam kolom tempat ia
+// berada.
+const THREE_STAGES = ["s1", "s2", "s3"].map((id) => stage(id, `Tahap ${id}`));
+const CARD_AT: Record<string, { x: number; y: number }> = {
+  s1: { x: 110, y: 210 },
+  s2: { x: 368, y: 210 },
+  s3: { x: 626, y: 210 },
+};
+
+function press(code: string, stageId: string) {
+  const event = { code, preventDefault: vi.fn() } as unknown as KeyboardEvent;
+  const coordinates = stageJumpCoordinateGetter(THREE_STAGES.map((s) => s.id))(
+    event,
+    {
+      active: "d1",
+      currentCoordinates: CARD_AT[stageId],
+      context: {
+        over: { id: stageId },
+        droppableRects: new Map(
+          THREE_STAGES.map((s, i) => [s.id, { left: 100 + 258 * i, top: 200 }]),
+        ),
+      } as unknown as SensorContext,
+    },
+  );
+  return { coordinates, event };
+}
+
+describe("keyboard stage jump", () => {
+  it.each([
+    ["ArrowRight", "s1", { x: 368, y: 210 }],
+    ["ArrowDown", "s1", { x: 368, y: 210 }],
+    ["ArrowLeft", "s2", { x: 110, y: 210 }],
+    ["ArrowUp", "s2", { x: 110, y: 210 }],
+  ])(
+    "%s moves the card in %s onto the neighbouring stage column",
+    (code, stageId, expected) => {
+      expect(press(code, stageId).coordinates).toEqual(expected);
+    },
+  );
+
+  it.each([
+    ["ArrowLeft", "s1"],
+    ["ArrowUp", "s1"],
+    ["ArrowRight", "s3"],
+    ["ArrowDown", "s3"],
+  ])("%s on the edge column %s keeps the card where it is", (code, stageId) => {
+    const { coordinates, event } = press(code, stageId);
+    expect(coordinates).toBeUndefined();
+    // Panah tetap dicegah: halaman tidak boleh ikut menggulir saat drag.
+    expect(event.preventDefault).toHaveBeenCalled();
   });
 });

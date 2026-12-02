@@ -96,7 +96,7 @@ async function AkuntansiOverview({
         <StatCard
           label="Ekuitas + Laba"
           value={formatIDR(pick("equity") + laba)}
-          sublabel="Modal plus laba tahun berjalan"
+          sublabel="Modal plus laba sejak awal pembukuan"
           icon={Scale}
           tone="purple"
           href="/akuntansi/laporan"
@@ -154,14 +154,18 @@ async function AkuntansiOverview({
                         {a.code}
                       </TableCell>
                       <TableCell className="whitespace-normal font-medium text-foreground sm:whitespace-nowrap">
+                        {/* Di layar sempit nama akun adalah satu-satunya tautan;
+                            di sm ke atas namanya teks biasa dan tombol "Lihat"
+                            tautannya, supaya papan ketik berhenti sekali per
+                            baris. */}
                         <Link
                           href={`/akuntansi/buku-besar?account=${a.id}`}
-                          className="group inline-flex flex-col gap-1 rounded-xs transition-colors hover:text-brand-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:block"
+                          className="group inline-flex flex-col gap-1 rounded-xs transition-colors hover:text-brand-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:hidden"
                         >
                           <span className="inline-flex items-center gap-1 group-hover:underline">
                             {a.name}
                             <ChevronRight
-                              className="size-3.5 shrink-0 text-muted-foreground/70 sm:hidden"
+                              className="size-3.5 shrink-0 text-muted-foreground/70"
                               aria-hidden="true"
                             />
                           </span>
@@ -178,6 +182,7 @@ async function AkuntansiOverview({
                             </Badge>
                           </span>
                         </Link>
+                        <span className="hidden sm:inline">{a.name}</span>
                       </TableCell>
                       <TableCell className="hidden sm:table-cell">
                         <Badge variant={meta.variant} dot>

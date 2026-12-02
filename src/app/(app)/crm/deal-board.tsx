@@ -20,6 +20,7 @@ import type { CrmDeal, CrmStage } from "@/lib/repos/crm-repo";
 import { formatIDR, formatIDRTotal } from "@/lib/money";
 import { Badge } from "@/components/ui/badge";
 import { closeDealAction, moveDealAction } from "./actions";
+import { stageJumpCoordinateGetter } from "./stage-jump";
 import { cn } from "cn";
 
 function normStageName(name: string): string {
@@ -196,9 +197,13 @@ export function DealBoard({
 }) {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const coordinateGetter = useMemo(
+    () => stageJumpCoordinateGetter(stages.map((s) => s.id)),
+    [stages],
+  );
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(KeyboardSensor, {}),
+    useSensor(KeyboardSensor, { coordinateGetter }),
   );
 
   const byStage = useMemo(() => {
@@ -292,6 +297,7 @@ export function DealBoard({
       sensors={sensors}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
+      onDragCancel={() => setActiveId(null)}
       accessibility={{
         screenReaderInstructions: {
           draggable:

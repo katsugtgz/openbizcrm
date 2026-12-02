@@ -15,7 +15,7 @@ import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
 import { jakartaDateISO } from "@/lib/attendance/rules";
 import { assertProjectInOrg, TASK_TITLE_MAX } from "@/lib/tasks/service";
-import { recordAudit } from "@/lib/repos/audit-repo";
+import { recordAuditBatch } from "@/lib/repos/audit-repo";
 import {
   createProject,
   updateProject,
@@ -346,21 +346,21 @@ export async function generateTodayAction(
           createdRows.push({ id: row.id, title: row.title });
         }
       }
-    });
-    // Satu baris audit per task baru; tulisan ini saling bebas, jadi dikirim
-    // bersamaan.
-    await Promise.all(
-      createdRows.map((row) =>
-        recordAudit({
+      // Satu baris audit per task baru, ditulis DI DALAM transaksi: kalau
+      // audit gagal, task harian yang baru dibuat ikut rollback — tidak ada
+      // task tersimpan tanpa audit.
+      await recordAuditBatch(
+        createdRows.map((row) => ({
           orgId,
           userId,
           action: "task.create",
           entity: "task",
           entityId: row.id,
           metadata: { projectId, title: row.title, daily: true },
-        }),
-      ),
-    );
+        })),
+        tx,
+      );
+    });
     revalidatePath(`/proyek/${projectId}`);
     return { ok: true, created };
   } catch (error) {

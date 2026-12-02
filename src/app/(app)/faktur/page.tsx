@@ -5,6 +5,7 @@ import { CheckCircle2, Clock3, Receipt } from "lucide-react";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
+import { invoiceStatusMeta } from "@/lib/invoicing/labels";
 import { getInvoiceStats, listInvoices } from "@/lib/invoicing/service";
 import { listCompanies } from "@/lib/repos/crm-repo";
 import { jakartaDateISO } from "@/lib/attendance/rules";
@@ -32,20 +33,6 @@ import {
 import { NewInvoiceDialog } from "./new-invoice-dialog";
 
 export const metadata = { title: "Faktur" };
-
-const STATUS_META: Record<
-  string,
-  {
-    label: string;
-    variant: "neutral" | "info" | "success" | "destructive" | "outline";
-  }
-> = {
-  draft: { label: "Draf", variant: "neutral" },
-  sent: { label: "Terkirim", variant: "info" },
-  paid: { label: "Lunas", variant: "success" },
-  overdue: { label: "Jatuh Tempo", variant: "destructive" },
-  cancelled: { label: "Batal", variant: "outline" },
-};
 
 async function InvoiceTable({
   orgId,
@@ -126,10 +113,7 @@ async function InvoiceTable({
               </TableHeader>
               <TableBody>
                 {invoices.map((inv) => {
-                  const s = STATUS_META[inv.status] ?? {
-                    label: inv.status,
-                    variant: "outline" as const,
-                  };
+                  const s = invoiceStatusMeta(inv.status);
                   return (
                     <TableRow key={inv.id}>
                       <TableCell className="px-2.5 whitespace-normal sm:px-3.5 md:whitespace-nowrap">

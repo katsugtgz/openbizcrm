@@ -1,33 +1,36 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("./service", () => ({
-  enqueueWhatsappMessage: vi.fn(
-    async (_u: string, _o: string, input: { phone: string; message: string }) => ({
-      id: `row-${input.phone}`,
-      orgId: _o,
-      phone: input.phone,
-      message: input.message,
-      status: "queued",
-      attempts: 0,
-      lastError: null,
-      sentAt: null,
-      claimedAt: null,
-      createdAt: new Date(),
-    }),
+  // Jalur per-pesan (satu transaksi per baris). sendBlast tidak boleh
+  // memakainya lagi; mock ini ada agar itu bisa dipastikan.
+  enqueueWhatsappMessage: vi.fn(),
+  enqueueWhatsappBatch: vi.fn(
+    async (
+      _u: string,
+      _o: string,
+      items: ReadonlyArray<{ phone: string; message: string }>,
+    ) =>
+      items.map((item) => ({
+        id: `row-${item.phone}`,
+        orgId: _o,
+        phone: item.phone,
+        message: item.message,
+        status: "queued" as const,
+        attempts: 0,
+        lastError: null,
+        sentAt: null,
+        claimedAt: null,
+        createdAt: new Date(),
+      })),
   ),
   maskPhone: vi.fn((p: string) => `masked(${p})`),
-}));
-
-vi.mock("@/lib/repos/audit-repo", () => ({
-  recordAudit: vi.fn(async () => ({})),
 }));
 
 vi.mock("@/lib/org-scope", () => ({
   requireOrgRole: vi.fn(async () => ({ role: "admin" as const })),
 }));
 
-import { enqueueWhatsappMessage } from "./service";
-import { recordAudit } from "@/lib/repos/audit-repo";
+import { enqueueWhatsappBatch, enqueueWhatsappMessage } from "./service";
 import {
   BLAST_AUDIT_PHONE_SAMPLE,
   BLAST_DEFAULT_RATE_PER_MINUTE,
@@ -84,7 +87,7 @@ describe("maskedPhoneSample (pure)", () => {
 });
 
 describe("sendBlast (mocked service)", () => {
-  it("enqueue FIFO semua penerima + audit samar", async () => {
+  it("antre semua penerima dalam SATU panggilan batch, urut, dengan audit blast", async () => {
     const res = await sendBlast("u", "o", {
       recipients: [{ phone: "+6281" }, { phone: "+6282" }],
       message: " Promo! ",
@@ -95,21 +98,45 @@ describe("sendBlast (mocked service)", () => {
       ratePerMinute: BLAST_DEFAULT_RATE_PER_MINUTE,
       intervalMs: 3000,
     });
-    expect(enqueueWhatsappMessage).toHaveBeenCalledTimes(2);
-    // Pesan di-trim sebelum antre.
-    expect(vi.mocked(enqueueWhatsappMessage).mock.calls[0]?.[2]).toEqual({
-      phone: "+6281",
-      message: "Promo!",
-    });
-    expect(vi.mocked(recordAudit).mock.calls[0]?.[0]).toMatchObject({
-      action: "whatsapp.blast.send",
-      metadata: {
-        count: 2,
-        ratePerMinute: BLAST_DEFAULT_RATE_PER_MINUTE,
-        intervalMs: 3000,
-        phones: ["masked(+6281)", "masked(+6282)"],
-      },
-    });
+    // Satu transaksi untuk semua penerima; urutan daftar = urutan antrean.
+    // Audit blast ikut di dalam transaksi yang sama.
+    expect(vi.mocked(enqueueWhatsappBatch).mock.calls).toEqual([
+      [
+        "u",
+        "o",
+        [
+          { phone: "+6281", message: "Promo!" },
+          { phone: "+6282", message: "Promo!" },
+        ],
+        {
+          action: "whatsapp.blast.send",
+          metadata: {
+            count: 2,
+            ratePerMinute: BLAST_DEFAULT_RATE_PER_MINUTE,
+            intervalMs: 3000,
+            phones: ["masked(+6281)", "masked(+6282)"],
+          },
+        },
+      ],
+    ]);
+    // Jalur per-pesan (satu transaksi per penerima) sudah tidak dipakai.
+    expect(enqueueWhatsappMessage).not.toHaveBeenCalled();
+  });
+
+  it("kegagalan batch: error diteruskan, tidak ada antrean per-pesan", async () => {
+    vi.mocked(enqueueWhatsappBatch).mockRejectedValueOnce(
+      new Error(
+        "Sesi WhatsApp belum tersambung — hubungkan dulu sebelum mengirim.",
+      ),
+    );
+    await expect(
+      sendBlast("u", "o", {
+        recipients: [{ phone: "+6281" }, { phone: "+6282" }],
+        message: "Promo!",
+      }),
+    ).rejects.toThrow("belum tersambung");
+    expect(enqueueWhatsappBatch).toHaveBeenCalledTimes(1);
+    expect(enqueueWhatsappMessage).not.toHaveBeenCalled();
   });
 
   it("menolak: pesan kosong, penerima kosong, over-cap, laju invalid", async () => {
@@ -134,7 +161,7 @@ describe("sendBlast (mocked service)", () => {
         ratePerMinute: 0,
       }),
     ).rejects.toThrow("> 0");
+    expect(enqueueWhatsappBatch).not.toHaveBeenCalled();
     expect(enqueueWhatsappMessage).not.toHaveBeenCalled();
-    expect(recordAudit).not.toHaveBeenCalled();
   });
 });

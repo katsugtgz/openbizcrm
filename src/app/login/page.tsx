@@ -22,6 +22,13 @@ import {
 } from "@/components/ui/card";
 import { isWorkosConfigured } from "@/lib/auth/config";
 
+/**
+ * Mode demo lokal (AUTH_FAKE=1 di luar produksi): siapa pun bisa masuk tanpa
+ * kata sandi, jadi teks di halaman tidak boleh menjanjikan sesi terenkripsi.
+ */
+const fakeMode =
+  process.env.AUTH_FAKE === "1" && process.env.NODE_ENV !== "production";
+
 /** Dev fixture list — same identities as src/db/seed.ts (server allowlist). */
 const SEED_USERS = [
   {
@@ -68,8 +75,6 @@ async function WorkosSignIn() {
 
 /** Runtime-only session gate; inside the Suspense hole with the sign-in UI. */
 async function SignInBody() {
-  const fakeMode =
-    process.env.AUTH_FAKE === "1" && process.env.NODE_ENV !== "production";
   if (!fakeMode && isWorkosConfigured()) {
     if (await session.getSession()) redirect("/dashboard");
   }
@@ -116,6 +121,7 @@ async function SignInBody() {
               >
                 <span className="flex min-w-0 items-center gap-3">
                   <span
+                    aria-hidden="true"
                     className={`flex size-9 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${user.avatarTone}`}
                   >
                     {user.initials}
@@ -211,7 +217,9 @@ export default function LoginPage() {
             className="size-3.5 text-brand-text"
             aria-hidden="true"
           />
-          Sesi terenkripsi &amp; data tersimpan di server organisasi Anda.
+          {fakeMode
+            ? "Mode demo: siapa pun bisa masuk tanpa kata sandi. Jangan pakai data asli."
+            : "Sesi Anda terlindungi dan data dikelola dengan aman oleh OpenBizCRM."}
         </p>
       </main>
     </div>

@@ -165,6 +165,50 @@ export interface EnqueueOutboxInput {
   message: string;
 }
 
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * Kunci antrean org (advisory lock) lalu baca sesinya FOR UPDATE. Semua
+ * penulis antrean lewat sini, jadi transisi disconnect konkuren tidak bisa
+ * commit di antara cek `connected` dan insert (P1). Sesi dibuat lazy di tx
+ * yang sama.
+ */
+async function lockConnectedSession(tx: Tx, orgId: string): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtext(${`wa:${orgId}`}))`,
+  );
+  let [session] = await tx
+    .select()
+    .from(whatsappSessions)
+    .where(eq(whatsappSessions.orgId, orgId))
+    .limit(1)
+    .for("update");
+  if (!session) {
+    // Lazy-create di tx yang sama; konflik konkuren -> re-read (P2).
+    const [created] = await tx
+      .insert(whatsappSessions)
+      .values({ orgId })
+      .onConflictDoNothing({ target: whatsappSessions.orgId })
+      .returning();
+    if (created) {
+      session = created;
+    } else {
+      const [raced] = await tx
+        .select()
+        .from(whatsappSessions)
+        .where(eq(whatsappSessions.orgId, orgId))
+        .limit(1);
+      if (!raced) throw new NotFoundError("Sesi WhatsApp tidak ditemukan.");
+      session = raced;
+    }
+  }
+  if (session.status !== "connected") {
+    throw new Error(
+      "Sesi WhatsApp belum tersambung — hubungkan dulu sebelum mengirim.",
+    );
+  }
+}
+
 /** Antrekan kiriman WA; hanya saat sesi connected. */
 export async function enqueueWhatsappMessage(
   userId: string,
@@ -176,41 +220,7 @@ export async function enqueueWhatsappMessage(
     throw new Error("Nomor dan isi pesan wajib diisi.");
   }
   return db.transaction(async (tx) => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`wa:${orgId}`}))`,
-    );
-    // Validasi sesi DI DALAM tx ber-lock (P1): transisi disconnect konkuren
-    // tidak bisa commit di antara cek dan insert.
-    let [session] = await tx
-      .select()
-      .from(whatsappSessions)
-      .where(eq(whatsappSessions.orgId, orgId))
-      .limit(1)
-      .for("update");
-    if (!session) {
-      // Lazy-create di tx yang sama; konflik konkuren -> re-read (P2).
-      const [created] = await tx
-        .insert(whatsappSessions)
-        .values({ orgId })
-        .onConflictDoNothing({ target: whatsappSessions.orgId })
-        .returning();
-      if (created) {
-        session = created;
-      } else {
-        const [raced] = await tx
-          .select()
-          .from(whatsappSessions)
-          .where(eq(whatsappSessions.orgId, orgId))
-          .limit(1);
-        if (!raced) throw new NotFoundError("Sesi WhatsApp tidak ditemukan.");
-        session = raced;
-      }
-    }
-    if (session.status !== "connected") {
-      throw new Error(
-        "Sesi WhatsApp belum tersambung — hubungkan dulu sebelum mengirim.",
-      );
-    }
+    await lockConnectedSession(tx, orgId);
     const [row] = await tx
       .insert(whatsappOutbox)
       .values({
@@ -232,6 +242,71 @@ export async function enqueueWhatsappMessage(
       tx,
     );
     return row;
+  });
+}
+
+/** Audit untuk satu batch: satu baris audit untuk seluruh batch. */
+export interface WhatsappBatchAudit {
+  action: string;
+  metadata: Record<string, unknown>;
+}
+
+/**
+ * Antrekan banyak kiriman sekaligus dalam SATU transaksi (blast): satu
+ * advisory lock, satu cek sesi, satu INSERT multi-baris, satu baris audit.
+ * Semua baris masuk atau tidak sama sekali — kegagalan di langkah mana pun
+ * (item tidak valid, sesi belum connected, audit gagal) tidak meninggalkan
+ * antrean setengah jadi.
+ *
+ * FIFO: `createdAt` tiap baris naik 1 mikrodetik sesuai urutan `items`,
+ * dihitung dari jam DB seperti baris jalur tunggal. Worker menguras ORDER
+ * BY created_at, jadi batch terkirim sesuai urutan daftar dan antrean lain
+ * yang masuk sebelum/sesudahnya tetap di posisinya. Baris hasil mengikuti
+ * urutan `items`.
+ */
+export async function enqueueWhatsappBatch(
+  userId: string,
+  orgId: string,
+  items: readonly EnqueueOutboxInput[],
+  audit: WhatsappBatchAudit,
+): Promise<WhatsappOutboxRow[]> {
+  await requireOrgRole(userId, orgId, "member");
+  if (items.length === 0) throw new Error("Daftar kiriman batch kosong.");
+  items.forEach(({ phone, message }, idx) => {
+    if (!phone.trim() || !message.trim()) {
+      throw new Error(
+        `Nomor dan isi pesan wajib diisi (kiriman ke-${idx + 1}).`,
+      );
+    }
+  });
+  return db.transaction(async (tx) => {
+    await lockConnectedSession(tx, orgId);
+    const rows = await tx
+      .insert(whatsappOutbox)
+      .values(
+        items.map(({ phone, message }, idx) => ({
+          orgId,
+          phone: phone.trim(),
+          message,
+          status: "queued" as const,
+          // Tanpa ini seluruh batch ber-timestamp sama (satu pernyataan =
+          // satu now()) dan urutan kirim jadi tidak tentu.
+          createdAt: sql`now() + ${idx} * interval '1 microsecond'`,
+        })),
+      )
+      .returning();
+    await recordAudit(
+      {
+        orgId,
+        userId,
+        action: audit.action,
+        entity: "whatsapp_outbox",
+        entityId: null,
+        metadata: audit.metadata,
+      },
+      tx,
+    );
+    return rows;
   });
 }
 

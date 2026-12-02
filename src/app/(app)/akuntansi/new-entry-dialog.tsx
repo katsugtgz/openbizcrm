@@ -5,7 +5,7 @@ import { useTransition } from "react";
 import { toast } from "sonner";
 import { validateEntry } from "@/lib/accounting/engine";
 import { jakartaDateISO } from "@/lib/attendance/rules";
-import { formatIDR } from "@/lib/money";
+import { formatIDRTotal } from "@/lib/money";
 import { useOpenTimeValue } from "@/hooks/use-open-time-value";
 import { Button } from "@/components/ui/button";
 import {
@@ -217,17 +217,11 @@ export function NewEntryDialog({
           >
             <p className="flex justify-between tabular-nums">
               <span>Total debit</span>
-              <span>
-                {Number.isSafeInteger(totalDebit) ? formatIDR(totalDebit) : "—"}
-              </span>
+              <span>{formatIDRTotal(totalDebit)}</span>
             </p>
             <p className="flex justify-between tabular-nums">
               <span>Total kredit</span>
-              <span>
-                {Number.isSafeInteger(totalCredit)
-                  ? formatIDR(totalCredit)
-                  : "—"}
-              </span>
+              <span>{formatIDRTotal(totalCredit)}</span>
             </p>
             <p
               className={

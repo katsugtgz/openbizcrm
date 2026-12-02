@@ -4,6 +4,7 @@ import {
   desc,
   eq,
   gte,
+  inArray,
   isNotNull,
   lte,
   ne,
@@ -232,6 +233,30 @@ export async function listEmployees(
     .where(eq(employees.orgId, orgId))
     .orderBy(employees.employeeNo)
     .limit(limit);
+}
+
+export interface EmployeeStats {
+  total: number;
+  active: number;
+  /** Resign atau ditangguhkan. */
+  inactive: number;
+}
+
+/**
+ * Jumlah karyawan seluruh org, SATU query agregat TANPA cap: kartu statistik
+ * yang diturunkan dari listEmployees (cap 500) salah saat karyawan > 500.
+ */
+export async function getEmployeeStats(orgId: string): Promise<EmployeeStats> {
+  const [row] = await db
+    .select({
+      total: sql<number>`count(*)::int`,
+      active: sql<number>`count(*) filter (where ${employees.status} = 'active')::int`,
+    })
+    .from(employees)
+    .where(eq(employees.orgId, orgId));
+  const total = row?.total ?? 0;
+  const active = row?.active ?? 0;
+  return { total, active, inactive: total - active };
 }
 
 export interface PayrollStaffRow {
@@ -567,6 +592,31 @@ export async function listAttendances(
     .where(and(...conds))
     .orderBy(asc(attendances.date), asc(attendances.employeeId))
     .limit(MAX_ATTENDANCE_ROWS);
+}
+
+/** Status presensi yang dihitung hadir: tepat waktu, terlambat, atau WFH. */
+const PRESENT_STATUSES = ["ontime", "late", "wfh"] as const;
+
+/**
+ * Jumlah karyawan hadir pada satu tanggal ("YYYY-MM-DD"), query agregat TANPA
+ * cap: daftar presensi dibatasi MAX_ATTENDANCE_ROWS, jadi menghitung dari
+ * daftar itu salah saat baris harian melewati batas.
+ */
+export async function countPresentToday(
+  orgId: string,
+  today: string,
+): Promise<number> {
+  const [row] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(attendances)
+    .where(
+      and(
+        eq(attendances.orgId, orgId),
+        eq(attendances.date, today),
+        inArray(attendances.status, [...PRESENT_STATUSES]),
+      ),
+    );
+  return row?.n ?? 0;
 }
 
 export async function markAttendance(

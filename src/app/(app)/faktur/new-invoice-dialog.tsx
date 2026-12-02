@@ -79,13 +79,19 @@ export function NewInvoiceDialog({
         incomplete = true;
         continue;
       }
+      const qty = Number(it.qty);
+      // Qty kosong, 0, negatif, atau pecahan berarti item belum lengkap — bukan
+      // total yang terlalu besar, jadi jangan sampai ke pesan "batas aman".
+      if (!Number.isInteger(qty) || qty <= 0) {
+        ok = false;
+        incomplete = true;
+        continue;
+      }
       try {
-        subtotal += computeLineTotals(
-          Number(it.qty),
-          Number(it.unitPrice),
-          0,
-        ).lineTotal;
+        subtotal += computeLineTotals(qty, Number(it.unitPrice), 0).lineTotal;
       } catch {
+        // Kelebihan angka: harga satuan, qty di atas batas kolom DB, atau
+        // qty × harga — pesan "batas aman" memang untuk ini.
         ok = false;
       }
     }
@@ -177,7 +183,7 @@ export function NewInvoiceDialog({
       <DialogTrigger asChild>
         <Button>Faktur Baru</Button>
       </DialogTrigger>
-      <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent className="sm:max-w-2xl">
         <form onSubmit={submit} className="space-y-4">
           <DialogHeader>
             <DialogTitle>Faktur Baru</DialogTitle>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -54,16 +54,20 @@ export function RunPayrollDialog({
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const openedAt = useOpenTimeValue(serverNow, () => Date.now());
+  // Naik setiap kali dialog dibuka atau ditutup. Jawaban aksi dari sesi yang
+  // sudah lewat diabaikan, supaya preview/error lama tidak muncul di sesi baru
+  // (dialog ditutup lalu dibuka lagi sementara aksi masih berjalan).
+  const sessionRef = useRef(0);
   const now = new Date(openedAt.value);
 
-  // Batal/X/Escape lewat jalur yang sama, jadi preview dan error ikut dibersihkan.
+  // Batal/X/Escape/sukses lewat jalur yang sama, jadi preview dan error ikut
+  // dibersihkan setiap kali dialog berpindah keadaan.
   function handleOpenChange(next: boolean) {
     setOpen(next);
     openedAt.onOpen(next);
-    if (!next) {
-      setPreview(null);
-      setError(null);
-    }
+    sessionRef.current++;
+    setPreview(null);
+    setError(null);
   }
 
   // onSubmit + preventDefault (bukan form action): React 19 me-reset input
@@ -75,25 +79,33 @@ export function RunPayrollDialog({
     const formData = new FormData(e.currentTarget);
     setError(null);
     setPreview(null);
+    const session = sessionRef.current;
     startTransition(async () => {
       const result = await previewPayrollAction(formData);
+      if (session !== sessionRef.current) return;
       if (result.ok) setPreview(result.preview);
       else setError(result.error);
     });
   }
 
   function run(formData: FormData) {
+    const session = sessionRef.current;
     startTransition(async () => {
       const result = await runPayrollAction(formData);
       if (!result.ok) {
         // Dialog tetap terbuka supaya pesan error (yang ada di dalam dialog) terlihat.
-        setError(result.error);
-        setPreview(null);
         // Toast juga: dialog bisa saja sudah ditutup pengguna saat run masih berjalan.
         toast.error(result.error);
+        // Pesan di dalam dialog hanya untuk sesi yang masih berjalan; kalau tidak,
+        // alertnya menunggu di pembukaan berikutnya.
+        if (session !== sessionRef.current) return;
+        setError(result.error);
+        setPreview(null);
         return;
       }
-      // Sukses: server action redirect -> toast via searchParams.
+      // Tutup dulu supaya Konfirmasi hilang sebelum halaman berpindah: selama
+      // perpindahan tombolnya bisa ditekan lagi dan run kedua gagal "sudah ada".
+      handleOpenChange(false);
       window.location.href = result.redirectTo;
     });
   }

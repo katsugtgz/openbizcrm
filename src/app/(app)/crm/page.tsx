@@ -7,6 +7,7 @@ import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
 import {
+  CRM_LIST_DEFAULT_LIMIT,
   countDealsByCompany,
   getOrCreateDefaultPipeline,
   listCompanies,
@@ -32,7 +33,12 @@ async function Board({
   companyId?: string;
 }) {
   await requireOrgRole(userId, orgId, "member");
-  const companies = await listCompanies(orgId);
+  // Hitungan chip dari agregat seluruh org (tanpa cap 500 baris listDeals);
+  // kedua bacaan hanya butuh orgId, jadi berjalan bersamaan.
+  const [companies, dealCountByCompany] = await Promise.all([
+    listCompanies(orgId),
+    countDealsByCompany(orgId),
+  ]);
   if (companies.length === 0) {
     return (
       <Card>
@@ -52,8 +58,6 @@ async function Board({
     );
   }
 
-  // Hitungan chip dari agregat seluruh org; listDeals dibatasi 500 baris.
-  const dealCountByCompany = await countDealsByCompany(orgId);
   const companyWithDeals = companies.find(
     (c) => (dealCountByCompany.get(c.id) ?? 0) > 0,
   );
@@ -66,7 +70,11 @@ async function Board({
     activeCompanyId,
     { userId },
   );
-  const deals = await listDeals(orgId, pipeline.id);
+  // Probe +1 (pola crm/perusahaan): tepat 500 = lengkap. Chip di atas
+  // menghitung seluruh deal, kartu papan dibatasi 500 baris.
+  const rows = await listDeals(orgId, pipeline.id, CRM_LIST_DEFAULT_LIMIT + 1);
+  const truncated = rows.length > CRM_LIST_DEFAULT_LIMIT;
+  const deals = rows.slice(0, CRM_LIST_DEFAULT_LIMIT);
   const companyName = new Map(companies.map((c) => [c.id, c.name]));
   const boardDeals = deals.map((d) => ({
     ...d,
@@ -108,6 +116,13 @@ async function Board({
           kalah
         </p>
       </div>
+
+      {truncated && (
+        <p className="text-xs text-muted-foreground">
+          Menampilkan {CRM_LIST_DEFAULT_LIMIT} deal pertama (batas baca) —
+          paginasi menyusul.
+        </p>
+      )}
 
       <DealBoard stages={stages} deals={boardDeals} />
     </div>

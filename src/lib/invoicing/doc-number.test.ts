@@ -61,6 +61,19 @@ describe("nextDocNumber — allowlist identifier (tabel, kolom)", () => {
     expect(rendered(queries[0]).sql).toContain("sale_number");
   });
 
+  // POS checkout memakai fungsi ini: nomor struk = pad 3 digit sampai 999,
+  // lalu tetap unik tanpa dipotong — sama seperti query inline lamanya.
+  it.each([
+    [41, "SLS-042"],
+    [998, "SLS-999"],
+    [999, "SLS-1000"],
+  ])("pos_sales: maxseq %i => %s", async (maxseq, expected) => {
+    const { exec } = fakeExec(maxseq);
+    await expect(
+      nextDocNumber(exec, "org-1", "pos_sales", "SLS"),
+    ).resolves.toBe(expected);
+  });
+
   it.each([
     "pg_class",
     "constructor",

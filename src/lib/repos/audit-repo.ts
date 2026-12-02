@@ -57,6 +57,62 @@ export async function recordAudit(
   return log;
 }
 
+/**
+ * Beberapa baris audit dari satu aksi (satu org, satu user) dalam SATU
+ * insert multi-baris: cek membership sekali, satu round trip, dan
+ * createdAt eksplisit naik berurutan sesuai urutan input — riwayat yang
+ * diurutkan createdAt tidak lagi seri kalau baris ditulis bersamaan.
+ * Pemanggil di dalam transaksi wajib pass tx agar batch ikut atomic.
+ * Input kosong = tanpa query.
+ */
+export async function recordAuditBatch(
+  inputs: Parameters<typeof recordAudit>[0][],
+  exec: Tx | typeof db = db,
+): Promise<AuditLog[]> {
+  const [first] = inputs;
+  if (!first) return [];
+  const { orgId, userId } = first;
+  // Membership dicek satu kali untuk satu pasangan org + user; batch campur
+  // akan lolos tanpa cek untuk baris lainnya.
+  if (
+    inputs.some((input) => input.orgId !== orgId || input.userId !== userId)
+  ) {
+    throw new OrgScopeError(
+      "NO_MEMBERSHIP",
+      "Satu batch audit wajib satu organisasi dan satu pengguna.",
+    );
+  }
+  // Alasan cek sama dengan recordAudit: user yang dicatat benar anggota org.
+  const [membership] = await exec
+    .select({ id: orgMemberships.id })
+    .from(orgMemberships)
+    .where(
+      and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.userId, userId)),
+    )
+    .limit(1);
+  if (!membership) {
+    throw new OrgScopeError(
+      "NO_MEMBERSHIP",
+      "Pengguna bukan anggota organisasi ini.",
+    );
+  }
+  const baseMs = Date.now();
+  return exec
+    .insert(auditLogs)
+    .values(
+      inputs.map((input, i) => ({
+        orgId: input.orgId,
+        userId: input.userId,
+        action: input.action,
+        entity: input.entity ?? null,
+        entityId: input.entityId ?? null,
+        metadata: input.metadata ?? null,
+        createdAt: new Date(baseMs + i),
+      })),
+    )
+    .returning();
+}
+
 export type AuditTx = Tx;
 
 export async function listAuditLogs(

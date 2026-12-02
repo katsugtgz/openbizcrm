@@ -40,6 +40,15 @@ export async function listProjects(orgId: string): Promise<Project[]> {
     .orderBy(asc(projects.code));
 }
 
+/** Jumlah proyek berstatus "active" di org, query agregat tanpa memuat baris. */
+export async function countActiveProjects(orgId: string): Promise<number> {
+  const [row] = await db
+    .select({ n: count() })
+    .from(projects)
+    .where(and(eq(projects.orgId, orgId), eq(projects.status, "active")));
+  return Number(row?.n ?? 0);
+}
+
 export async function getProject(
   orgId: string,
   projectId: string,

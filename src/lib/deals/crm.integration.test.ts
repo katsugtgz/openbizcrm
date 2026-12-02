@@ -573,21 +573,27 @@ describe("crm integration", () => {
     const companyB = await crm.createCompany(owner.id, org.id, {
       name: `PT Sedikit ${suffix}`,
     });
-    const { pipeline, stages } = await crm.getOrCreateDefaultPipeline(
-      org.id,
-      companyA.id,
-    );
-    const row = (companyId: string, title: string) => ({
+    // Tiap company punya pipeline sendiri: deal company B di pipeline company A
+    // adalah relasi yang ditolak createDeal.
+    const flowA = await crm.getOrCreateDefaultPipeline(org.id, companyA.id);
+    const flowB = await crm.getOrCreateDefaultPipeline(org.id, companyB.id);
+    const row = (
+      flow: Awaited<ReturnType<typeof crm.getOrCreateDefaultPipeline>>,
+      companyId: string,
+      title: string,
+    ) => ({
       orgId: org.id,
-      pipelineId: pipeline.id,
-      stageId: stages[0].id,
+      pipelineId: flow.pipeline.id,
+      stageId: flow.stages[0].id,
       companyId,
       title,
       value: 1,
     });
     await db.insert(dealsTable).values([
-      ...Array.from({ length: 501 }, (_, i) => row(companyA.id, `Deal ${i}`)),
-      row(companyB.id, "Deal B"),
+      ...Array.from({ length: 501 }, (_, i) =>
+        row(flowA, companyA.id, `Deal ${i}`),
+      ),
+      row(flowB, companyB.id, "Deal B"),
     ]);
 
     // Daftar terpotong di 500; hitungan tidak.

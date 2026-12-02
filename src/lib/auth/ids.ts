@@ -225,10 +225,40 @@ async function resolveSessionIdsOnce(
   return { userId: dbUser.id, orgId };
 }
 
+// Memo per render; kuncinya objek user sesi (lihat resolveSessionIds).
+const sessionReads = cache(
+  () => new Map<SessionUser, Promise<ResolvedIds | null>>(),
+);
+
 /**
  * Satu render = satu bacaan: layout (app) dan halaman sama-sama memanggil
  * ini, dan tiap pemanggil membaca user, org, lalu membership. Di luar render
- * (server action, worker) cache React tidak aktif, jadi hasil dan keamanannya
- * sama seperti fungsi biasa.
+ * (server action, worker) cache React tidak aktif: tiap pemanggilan mendapat
+ * Map baru, jadi hasil dan keamanannya sama seperti fungsi biasa.
+ *
+ * Hanya bacaan yang sedang berjalan dan hasil sukses yang diingat. Null
+ * (mis. user belum ter-provision) dan error DB sementara dihapus dari memo,
+ * jadi pemanggil berikutnya di render yang sama membaca ulang — kalau ikut
+ * diingat, satu kegagalan sementara membuat seluruh render (layout dan
+ * halaman) menelan error atau null yang sebenarnya bisa pulih.
  */
-export const resolveSessionIds = cache(resolveSessionIdsOnce);
+export async function resolveSessionIds(
+  user: SessionUser,
+): Promise<ResolvedIds | null> {
+  const reads = sessionReads();
+  let read = reads.get(user);
+  if (!read) {
+    read = resolveSessionIdsOnce(user).then(
+      (ids) => {
+        if (!ids) reads.delete(user);
+        return ids;
+      },
+      (error: unknown) => {
+        reads.delete(user);
+        throw error;
+      },
+    );
+    reads.set(user, read);
+  }
+  return read;
+}
