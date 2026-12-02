@@ -604,5 +604,11 @@ describe("crm integration", () => {
         [companyB.id, 1],
       ]),
     );
+    // Nilai pipeline juga dari agregat: 502 deal x Rp1, bukan 500 dari daftar.
+    expect(await crm.getDealStats(org.id)).toEqual({
+      open: { count: 502, value: 502 },
+      won: { count: 0, value: 0 },
+      lost: { count: 0, value: 0 },
+    });
   });
 });

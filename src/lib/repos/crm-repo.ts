@@ -197,9 +197,7 @@ export async function deleteCompany(
     .where(and(eq(crmDeals.companyId, id), eq(crmDeals.orgId, orgId)))
     .limit(1);
   if (deal) {
-    throw new Error(
-      "Perusahaan masih memiliki deal; hapus deal-nya dahulu.",
-    );
+    throw new Error("Perusahaan masih memiliki deal; hapus deal-nya dahulu.");
   }
   const [inv] = await db
     .select({ id: invoices.id })
@@ -207,9 +205,7 @@ export async function deleteCompany(
     .where(and(eq(invoices.companyId, id), eq(invoices.orgId, orgId)))
     .limit(1);
   if (inv) {
-    throw new Error(
-      "Perusahaan masih memiliki invoice; tidak bisa dihapus.",
-    );
+    throw new Error("Perusahaan masih memiliki invoice; tidak bisa dihapus.");
   }
   // Null project links in-tx (projects FK is restrict — cubic pr10
   // schema:795), then delete. A deal/invoice inserted between the
@@ -221,10 +217,7 @@ export async function deleteCompany(
         .update(projects)
         .set({ clientCompanyId: null })
         .where(
-          and(
-            eq(projects.clientCompanyId, id),
-            eq(projects.orgId, orgId),
-          ),
+          and(eq(projects.clientCompanyId, id), eq(projects.orgId, orgId)),
         );
       await tx
         .delete(crmCompanies)
@@ -328,13 +321,13 @@ export async function createContact(
   try {
     [row] = await db
       .insert(crmContacts)
-    .values({
-      orgId,
-      companyId: input.companyId,
-      name: input.name,
-      email: input.email ?? null,
-      phone: input.phone ?? null,
-      position: input.position ?? null,
+      .values({
+        orgId,
+        companyId: input.companyId,
+        name: input.name,
+        email: input.email ?? null,
+        phone: input.phone ?? null,
+        position: input.position ?? null,
       })
       .returning();
   } catch (error) {
@@ -615,6 +608,35 @@ export async function countDealsByCompany(
   return new Map(rows.map((r) => [r.companyId, r.n]));
 }
 
+export interface DealStatusTotal {
+  count: number;
+  /** Jumlah nilai deal (rupiah) pada status ini; bisa melewati batas aman JS. */
+  value: number;
+}
+
+/**
+ * Jumlah dan nilai deal per status, SATU query agregat TANPA cap. Dashboard
+ * menurunkan "Nilai Pipeline Aktif" dan distribusinya dari sini: daftar deal
+ * dibatasi 500 baris terbaru, jadi jumlah dari daftar itu salah saat deal
+ * > 500.
+ */
+export async function sumDealsByStatus(
+  orgId: string,
+): Promise<Record<string, DealStatusTotal>> {
+  const rows = await db
+    .select({
+      status: crmDeals.status,
+      count: sql<number>`count(*)::int`,
+      value: sql<number>`coalesce(sum(${crmDeals.value}), 0)::float8`,
+    })
+    .from(crmDeals)
+    .where(eq(crmDeals.orgId, orgId))
+    .groupBy(crmDeals.status);
+  return Object.fromEntries(
+    rows.map((r) => [r.status, { count: r.count, value: r.value }]),
+  );
+}
+
 export async function getDeal(
   orgId: string,
   id: string,
@@ -817,9 +839,7 @@ export async function updateDeal(
   await requireOrgRole(userId, orgId, "member");
   const deal = await requireDeal(orgId, id);
   if (deal.status !== "open") {
-    throw new Error(
-      `Deal sudah ${deal.status}; tidak bisa diubah.`,
-    );
+    throw new Error(`Deal sudah ${deal.status}; tidak bisa diubah.`);
   }
   if (input.value !== undefined) assertSafeAmount(input.value, "Nilai deal");
   if (input.contactId) {

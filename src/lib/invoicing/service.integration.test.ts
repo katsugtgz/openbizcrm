@@ -419,9 +419,9 @@ describe("invoicing integration", () => {
           total: 0,
         })
         .returning();
-      await expect(
-        svc.sendInvoice(o.userId, o.orgId, bad.id),
-      ).rejects.toThrow(/tidak konsisten/);
+      await expect(svc.sendInvoice(o.userId, o.orgId, bad.id)).rejects.toThrow(
+        /tidak konsisten/,
+      );
       expect(await orgEntries(o.orgId)).toHaveLength(0);
     },
   );
@@ -463,70 +463,79 @@ describe("invoicing integration", () => {
     ).rejects.toThrow(/YYYY-MM-DD/);
   });
 
-  itDb("getInvoiceStats: totals over every invoice; draf dan batal bukan piutang", async () => {
-    const o = await makeOrg();
-    const company = await (
-      await import("@/lib/repos/crm-repo")
-    ).createCompany(o.userId, o.orgId, { name: `PT Stat ${suffix}` });
-    const invoice = (
-      n: number,
-      status: "draft" | "sent" | "overdue" | "paid" | "cancelled",
-      total: number,
-      paidAmount: number,
-    ) => ({
-      orgId: o.orgId,
-      companyId: company.id,
-      invoiceNumber: `STAT-${n}`,
-      status,
-      issueDate: "2026-11-01",
-      dueDate: "2026-11-30",
-      subtotal: total,
-      taxAmount: 0,
-      total,
-      paidAmount,
-    });
-    await db.insert(invoices).values([
-      invoice(1, "draft", 5_000_000, 0),
-      invoice(2, "sent", 10_000_000, 0),
-      invoice(3, "overdue", 20_000_000, 5_000_000),
-      invoice(4, "paid", 7_000_000, 7_000_000),
-      invoice(5, "cancelled", 3_000_000, 0),
-    ]);
-
-    expect(await svc.getInvoiceStats(o.orgId)).toEqual({
-      count: 5,
-      billed: 42_000_000,
-      paid: 12_000_000,
-      outstanding: 25_000_000,
-      unpaidCount: 2,
-    });
-  });
-
-  itDb("getInvoiceStats: tidak dibatasi 100 baris seperti listInvoices", async () => {
-    const o = await makeOrg();
-    const company = await (
-      await import("@/lib/repos/crm-repo")
-    ).createCompany(o.userId, o.orgId, { name: `PT Banyak ${suffix}` });
-    await db.insert(invoices).values(
-      Array.from({ length: 130 }, (_, i) => ({
+  itDb(
+    "getInvoiceStats: totals over every invoice; draf dan batal bukan piutang",
+    async () => {
+      const o = await makeOrg();
+      const company = await (
+        await import("@/lib/repos/crm-repo")
+      ).createCompany(o.userId, o.orgId, { name: `PT Stat ${suffix}` });
+      const invoice = (
+        n: number,
+        status: "draft" | "sent" | "overdue" | "paid" | "cancelled",
+        total: number,
+        paidAmount: number,
+      ) => ({
         orgId: o.orgId,
         companyId: company.id,
-        invoiceNumber: `BANYAK-${i}`,
-        status: "sent" as const,
+        invoiceNumber: `STAT-${n}`,
+        status,
         issueDate: "2026-11-01",
         dueDate: "2026-11-30",
-        subtotal: 1000,
+        subtotal: total,
         taxAmount: 0,
-        total: 1000,
-        paidAmount: 0,
-      })),
-    );
+        total,
+        paidAmount,
+      });
+      await db
+        .insert(invoices)
+        .values([
+          invoice(1, "draft", 5_000_000, 0),
+          invoice(2, "sent", 10_000_000, 0),
+          invoice(3, "overdue", 20_000_000, 5_000_000),
+          invoice(4, "paid", 7_000_000, 7_000_000),
+          invoice(5, "cancelled", 3_000_000, 0),
+        ]);
 
-    expect(await svc.listInvoices(o.orgId)).toHaveLength(100);
-    expect(await svc.getInvoiceStats(o.orgId)).toMatchObject({
-      count: 130,
-      outstanding: 130_000,
-      unpaidCount: 130,
-    });
-  });
+      expect(await svc.getInvoiceStats(o.orgId)).toEqual({
+        count: 5,
+        // Draf belum diterbitkan: 10 jt + 20 jt + 7 jt, dan 37 = 12 + 25.
+        billed: 37_000_000,
+        paid: 12_000_000,
+        outstanding: 25_000_000,
+        unpaidCount: 2,
+      });
+    },
+  );
+
+  itDb(
+    "getInvoiceStats: tidak dibatasi 100 baris seperti listInvoices",
+    async () => {
+      const o = await makeOrg();
+      const company = await (
+        await import("@/lib/repos/crm-repo")
+      ).createCompany(o.userId, o.orgId, { name: `PT Banyak ${suffix}` });
+      await db.insert(invoices).values(
+        Array.from({ length: 130 }, (_, i) => ({
+          orgId: o.orgId,
+          companyId: company.id,
+          invoiceNumber: `BANYAK-${i}`,
+          status: "sent" as const,
+          issueDate: "2026-11-01",
+          dueDate: "2026-11-30",
+          subtotal: 1000,
+          taxAmount: 0,
+          total: 1000,
+          paidAmount: 0,
+        })),
+      );
+
+      expect(await svc.listInvoices(o.orgId)).toHaveLength(100);
+      expect(await svc.getInvoiceStats(o.orgId)).toMatchObject({
+        count: 130,
+        outstanding: 130_000,
+        unpaidCount: 130,
+      });
+    },
+  );
 });

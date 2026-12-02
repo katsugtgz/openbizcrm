@@ -41,7 +41,10 @@ const OPEN_STAGE_DOTS = [
   "bg-status-teal-dot",
 ] as const;
 
-function stageDotColor(outcome: "won" | "lost" | "open", index: number): string {
+function stageDotColor(
+  outcome: "won" | "lost" | "open",
+  index: number,
+): string {
   if (outcome === "won") return "bg-status-success-dot";
   if (outcome === "lost") return "bg-status-error-dot";
   return OPEN_STAGE_DOTS[index % OPEN_STAGE_DOTS.length];
@@ -123,7 +126,11 @@ function Column({
   const { setNodeRef, isOver } = useDroppable({ id: stage.id });
   const normName = normStageName(stage.name);
   const outcome =
-    normName === "close won" ? "won" : normName === "close lost" ? "lost" : "open";
+    normName === "close won"
+      ? "won"
+      : normName === "close lost"
+        ? "lost"
+        : "open";
   const stageTotal = deals.reduce((sum, d) => sum + d.value, 0);
 
   return (
@@ -232,6 +239,10 @@ export function DealBoard({
     const moved = deals.find((d) => d.id === target.dealId);
     if (moved?.stageId !== target.stageId) return;
     focusTarget.current = null;
+    // Tombol lama yang lepas membuat fokus jatuh ke body. Kalau pengguna
+    // sudah memindahkan fokus ke tempat lain sebelum refresh tiba (misalnya
+    // mengangkat kartu lain), jangan tarik fokusnya kembali.
+    if (document.activeElement !== document.body) return;
     const grip = Array.from(
       boardRef.current?.querySelectorAll<HTMLElement>("[data-deal-grip]") ?? [],
     ).find((el) => el.dataset.dealGrip === target.dealId);
@@ -280,7 +291,9 @@ export function DealBoard({
         } else {
           toast.error(
             result.error ??
-              (closeOutcome ? "Gagal menutup deal." : "Gagal memindahkan deal."),
+              (closeOutcome
+                ? "Gagal menutup deal."
+                : "Gagal memindahkan deal."),
           );
         }
       } catch {
@@ -304,8 +317,7 @@ export function DealBoard({
             "Tekan spasi untuk mengangkat kartu deal, panah untuk pindah tahap, spasi lagi untuk meletakkan, Escape untuk membatalkan.",
         },
         announcements: {
-          onDragStart: ({ active }) =>
-            `Deal ${dealTitle(active.id)} diangkat.`,
+          onDragStart: ({ active }) => `Deal ${dealTitle(active.id)} diangkat.`,
           onDragOver: ({ over }) =>
             over ? `Di atas tahap ${stageName(over.id)}.` : undefined,
           onDragEnd: ({ active, over }) =>

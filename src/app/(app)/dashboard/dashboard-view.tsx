@@ -308,12 +308,15 @@ function SalesHealthCard({ summary }: { summary: DashboardSummary }) {
       <CardContent className="flex flex-1 flex-col justify-start gap-5">
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 sm:gap-3">
           {/* Kotak uang: ukuran angka mengikuti lebar kotak (pola StatCard), jadi
-              nominal panjang menyusut, bukan patah di tengah angka. */}
+              nominal panjang menyusut, bukan patah di tengah angka. Tanpa
+              tracking-tight nominal 12 digit lebarnya 8.85em, jadi faktornya
+              11cqw (bukan 11.75cqw StatCard) dan batas bawahnya 11px: pada
+              kotak 85px di lebar 1024 angka itu tetap di dalam border. */}
           <div className="@container flex items-baseline justify-between gap-2 rounded-xl border border-border bg-muted/45 px-3.5 py-2.5 sm:block sm:p-3.5 dark:bg-background/60">
             <p className="text-xs text-muted-foreground">
               Nilai Pipeline Aktif
             </p>
-            <p className="font-heading font-semibold whitespace-nowrap tabular-nums text-[max(0.75rem,min(0.875rem,11.75cqw))] sm:mt-1 sm:text-[max(0.75rem,min(1rem,11.75cqw))] xl:text-[max(0.8125rem,min(1.125rem,11.75cqw))]">
+            <p className="font-heading font-semibold whitespace-nowrap tabular-nums text-[max(0.6875rem,min(0.875rem,11cqw))] sm:mt-1 sm:text-[max(0.6875rem,min(1rem,11cqw))] xl:text-[max(0.75rem,min(1.125rem,11cqw))]">
               {summary.openDealsValueFormatted}
             </p>
           </div>
@@ -321,7 +324,7 @@ function SalesHealthCard({ summary }: { summary: DashboardSummary }) {
             <p className="text-xs text-muted-foreground">
               Laba Bersih Berjalan
             </p>
-            <p className="font-heading font-semibold whitespace-nowrap tabular-nums text-[max(0.75rem,min(0.875rem,11.75cqw))] sm:mt-1 sm:text-[max(0.75rem,min(1rem,11.75cqw))] xl:text-[max(0.8125rem,min(1.125rem,11.75cqw))]">
+            <p className="font-heading font-semibold whitespace-nowrap tabular-nums text-[max(0.6875rem,min(0.875rem,11cqw))] sm:mt-1 sm:text-[max(0.6875rem,min(1rem,11cqw))] xl:text-[max(0.75rem,min(1.125rem,11cqw))]">
               {summary.netProfitFormatted}
             </p>
           </div>
