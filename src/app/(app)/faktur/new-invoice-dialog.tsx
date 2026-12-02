@@ -74,7 +74,13 @@ export function NewInvoiceDialog({
       // Number() tapi ditolak parseIDRInput — jangan tampilkan total
       // yang pasti gagal submit). Cek dengan regex: parseIDRInput melempar
       // untuk ""/bukan digit, jadi harga kosong tidak boleh crash saat render.
-      if (!it.description.trim() || !/^\d+$/.test(it.unitPrice)) {
+      // Qty kosong lolos validasi asli form (tidak ada `required`): hitung
+      // sebagai item belum lengkap, bukan total yang terlalu besar.
+      if (
+        !it.description.trim() ||
+        !/^[1-9]\d*$/.test(it.qty) ||
+        !/^\d+$/.test(it.unitPrice)
+      ) {
         ok = false;
         incomplete = true;
         continue;

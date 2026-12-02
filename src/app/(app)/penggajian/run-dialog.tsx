@@ -111,12 +111,15 @@ export function RunPayrollDialog({
               Pilih periode, tinjau total, lalu konfirmasi.
             </DialogDescription>
           </DialogHeader>
+          {/* Di ponsel bulan memakai satu baris penuh: dengan huruf 16px (agar
+              iOS tidak meng-zoom saat fokus) "Desember" tidak muat di samping
+              tahun dan tombol. */}
           <form
             id="run-form"
             onSubmit={loadPreview}
-            className="flex items-end gap-3"
+            className="flex flex-wrap items-end gap-3"
           >
-            <div className="flex-1 space-y-1">
+            <div className="w-full space-y-1 sm:w-auto sm:flex-1">
               <Label htmlFor="dialog-month">Bulan</Label>
               <NativeSelect
                 id="dialog-month"

@@ -598,7 +598,9 @@ export async function cancelInvoice(
 export interface InvoiceStats {
   /** Semua faktur org, termasuk draf dan batal. */
   count: number;
-  /** Total tagihan faktur non-batal. */
+  /** Total tagihan faktur yang sudah diterbitkan (terkirim, jatuh tempo,
+   * lunas). Draf belum menjadi tagihan dan batal tidak dihitung, jadi
+   * Total Tagihan = Sudah Dibayar + Belum Lunas. */
   billed: number;
   paid: number;
   /** Sisa tagihan faktur yang sudah dikirim (piutang usaha 1-1300). Draf
@@ -616,7 +618,7 @@ export async function getInvoiceStats(orgId: string): Promise<InvoiceStats> {
   const [row] = await db
     .select({
       count: sql<number>`count(*)::int`,
-      billed: sql<number>`coalesce(sum(${invoices.total}) filter (where ${invoices.status} <> 'cancelled'), 0)::float8`,
+      billed: sql<number>`coalesce(sum(${invoices.total}) filter (where ${invoices.status} in ('sent', 'overdue', 'paid')), 0)::float8`,
       paid: sql<number>`coalesce(sum(${invoices.paidAmount}), 0)::float8`,
       outstanding: sql<number>`coalesce(sum(${invoices.total} - ${invoices.paidAmount}) filter (where ${invoices.status} in ('sent', 'overdue')), 0)::float8`,
       unpaidCount: sql<number>`count(*) filter (where ${invoices.status} in ('sent', 'overdue'))::int`,

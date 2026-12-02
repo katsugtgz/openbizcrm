@@ -80,7 +80,7 @@ export function StatCard({
         ) : null}
       </div>
       <div className="min-w-0 space-y-1">
-        <p className="font-heading text-[max(0.875rem,min(clamp(1.0625rem,4.2vw,1.35rem),11.75cqw))] leading-tight font-semibold tracking-tight whitespace-nowrap tabular-nums sm:text-[min(1.5rem,11.75cqw)] xl:text-[min(1.625rem,11.75cqw)]">
+        <p className="font-heading text-[max(0.875rem,min(clamp(1.0625rem,4.2vw,1.35rem),11.75cqw))] leading-tight font-semibold tracking-tight whitespace-nowrap tabular-nums sm:text-[max(0.875rem,min(1.5rem,11.75cqw))] xl:text-[max(0.875rem,min(1.625rem,11.75cqw))]">
           {value}
         </p>
         {sublabel && (

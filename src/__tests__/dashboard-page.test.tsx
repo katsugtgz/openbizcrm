@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 
 /**
@@ -14,11 +14,11 @@ const wire = vi.hoisted(() => ({
   listLeaveRequests: vi.fn(),
   listProjects: vi.fn(),
   listDeals: vi.fn(),
+  sumDealsByStatus: vi.fn(),
   listInvoices: vi.fn(),
   getInvoiceStats: vi.fn(),
   listAnnouncements: vi.fn(),
   financialReports: vi.fn(),
-  trialBalanceService: vi.fn(),
 }));
 
 vi.mock("@/lib/auth", () => ({
@@ -40,6 +40,7 @@ vi.mock("@/lib/repos/project-repo", () => ({
 }));
 vi.mock("@/lib/repos/crm-repo", () => ({
   listDeals: wire.listDeals,
+  sumDealsByStatus: wire.sumDealsByStatus,
 }));
 vi.mock("@/lib/invoicing/service", () => ({
   listInvoices: wire.listInvoices,
@@ -50,7 +51,6 @@ vi.mock("@/lib/review/service", () => ({
 }));
 vi.mock("@/lib/accounting/service", () => ({
   financialReports: wire.financialReports,
-  trialBalanceService: wire.trialBalanceService,
 }));
 
 import DashboardPage from "@/app/(app)/dashboard/page";
@@ -65,6 +65,39 @@ const USER = {
 };
 const SELF = "11111111-1111-4111-8111-111111111111";
 const ORG = "22222222-2222-4222-8222-222222222222";
+
+// 2026-11-28T17:00:00Z = 29 November 2026 pukul 00:00 WIB: bulan berjalan
+// 2026-11, sementara UTC masih 28 November.
+const NOW = new Date("2026-11-28T17:00:00Z");
+const THIS_MONTH = "2026-11";
+/** Laporan bulan November saja: belum ada penjualan, rugi Rp5 juta. */
+const MONTH_REPORT = {
+  income: {
+    revenue: [],
+    expense: [{ balance: 5_000_000 }],
+    netIncome: -5_000_000,
+  },
+  balance: {},
+};
+/** Laporan kumulatif: penjualan Rp480 juta, laba Rp200 juta. */
+const ALL_TIME_REPORT = {
+  income: {
+    revenue: [{ balance: 480_000_000 }],
+    expense: [],
+    netIncome: 200_000_000,
+  },
+  balance: {},
+};
+
+/** Laporan dijawab menurut periode yang diminta, seperti layanan aslinya. */
+function reportsByPeriod() {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
+  wire.financialReports.mockImplementation(
+    async (_orgId: string, period?: string) =>
+      period === THIS_MONTH ? MONTH_REPORT : ALL_TIME_REPORT,
+  );
+}
 
 const invoice = (id: string, status: string, total = 1000) => ({
   id,
@@ -106,6 +139,7 @@ beforeEach(() => {
   wire.listLeaveRequests.mockResolvedValue([]);
   wire.listProjects.mockResolvedValue([]);
   wire.listDeals.mockResolvedValue([]);
+  wire.sumDealsByStatus.mockResolvedValue({});
   wire.listInvoices.mockResolvedValue([]);
   wire.listAnnouncements.mockResolvedValue([]);
   wire.getInvoiceStats.mockResolvedValue({
@@ -115,47 +149,35 @@ beforeEach(() => {
     outstanding: 0,
     unpaidCount: 0,
   });
-  wire.financialReports.mockResolvedValue({
-    income: { revenue: [], expense: [], netIncome: 0 },
-    balance: {},
-  });
-  wire.trialBalanceService.mockResolvedValue({ lines: [] });
+  wire.financialReports.mockResolvedValue(MONTH_REPORT);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("dashboard summary", () => {
   it("a month without revenue shows Rp0, not the total of older invoices", async () => {
-    // Faktur Januari–November sudah dilunasi; bulan ini belum ada penjualan.
-    wire.listInvoices.mockResolvedValue([
-      invoice("i1", "paid", 480_000_000),
-      invoice("i2", "paid"),
-    ]);
+    reportsByPeriod();
 
     render(await DashboardPage());
 
     expect(
       within(card("Penjualan Bulan Ini")).getByText("Rp0"),
     ).toBeInTheDocument();
+    // Angka bulan ini harus berasal dari laporan bulan ini.
+    expect(wire.financialReports).toHaveBeenCalledWith(ORG, THIS_MONTH);
   });
 
   it("Laba Bersih Berjalan is this month's result, not the all-time total", async () => {
-    // Sejak berdiri laba Rp200 juta; bulan ini rugi Rp5 juta.
-    wire.trialBalanceService.mockResolvedValue({
-      lines: [{ type: "revenue", balance: 200_000_000 }],
-    });
-    wire.financialReports.mockResolvedValue({
-      income: {
-        revenue: [],
-        expense: [{ balance: 5_000_000 }],
-        netIncome: -5_000_000,
-      },
-      balance: {},
-    });
+    reportsByPeriod();
 
     render(await DashboardPage());
 
     expect(
       within(box("Laba Bersih Berjalan")).getByText("-Rp5.000.000"),
     ).toBeInTheDocument();
+    expect(wire.financialReports).toHaveBeenCalledWith(ORG, THIS_MONTH);
   });
 
   it("faktur belum lunas counts every sent invoice and no draft", async () => {
@@ -180,12 +202,35 @@ describe("dashboard summary", () => {
     expect(within(box("Faktur Belum Lunas")).getByText("42")).toBeVisible();
   });
 
+  it("pipeline value and deal counts cover every deal, not only the 500 newest on the list", async () => {
+    // Daftar deal terpotong di 500 baris terbaru; agregat menghitung semuanya.
+    wire.listDeals.mockResolvedValue([]);
+    wire.sumDealsByStatus.mockResolvedValue({
+      open: { count: 600, value: 500_000_000 },
+      won: { count: 10, value: 60_000_000 },
+    });
+
+    render(await DashboardPage());
+
+    expect(
+      within(box("Nilai Pipeline Aktif")).getByText("Rp500.000.000"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Distribusi Nilai Deal (610 deal)"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Total Rp560.000.000")).toBeInTheDocument();
+    expect(screen.getByText(/\(600 deal · \d+% nilai\)/)).toBeInTheDocument();
+  });
+
   it("a total above the safe integer limit shows — instead of failing the page", async () => {
-    // Dua deal valid; jumlahnya melewati Number.MAX_SAFE_INTEGER.
+    // Tiap deal masih valid; jumlahnya melewati Number.MAX_SAFE_INTEGER.
     wire.listDeals.mockResolvedValue([
       deal("d1", 5_000_000_000_000_000),
       deal("d2", 5_000_000_000_000_000),
     ]);
+    wire.sumDealsByStatus.mockResolvedValue({
+      open: { count: 2, value: 10_000_000_000_000_000 },
+    });
 
     render(await DashboardPage());
 

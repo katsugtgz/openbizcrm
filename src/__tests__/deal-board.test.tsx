@@ -11,15 +11,25 @@ type DragEnd = (event: {
   active: { id: string };
   over: { id: string };
 }) => void;
+type Speak = (event: {
+  active: { id: string };
+  over?: { id: string };
+}) => string | undefined;
 const dnd = vi.hoisted(() => ({
   handlers: null as null | { onDragEnd: DragEnd },
+  accessibility: null as null | { announcements: Record<string, Speak> },
 }));
 
 vi.mock("@dnd-kit/core", async () => {
   const { createElement } = await import("react");
   return {
-    DndContext: (props: { children: unknown; onDragEnd: DragEnd }) => {
+    DndContext: (props: {
+      children: unknown;
+      onDragEnd: DragEnd;
+      accessibility?: unknown;
+    }) => {
       dnd.handlers = props;
+      dnd.accessibility = props.accessibility as never;
       return createElement("div", null, props.children as never);
     },
     DragOverlay: () => null,
@@ -117,5 +127,48 @@ describe("deal board", () => {
       <DealBoard stages={STAGES} deals={[deal("d1", "s2", 1_000_000)]} />,
     );
     expect(gripOf("d1")).toHaveFocus();
+  });
+
+  it("leaves focus alone when the user already moved to another card before the board refreshes", async () => {
+    vi.mocked(moveDealAction).mockResolvedValue({ ok: true });
+    const { rerender } = render(
+      <DealBoard
+        stages={STAGES}
+        deals={[deal("d1", "s1", 1_000_000), deal("d2", "s1", 2_000_000)]}
+      />,
+    );
+    gripOf("d1").focus();
+    act(() =>
+      dnd.handlers!.onDragEnd({ active: { id: "d1" }, over: { id: "s2" } }),
+    );
+    await waitFor(() => expect(moveDealAction).toHaveBeenCalled());
+    // Selama refresh berjalan, pengguna sudah menekan Tab ke kartu lain.
+    gripOf("d2").focus();
+
+    rerender(
+      <DealBoard
+        stages={STAGES}
+        deals={[deal("d1", "s2", 1_000_000), deal("d2", "s1", 2_000_000)]}
+      />,
+    );
+    expect(gripOf("d2")).toHaveFocus();
+  });
+
+  it("tells screen readers the deal title and the stage name, never internal ids", () => {
+    render(<DealBoard stages={STAGES} deals={[deal("d1", "s1", 1_000_000)]} />);
+    const say = dnd.accessibility!.announcements;
+
+    expect(say.onDragStart({ active: { id: "d1" } })).toBe(
+      "Deal Ekspansi d1 diangkat.",
+    );
+    expect(say.onDragOver({ active: { id: "d1" }, over: { id: "s2" } })).toBe(
+      "Di atas tahap Negosiasi.",
+    );
+    expect(say.onDragEnd({ active: { id: "d1" }, over: { id: "s2" } })).toBe(
+      "Deal Ekspansi d1 diletakkan di tahap Negosiasi.",
+    );
+    expect(say.onDragCancel({ active: { id: "d1" } })).toBe(
+      "Pemindahan deal Ekspansi d1 dibatalkan.",
+    );
   });
 });

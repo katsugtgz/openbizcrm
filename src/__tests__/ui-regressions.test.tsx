@@ -153,6 +153,26 @@ describe("typing an invalid amount must not take the page down", () => {
     },
   );
 
+  it("invoice: an emptied qty is an incomplete item, not a total that is too large", () => {
+    // Qty kosong lolos validasi asli form (tidak ada `required`).
+    render(<NewInvoiceDialog companies={[COMPANY]} today={TODAY_WIB} />);
+    click("Faktur Baru");
+    type("Perusahaan faktur", "c1");
+    type("Deskripsi item 1", "Jasa konsultansi");
+    type("Harga item 1", "1000");
+    fireEvent.change(field("Qty item 1"), { target: { value: "" } });
+
+    click("Simpan Draft");
+
+    expect(toast.error).toHaveBeenCalledWith(
+      "Lengkapi minimal 1 item (deskripsi, qty, harga).",
+    );
+    expect(toast.error).not.toHaveBeenCalledWith(
+      "Total faktur melebihi batas aman. Kurangi jumlah atau harga item.",
+    );
+    expect(wire.createInvoiceAction).not.toHaveBeenCalled();
+  });
+
   it.each([
     [["5000000000000000", "5000000000000000"], "0", 2],
     [["9007199254740991"], "11", 1],

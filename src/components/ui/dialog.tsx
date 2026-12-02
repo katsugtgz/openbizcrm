@@ -61,12 +61,23 @@ function DialogContent({
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          "fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto overscroll-contain rounded-2xl border border-border bg-popover p-5 text-sm text-popover-foreground shadow-elevation-high duration-150 outline-none sm:max-w-md data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          "fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-2xl border border-border bg-popover p-5 text-sm text-popover-foreground shadow-elevation-high duration-150 outline-none sm:max-w-md data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
           className,
         )}
         {...props}
       >
-        {children}
+        {/* Isi menggulir sendiri (tinggi dibatasi viewport) supaya dialog panjang
+            tetap bisa disimpan di ponsel; tombol tutup tetap di sudut dan tidak
+            ikut menggulir. Margin negatif membuat area gulir selebar padding
+            dialog, jadi footer full-bleed (DialogFooter pakai -mx-5 -mb-5)
+            tetap menyentuh tepi dialog seperti sebelumnya. Tata letak isi
+            sama: grid gap-4. */}
+        <div
+          data-slot="dialog-body"
+          className="-mx-5 -mb-5 grid min-h-0 gap-4 overflow-y-auto overscroll-contain px-5 pb-5"
+        >
+          {children}
+        </div>
         {showCloseButton && (
           <DialogPrimitive.Close data-slot="dialog-close" asChild>
             <Button
