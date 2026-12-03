@@ -344,11 +344,22 @@ describe("login page footer", () => {
 
   afterEach(() => {
     process.env.AUTH_FAKE = saved;
+    vi.unstubAllEnvs();
     vi.resetModules();
   });
 
   async function renderLogin(fakeMode: boolean) {
     process.env.AUTH_FAKE = fakeMode ? "1" : "";
+    // Whatever this machine has set, WorkOS must read as not configured, so
+    // the real-auth case below does not depend on ambient env.
+    for (const name of [
+      "WORKOS_API_KEY",
+      "WORKOS_CLIENT_ID",
+      "WORKOS_COOKIE_PASSWORD",
+      "NEXT_PUBLIC_WORKOS_REDIRECT_URI",
+    ]) {
+      vi.stubEnv(name, "");
+    }
     vi.resetModules();
     const { default: LoginPage } = await import("@/app/login/page");
     render((await awaitServerComponents(LoginPage())) as ReactElement);
@@ -364,7 +375,7 @@ describe("login page footer", () => {
   it("real auth: makes no claim about where the data is stored", async () => {
     await renderLogin(false);
 
-    // No WORKOS_* env in this test run, so nobody can sign in here at all.
+    // WorkOS is stubbed to empty in renderLogin, so nobody can sign in here.
     expect(
       screen.getByText(/Autentikasi WorkOS belum dikonfigurasi/),
     ).toBeInTheDocument();

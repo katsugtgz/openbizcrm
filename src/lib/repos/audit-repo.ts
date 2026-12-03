@@ -118,12 +118,11 @@ export async function recordAuditBatch(
   const logs: AuditLog[] = [];
   for (let at = 0; at < rows.length; at += INSERT_CHUNK) {
     // react-doctor-disable-next-line react-doctor/async-await-in-loop -- the chunks share one connection and run one after another
-    logs.push(
-      ...(await exec
-        .insert(auditLogs)
-        .values(rows.slice(at, at + INSERT_CHUNK))
-        .returning()),
-    );
+    const inserted = await exec
+      .insert(auditLogs)
+      .values(rows.slice(at, at + INSERT_CHUNK))
+      .returning();
+    logs.push(...inserted);
   }
   return logs;
 }

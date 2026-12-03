@@ -124,12 +124,10 @@ describe("KPI aggregates", () => {
     fake.rows.push([{ n: 7 }]);
     await expect(countPendingLeaves(SELF, ORG)).resolves.toBe(7);
 
-    // Same as listLeaveRequests: without an approval state = pending.
-    expect(onlyQuery().sql).toContain(
-      `left join "approval_requests" on`,
-    );
-    expect(onlyQuery().sql).toContain(
-      `"approval_requests"."id" = "leave_requests"."approval_id"`,
+    // Same as listLeaveRequests: without an approval state = pending. Both
+    // conditions sit in the ON clause, so moving one to WHERE fails here.
+    expect(onlyQuery().sql).toMatch(
+      /left join "approval_requests" on \("approval_requests"\."id" = "leave_requests"\."approval_id" and "approval_requests"\."organization_id" = \$\d+\)/,
     );
     expect(onlyQuery().sql).toContain(
       `coalesce("approval_requests"."state"->>'status', 'pending') = 'pending'`,

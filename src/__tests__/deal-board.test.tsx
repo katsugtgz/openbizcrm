@@ -320,7 +320,7 @@ describe("keyboard stage jump", () => {
     ["ArrowDown", "s2"],
     ["ArrowUp", "s8"],
   ])(
-    "%s on %s keeps the card in place when the stage in that direction is not rendered",
+    "%s on %s keeps the card in place when the stage it sits on or moves to is not rendered",
     (code, stageId) => {
       const { coordinates, event } = press(
         code,
