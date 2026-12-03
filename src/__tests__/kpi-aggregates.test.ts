@@ -1,10 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { getTableConfig } from "drizzle-orm/pg-core";
+import { attendances } from "@/db/schema";
 
 /**
- * Query agregat angka KPI. Tanpa database: drizzle.mock() tetap membangun
- * SQL asli, session diganti agar mencatat query dan menjawab baris palsu.
- * Yang dikunci: cakupan satu organisasi, filter status, dan pemeriksaan
- * peran — hal yang tidak terlihat dari uji halaman (repo di-mock di sana).
+ * Aggregate queries for the KPI figures. Without a database: drizzle.mock()
+ * still builds real SQL, the session is replaced so it records the query and
+ * answers with fake rows. What is pinned: single-organisation scope, status
+ * filters, and the role check, none of which page tests can see (the repo is
+ * mocked there).
  */
 type Query = { sql: string; params: unknown[] };
 
@@ -34,10 +37,17 @@ vi.mock("@/lib/org-scope", async (importOriginal) => ({
   requireOrgRole: fake.requireOrgRole,
 }));
 
-import { countPendingLeaves } from "@/lib/leave/repo";
+import {
+  countPendingLeaves,
+  getLeaveState,
+  listLeaveRequests,
+} from "@/lib/leave/repo";
 import { getDealStats } from "@/lib/repos/crm-repo";
 import { countPresentToday, getEmployeeStats } from "@/lib/repos/hrm-repo";
-import { countActiveProjects } from "@/lib/repos/project-repo";
+import {
+  countActiveProjects,
+  countProjects,
+} from "@/lib/repos/project-repo";
 import { listAnnouncements } from "@/lib/review/service";
 
 const SELF = "11111111-1111-4111-8111-111111111111";
@@ -61,13 +71,42 @@ describe("KPI aggregates", () => {
     ["countPresentToday", () => countPresentToday(ORG, "2026-12-02")],
     ["getDealStats", () => getDealStats(ORG)],
     ["countActiveProjects", () => countActiveProjects(ORG)],
+    ["countProjects", () => countProjects(ORG)],
     ["countPendingLeaves", () => countPendingLeaves(SELF, ORG)],
   ])("%s runs one query scoped to the organisation", async (_name, run) => {
     await run();
 
     const { sql, params } = onlyQuery();
-    expect(sql).toMatch(/where \(?.*"org_id" = \$1/);
-    expect(params[0]).toBe(ORG);
+    const orgParam = /"org_id" = \$(\d+)/.exec(sql);
+    expect(orgParam).not.toBeNull();
+    expect(params[Number(orgParam![1]) - 1]).toBe(ORG);
+  });
+
+  it.each([
+    ["countPendingLeaves", () => countPendingLeaves(SELF, ORG)],
+    ["listLeaveRequests", () => listLeaveRequests(SELF, ORG)],
+  ])("%s reads approval state from the same organisation only", async (_name, run) => {
+    await run();
+
+    // The org condition must sit in the ON join, not WHERE: rows without an
+    // approval state (left join NULL) still count as pending.
+    const { sql, params } = onlyQuery();
+    const join = sql.slice(sql.indexOf("left join"), sql.indexOf(" where "));
+    const orgParam = /"approval_requests"\."organization_id" = \$(\d+)/.exec(
+      join,
+    );
+    expect(orgParam).not.toBeNull();
+    expect(params[Number(orgParam![1]) - 1]).toBe(ORG);
+  });
+
+  it("getLeaveState reads approval state from the same organisation only", async () => {
+    const approvalId = "33333333-3333-4333-8333-333333333333";
+    await getLeaveState(SELF, ORG, approvalId);
+
+    const { sql, params } = onlyQuery();
+    expect(sql).toContain('"approval_requests"."organization_id" = $2');
+    // The third parameter is limit 1.
+    expect(params.slice(0, 2)).toEqual([approvalId, ORG]);
   });
 
   it("countPendingLeaves checks the member role before counting", async () => {
@@ -85,9 +124,12 @@ describe("KPI aggregates", () => {
     fake.rows.push([{ n: 7 }]);
     await expect(countPendingLeaves(SELF, ORG)).resolves.toBe(7);
 
-    // Sama seperti listLeaveRequests: tanpa state approval = pending.
+    // Same as listLeaveRequests: without an approval state = pending.
     expect(onlyQuery().sql).toContain(
-      `left join "approval_requests" on "approval_requests"."id" = "leave_requests"."approval_id"`,
+      `left join "approval_requests" on`,
+    );
+    expect(onlyQuery().sql).toContain(
+      `"approval_requests"."id" = "leave_requests"."approval_id"`,
     );
     expect(onlyQuery().sql).toContain(
       `coalesce("approval_requests"."state"->>'status', 'pending') = 'pending'`,
@@ -99,6 +141,23 @@ describe("KPI aggregates", () => {
     await expect(countActiveProjects(ORG)).resolves.toBe(4);
 
     expect(onlyQuery().params).toEqual([ORG, "active"]);
+  });
+
+  it("countProjects counts projects of every status", async () => {
+    fake.rows.push([{ n: 9 }]);
+    await expect(countProjects(ORG)).resolves.toBe(9);
+
+    expect(onlyQuery().params).toEqual([ORG]);
+  });
+
+  it("attendances has an index leading with organisation and date for the daily count", () => {
+    // countPresentToday and listAttendances filter on org_id + date; without
+    // an index leading with org_id Postgres scans every tenant's attendance.
+    // index().on(...) stores the Column itself; drizzle types the list loosely.
+    const columns = getTableConfig(attendances).indexes.map((idx) =>
+      idx.config.columns.map((column) => (column as { name: string }).name),
+    );
+    expect(columns).toContainEqual(["org_id", "date"]);
   });
 
   it("countPresentToday counts on-time, late and WFH attendance for that date", async () => {

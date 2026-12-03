@@ -238,13 +238,14 @@ export async function listEmployees(
 export interface EmployeeStats {
   total: number;
   active: number;
-  /** Resign atau ditangguhkan. */
+  /** Resigned or suspended. */
   inactive: number;
 }
 
 /**
- * Jumlah karyawan seluruh org, SATU query agregat TANPA cap: kartu statistik
- * yang diturunkan dari listEmployees (cap 500) salah saat karyawan > 500.
+ * Employee count for the whole org, ONE aggregate query with NO cap: the
+ * stats card derived from listEmployees (cap 500) is wrong once there are
+ * > 500 employees.
  */
 export async function getEmployeeStats(orgId: string): Promise<EmployeeStats> {
   const [row] = await db
@@ -594,13 +595,13 @@ export async function listAttendances(
     .limit(MAX_ATTENDANCE_ROWS);
 }
 
-/** Status presensi yang dihitung hadir: tepat waktu, terlambat, atau WFH. */
+/** Attendance statuses counted as present: on time, late, or WFH. */
 const PRESENT_STATUSES = ["ontime", "late", "wfh"] as const;
 
 /**
- * Jumlah karyawan hadir pada satu tanggal ("YYYY-MM-DD"), query agregat TANPA
- * cap: daftar presensi dibatasi MAX_ATTENDANCE_ROWS, jadi menghitung dari
- * daftar itu salah saat baris harian melewati batas.
+ * Number of employees present on one date ("YYYY-MM-DD"), an aggregate query
+ * with NO cap: the attendance list is limited to MAX_ATTENDANCE_ROWS, so
+ * counting from that list is wrong once the daily rows exceed the limit.
  */
 export async function countPresentToday(
   orgId: string,

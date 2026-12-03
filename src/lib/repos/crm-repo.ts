@@ -555,17 +555,18 @@ export async function listDeals(
 }
 
 export interface DealStats {
-  /** Jumlah deal dan total nilainya (rupiah) per status. */
+  /** Number of deals and their total value (rupiah) per status. */
   open: { count: number; value: number };
   won: { count: number; value: number };
   lost: { count: number; value: number };
 }
 
 /**
- * Jumlah dan total nilai deal per status, SATU query agregat TANPA cap: KPI
- * dashboard yang diturunkan dari listDeals (cap 500) salah saat deal > 500.
- * Sum menjadi float8 (pola getInvoiceStats): jumlah di atas batas integer
- * aman JS ditangani formatIDRTotal ("—"), bukan error.
+ * Number and total value of deals per status, ONE aggregate query with NO
+ * cap: the dashboard KPI derived from listDeals (cap 500) is wrong once
+ * there are > 500 deals. The sum becomes float8 (the getInvoiceStats
+ * pattern): an amount above the JS safe integer limit is handled by
+ * formatIDRTotal ("—"), not an error.
  */
 export async function getDealStats(orgId: string): Promise<DealStats> {
   const stats: DealStats = {
@@ -582,7 +583,7 @@ export async function getDealStats(orgId: string): Promise<DealStats> {
     .from(crmDeals)
     .where(eq(crmDeals.orgId, orgId))
     .groupBy(crmDeals.status);
-  // Status tanpa deal tidak muncul di hasil GROUP BY; tetap nol.
+  // A status with no deals does not appear in the GROUP BY result; it stays zero.
   for (const row of rows) {
     stats[row.status] = { count: row.count, value: row.value };
   }

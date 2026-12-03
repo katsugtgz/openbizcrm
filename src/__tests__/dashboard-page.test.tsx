@@ -14,6 +14,7 @@ const wire = vi.hoisted(() => ({
   countPresentToday: vi.fn(),
   countPendingLeaves: vi.fn(),
   listProjects: vi.fn(),
+  countProjects: vi.fn(),
   countActiveProjects: vi.fn(),
   getDealStats: vi.fn(),
   listDeals: vi.fn(),
@@ -39,6 +40,7 @@ vi.mock("@/lib/leave/repo", () => ({
 }));
 vi.mock("@/lib/repos/project-repo", () => ({
   listProjects: wire.listProjects,
+  countProjects: wire.countProjects,
   countActiveProjects: wire.countActiveProjects,
 }));
 vi.mock("@/lib/repos/crm-repo", () => ({
@@ -114,15 +116,6 @@ const announcement = (id: string, createdAt: Date) => ({
   createdBy: SELF,
   createdAt,
 });
-const project = (id: string, status: string) => ({
-  id,
-  orgId: ORG,
-  clientCompanyId: null,
-  name: `Proyek ${id}`,
-  code: `PRJ-${id}`,
-  status,
-  createdAt: hoursAgo(1),
-});
 const dealStats = (open = { count: 0, value: 0 }) => ({
   open,
   won: { count: 0, value: 0 },
@@ -157,6 +150,7 @@ beforeEach(() => {
   wire.countPresentToday.mockResolvedValue(0);
   wire.countPendingLeaves.mockResolvedValue(0);
   wire.countActiveProjects.mockResolvedValue(0);
+  wire.countProjects.mockResolvedValue(0);
   wire.listProjects.mockResolvedValue([]);
   wire.getDealStats.mockResolvedValue(dealStats());
   wire.listDeals.mockResolvedValue([]);
@@ -177,7 +171,7 @@ beforeEach(() => {
 
 describe("dashboard summary", () => {
   it("a month without revenue shows Rp0, not the total of older invoices", async () => {
-    // Faktur Januari–November sudah dilunasi; bulan ini belum ada penjualan.
+    // January to November invoices are settled; this month has no sales yet.
     wire.listInvoices.mockResolvedValue([
       invoice("i1", "paid", 480_000_000),
       invoice("i2", "paid"),
@@ -191,8 +185,9 @@ describe("dashboard summary", () => {
   });
 
   it("Laba Bersih Berjalan is this month's result, not the all-time total", async () => {
-    // Sejak berdiri laba Rp200 juta; bulan ini rugi Rp5 juta. financialReports
-    // tanpa period mengembalikan kumulatif; dengan period, bulan itu saja.
+    // Since founding the profit is Rp200 million; this month is a Rp5 million
+    // loss. financialReports without period returns the cumulative figure;
+    // with period, that month only.
     const month = jakartaDateISO(new Date()).slice(0, 7);
     const income = (netIncome: number) => ({
       income: {
@@ -212,7 +207,7 @@ describe("dashboard summary", () => {
     expect(
       within(box("Laba Bersih Berjalan")).getByText("-Rp5.000.000"),
     ).toBeInTheDocument();
-    // Hanya laporan bulan berjalan yang dibaca, sekali.
+    // Only the current month's report is read, once.
     expect(wire.financialReports).toHaveBeenCalledTimes(1);
     expect(wire.financialReports).toHaveBeenCalledWith(ORG, month);
   });
@@ -240,7 +235,7 @@ describe("dashboard summary", () => {
   });
 
   it("a total above the safe integer limit shows — instead of failing the page", async () => {
-    // Tiap deal valid; SUM di SQL melewati Number.MAX_SAFE_INTEGER.
+    // Each deal is valid; the SQL SUM exceeds Number.MAX_SAFE_INTEGER.
     wire.getDealStats.mockResolvedValue(
       dealStats({ count: 2, value: 10_000_000_000_000_000 }),
     );
@@ -254,8 +249,8 @@ describe("dashboard summary", () => {
   });
 
   it("reads every KPI from the uncapped aggregates, never from a list", async () => {
-    // 743 karyawan, 640 deal, 900 faktur: daftar yang dibatasi 500/100 baris
-    // akan menghitung terlalu sedikit.
+    // 743 employees, 640 deals, 900 invoices: a list capped at 500/100 rows
+    // would count too few.
     wire.getEmployeeStats.mockResolvedValue({
       total: 743,
       active: 700,
@@ -294,7 +289,7 @@ describe("dashboard summary", () => {
     const today = jakartaDateISO(new Date());
     expect(wire.getEmployeeStats).toHaveBeenCalledWith(ORG);
     expect(wire.countPresentToday).toHaveBeenCalledWith(ORG, today);
-    // Peran dan cakupan cuti sama dengan daftar cuti seluruh org.
+    // Role and leave scope are the same as the org-wide leave list.
     expect(wire.countPendingLeaves).toHaveBeenCalledWith(SELF, ORG);
     expect(wire.getDealStats).toHaveBeenCalledWith(ORG);
     expect(wire.getInvoiceStats).toHaveBeenCalledWith(ORG);
@@ -302,17 +297,7 @@ describe("dashboard summary", () => {
 
   it("Proyek Aktif counts projects whose status is active, not planning", async () => {
     wire.countActiveProjects.mockResolvedValue(4);
-    wire.listProjects.mockResolvedValue([
-      project("p1", "active"),
-      project("p2", "active"),
-      project("p3", "planning"),
-      project("p4", "active"),
-      project("p5", "on_hold"),
-      project("p6", "planning"),
-      project("p7", "active"),
-      project("p8", "done"),
-      project("p9", "cancelled"),
-    ]);
+    wire.countProjects.mockResolvedValue(9);
 
     render(await DashboardPage());
 
@@ -322,12 +307,25 @@ describe("dashboard summary", () => {
     expect(wire.countActiveProjects).toHaveBeenCalledWith(ORG);
   });
 
+  it("reads the project total from countProjects without loading the project list", async () => {
+    wire.countProjects.mockResolvedValue(9);
+
+    render(await DashboardPage());
+
+    expect(
+      within(card("Proyek Aktif")).getByText("dari 9 proyek"),
+    ).toBeInTheDocument();
+    expect(wire.countProjects).toHaveBeenCalledWith(ORG);
+    expect(wire.listProjects).not.toHaveBeenCalled();
+  });
+
   it("a failed query shows — instead of a figure that looks valid", async () => {
     const down = new Error("db down");
     wire.getEmployeeStats.mockRejectedValue(down);
     wire.countPresentToday.mockRejectedValue(down);
     wire.countPendingLeaves.mockRejectedValue(down);
     wire.countActiveProjects.mockRejectedValue(down);
+    wire.countProjects.mockRejectedValue(down);
     wire.getDealStats.mockRejectedValue(down);
     wire.getInvoiceStats.mockRejectedValue(down);
 
@@ -344,7 +342,7 @@ describe("dashboard summary", () => {
     expect(within(cuti).queryByText("Semua tertangani")).toBeNull();
     const proyek = card("Proyek Aktif");
     expect(within(proyek).getByText("—")).toBeInTheDocument();
-    expect(within(proyek).getByText("dari 0 proyek")).toBeInTheDocument();
+    expect(within(proyek).getByText("dari — proyek")).toBeInTheDocument();
     expect(
       within(box("Nilai Pipeline Aktif")).getByText("—"),
     ).toBeInTheDocument();
@@ -358,12 +356,12 @@ describe("dashboard summary", () => {
   it("orders recent activity by time across announcements, deals and invoices", async () => {
     wire.listAnnouncements.mockResolvedValue([
       announcement("a1", hoursAgo(1)),
-      announcement("a2", hoursAgo(50)), // terlama: terpotong dari 6 item
+      announcement("a2", hoursAgo(50)), // oldest: cut from the 6 items
     ]);
     wire.listDeals.mockResolvedValue([
       deal("d1", 40_000_000, hoursAgo(3)),
       deal("d2", 10_000_000, hoursAgo(30)),
-      deal("d3", 5_000_000, hoursAgo(0.5)), // terbaru
+      deal("d3", 5_000_000, hoursAgo(0.5)), // newest
     ]);
     wire.listInvoices.mockResolvedValue([
       invoice("i1", "paid", 1_500_000, hoursAgo(2)),
@@ -389,7 +387,7 @@ describe("dashboard summary", () => {
       within(activity()).queryByText("Pengumuman a2"),
     ).not.toBeInTheDocument();
 
-    // Feed mengambil beberapa item terbaru per sumber, bukan seluruh riwayat.
+    // The feed takes a few newest items per source, not the whole history.
     expect(wire.listDeals).toHaveBeenCalledWith(ORG, undefined, 6);
     expect(wire.listInvoices).toHaveBeenCalledWith(ORG, 6);
     expect(wire.listAnnouncements).toHaveBeenCalledWith(ORG, { limit: 6 });

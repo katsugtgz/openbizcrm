@@ -10,10 +10,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useTheme } from "next-themes";
 
 /**
- * Temuan PR #25 batch 6: warna bar browser, pencatatan error oleh batas error,
- * markup kartu produk POS, copy halaman proyek dan login yang bergantung
- * peran/mode, dan kartu kursus bersama /lms dan /pelatihan. Bacaan server
- * diganti spy.
+ * PR #25 batch 6 findings: browser bar color, error logging by the error
+ * boundary, POS product card markup, proyek and login page copy that depends
+ * on role/mode, and the course card shared by /lms and /pelatihan. Server
+ * reads are replaced by spies.
  */
 const wire = vi.hoisted(() => ({
   getSession: vi.fn(),
@@ -38,7 +38,7 @@ vi.mock("@/lib/auth/ids", () => ({
   resolveSessionIds: wire.resolveSessionIds,
 }));
 vi.mock("@/lib/org-scope", async (importOriginal) => ({
-  // hasRole stays real: aturan peran halaman proyek yang diuji.
+  // hasRole stays real: the proyek page's role rules are under test.
   ...(await importOriginal<typeof import("@/lib/org-scope")>()),
   requireOrgRole: wire.requireOrgRole,
 }));
@@ -88,9 +88,9 @@ const SELF = "11111111-1111-4111-8111-111111111111";
 const ORG = "22222222-2222-4222-8222-222222222222";
 
 /**
- * jsdom hanya merender seperti klien, dan renderer klien menolak komponen
- * server async. Seperti RSC: tiap komponen async ditunggu dulu, lalu pohon
- * hasilnya yang dirender.
+ * jsdom only renders like a client, and the client renderer rejects async
+ * server components. Like RSC: every async component is awaited first, then
+ * the resulting tree is rendered.
  */
 async function awaitServerComponents(node: ReactNode): Promise<unknown> {
   if (Array.isArray(node)) return Promise.all(node.map(awaitServerComponents));
@@ -125,7 +125,7 @@ describe("browser bar color", () => {
   const tags: HTMLMetaElement[] = [];
 
   beforeEach(() => {
-    // Next merender satu meta per skema OS. OS saat ini gelap.
+    // Next renders one meta per OS scheme. The current OS is dark.
     for (const [scheme, color] of [
       ["light", "#f5f5f7"],
       ["dark", "#111113"],
@@ -312,6 +312,20 @@ describe("course pages", () => {
     },
   );
 
+  it.each([
+    ["lms", LmsPage],
+    ["pelatihan", PelatihanPage],
+  ])(
+    "%s page exposes every course title as a level-two heading",
+    async (_name, page) => {
+      await renderPage(page);
+
+      expect(
+        screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent),
+      ).toEqual(["Dasar CRM", "Penulisan Proposal"]);
+    },
+  );
+
   it("lms leaves management actions to /pelatihan", async () => {
     await renderPage(LmsPage);
 
@@ -350,11 +364,17 @@ describe("login page footer", () => {
   it("real auth: makes no claim about where the data is stored", async () => {
     await renderLogin(false);
 
+    // No WORKOS_* env in this test run, so nobody can sign in here at all.
+    expect(
+      screen.getByText(/Autentikasi WorkOS belum dikonfigurasi/),
+    ).toBeInTheDocument();
     expect(
       screen.getByText(
-        "Sesi Anda terlindungi dan data dikelola dengan aman oleh OpenBizCRM.",
+        "Tidak bisa masuk? Hubungi administrator organisasi Anda.",
       ),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/terenkripsi|server organisasi/)).toBeNull();
+    expect(
+      screen.queryByText(/terenkripsi|server organisasi|terlindungi|\baman\b/),
+    ).toBeNull();
   });
 });

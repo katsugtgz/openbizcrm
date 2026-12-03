@@ -212,7 +212,7 @@ function ProductCard({
       className="group relative flex flex-col justify-between gap-3 rounded-xl border border-border bg-muted/35 p-4 text-left transition-[border-color,background-color,box-shadow,opacity] duration-150 hover:border-border-strong hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-55 dark:bg-background/60"
       aria-label={`Tambah ${p.name} ke keranjang, stok ${p.stockQty}`}
     >
-      {/* Hanya boleh phrasing content di dalam <button>: pakai <span>. */}
+      {/* Only phrasing content is allowed inside <button>: use <span>. */}
       <span className="flex w-full items-start justify-between gap-2">
         <span className="min-w-0">
           <span className="block truncate font-heading text-sm font-semibold text-foreground">

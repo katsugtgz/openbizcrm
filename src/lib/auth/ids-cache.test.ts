@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
- * Kontrak memo per render untuk resolveSessionIds, tanpa DB. cache() React
- * diganti memo per render: satu hasil per (fungsi, argumen) selama satu
- * render, render baru mulai dari kosong.
+ * Per-render memo contract for resolveSessionIds, without a DB. React cache()
+ * is replaced by a per-render memo: one result per (function, argument) for
+ * one render, a new render starts from empty.
  */
 
 type Results = Map<unknown, Map<unknown, unknown>>;
@@ -12,7 +12,7 @@ const { render, USER, ORG, fake } = vi.hoisted(() => {
   const USER = "22222222-2222-4222-8222-222222222222";
   const ORG = "11111111-1111-4111-8111-111111111111";
   return {
-    /** Penyimpanan memo render yang sedang berjalan; ganti = render baru. */
+    /** Memo storage of the render in progress; replace = new render. */
     render: { current: new Map() as Results },
     USER,
     ORG,
@@ -38,7 +38,7 @@ vi.mock("react", async (importOriginal) => {
     cache:
       <Args extends unknown[], Result>(fn: (...args: Args) => Result) =>
       (...args: Args): Result => {
-        // Satu argumen objek (mis. user sesi) = kunci identitas.
+        // One object argument (e.g. the session user) = identity key.
         const key = args.length === 0 ? NO_ARGS : args[0];
         let results = render.current.get(fn);
         if (!results) render.current.set(fn, (results = new Map()));
@@ -75,8 +75,8 @@ vi.mock("@/lib/repos/user-repo", () => ({
   getUserByWorkosId: vi.fn<(id: string) => Promise<typeof fake.user | null>>(),
 }));
 
-// Mode fake aktif: provisioning AuthKit tidak dijalankan, user tak dikenal
-// resolve null.
+// Fake mode active: AuthKit provisioning does not run, an unknown user
+// resolves null.
 vi.mock("./index", () => ({ fakeSessionActive: () => true }));
 
 const SESSION = {
@@ -85,7 +85,7 @@ const SESSION = {
   sessionId: "fake-session",
 };
 
-// Impor statis aman: @/db sudah di-fake di atas, tidak ada koneksi dibuka.
+// Static import is safe: @/db is already faked above, no connection is opened.
 import { getUserByWorkosId } from "@/lib/repos/user-repo";
 import { resolveSessionIds } from "./ids";
 
@@ -99,7 +99,7 @@ describe("resolveSessionIds — memo per render", () => {
   it("bacaan sukses dibagikan ke pemanggil lain di render yang sama", async () => {
     const ids = { userId: USER, orgId: ORG };
     await expect(resolveSessionIds(SESSION)).resolves.toEqual(ids);
-    // Sedang berjalan maupun selesai: satu bacaan DB untuk keduanya.
+    // In flight or finished: one DB read for both.
     const first = resolveSessionIds(SESSION);
     const second = resolveSessionIds(SESSION);
     await expect(first).resolves.toEqual(ids);

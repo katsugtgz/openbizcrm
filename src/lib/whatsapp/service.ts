@@ -168,10 +168,10 @@ export interface EnqueueOutboxInput {
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /**
- * Kunci antrean org (advisory lock) lalu baca sesinya FOR UPDATE. Semua
- * penulis antrean lewat sini, jadi transisi disconnect konkuren tidak bisa
- * commit di antara cek `connected` dan insert (P1). Sesi dibuat lazy di tx
- * yang sama.
+ * Lock the org queue (advisory lock), then read its session FOR UPDATE.
+ * Every queue writer goes through here, so a concurrent disconnect
+ * transition cannot commit between the `connected` check and the insert
+ * (P1). The session is created lazily in the same tx.
  */
 async function lockConnectedSession(tx: Tx, orgId: string): Promise<void> {
   await tx.execute(
@@ -184,7 +184,7 @@ async function lockConnectedSession(tx: Tx, orgId: string): Promise<void> {
     .limit(1)
     .for("update");
   if (!session) {
-    // Lazy-create di tx yang sama; konflik konkuren -> re-read (P2).
+    // Lazy-create in the same tx; on a concurrent conflict, re-read (P2).
     const [created] = await tx
       .insert(whatsappSessions)
       .values({ orgId })
@@ -228,6 +228,9 @@ export async function enqueueWhatsappMessage(
         phone: input.phone.trim(),
         message: input.message,
         status: "queued",
+        // Same post-lock clock as enqueueWhatsappBatch: the column default
+        // now() is the transaction start time, taken before the lock.
+        createdAt: sql`clock_timestamp()`,
       })
       .returning();
     await recordAudit(
@@ -245,24 +248,29 @@ export async function enqueueWhatsappMessage(
   });
 }
 
-/** Audit untuk satu batch: satu baris audit untuk seluruh batch. */
+/** Audit for one batch: one audit row for the whole batch. */
 export interface WhatsappBatchAudit {
   action: string;
   metadata: Record<string, unknown>;
 }
 
 /**
- * Antrekan banyak kiriman sekaligus dalam SATU transaksi (blast): satu
- * advisory lock, satu cek sesi, satu INSERT multi-baris, satu baris audit.
- * Semua baris masuk atau tidak sama sekali — kegagalan di langkah mana pun
- * (item tidak valid, sesi belum connected, audit gagal) tidak meninggalkan
- * antrean setengah jadi.
+ * Enqueue many messages at once in ONE transaction (blast): one advisory
+ * lock, one session check, one multi-row INSERT, one audit row. All rows
+ * go in or none at all: a failure at any step (invalid item, session not
+ * yet connected, audit failed) leaves no half-built queue.
  *
- * FIFO: `createdAt` tiap baris naik 1 mikrodetik sesuai urutan `items`,
- * dihitung dari jam DB seperti baris jalur tunggal. Worker menguras ORDER
- * BY created_at, jadi batch terkirim sesuai urutan daftar dan antrean lain
- * yang masuk sebelum/sesudahnya tetap di posisinya. Baris hasil mengikuti
- * urutan `items`.
+ * FIFO: each row's `createdAt` goes up by 1 microsecond following the order
+ * of `items`, computed from the DB clock like the single-row path. The
+ * worker drains ORDER BY created_at, so the batch is sent in list order and
+ * other entries that came in before or after it stay in position. The
+ * result rows follow the order of `items`.
+ *
+ * The clock is read with clock_timestamp() at INSERT time, after the queue
+ * lock, on this path and on the single-row path. now() returns the
+ * transaction start time, which is taken before the lock, so two enqueues
+ * contending for one org could sort opposite to the order the lock
+ * serialized them in.
  */
 export async function enqueueWhatsappBatch(
   userId: string,
@@ -289,9 +297,9 @@ export async function enqueueWhatsappBatch(
           phone: phone.trim(),
           message,
           status: "queued" as const,
-          // Tanpa ini seluruh batch ber-timestamp sama (satu pernyataan =
-          // satu now()) dan urutan kirim jadi tidak tentu.
-          createdAt: sql`now() + ${idx} * interval '1 microsecond'`,
+          // Offset per row pins the list order: the raw clock reading is not
+          // guaranteed to rise from one row to the next.
+          createdAt: sql`clock_timestamp() + ${idx} * interval '1 microsecond'`,
         })),
       )
       .returning();

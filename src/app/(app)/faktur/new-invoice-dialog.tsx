@@ -86,8 +86,9 @@ export function NewInvoiceDialog({
         continue;
       }
       const qty = Number(it.qty);
-      // Qty kosong, 0, negatif, atau pecahan berarti item belum lengkap — bukan
-      // total yang terlalu besar, jadi jangan sampai ke pesan "batas aman".
+      // An empty, 0, negative or fractional qty means the item is not
+      // complete yet, not a total that is too large, so it must not reach
+      // the "batas aman" message.
       if (!Number.isInteger(qty) || qty <= 0) {
         ok = false;
         incomplete = true;
@@ -96,8 +97,8 @@ export function NewInvoiceDialog({
       try {
         subtotal += computeLineTotals(qty, Number(it.unitPrice), 0).lineTotal;
       } catch {
-        // Kelebihan angka: harga satuan, qty di atas batas kolom DB, atau
-        // qty × harga — pesan "batas aman" memang untuk ini.
+        // Numbers too large: unit price, qty above the DB column limit, or
+        // qty × price: the "batas aman" message is meant for exactly this.
         ok = false;
       }
     }

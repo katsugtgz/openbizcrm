@@ -9,8 +9,9 @@ import { isValidElement, type ReactElement, type ReactNode } from "react";
 import type { Employee } from "@/lib/repos/hrm-repo";
 
 /**
- * Halaman direktori karyawan: kartu statistik menghitung seluruh organisasi
- * lewat agregat, sedangkan tabel tetap dibatasi. Bacaan server diganti spy.
+ * Employee directory page: the stat cards count the whole organisation
+ * through aggregates, while the table stays capped. Server reads are replaced
+ * by spies.
  */
 const wire = vi.hoisted(() => ({
   getSession: vi.fn(),
@@ -35,13 +36,13 @@ vi.mock("@/lib/auth/ids", () => ({
   resolveSessionIds: wire.resolveSessionIds,
 }));
 vi.mock("@/lib/org-scope", async (importOriginal) => ({
-  // hasRole stays real: aturan visibilitas toggle di halaman yang diuji.
+  // hasRole stays real: the page's toggle visibility rules are under test.
   ...(await importOriginal<typeof import("@/lib/org-scope")>()),
   requireOrgRole: wire.requireOrgRole,
 }));
 vi.mock("@/lib/repos/hrm-repo", () => ({
-  // Batas 2, bukan 500: tabel 500 baris lambat dirender di jsdom, logika
-  // pemotongannya sama.
+  // Limit 2, not 500: a 500-row table is slow to render in jsdom, the
+  // capping logic is the same.
   EMPLOYEE_LIST_DEFAULT_LIMIT: 2,
   listEmployees: wire.listEmployees,
   getEmployeeStats: wire.getEmployeeStats,
@@ -90,9 +91,9 @@ const employee = (n: number): Employee => ({
 });
 
 /**
- * jsdom hanya merender seperti klien, dan renderer klien menolak komponen
- * server async. Seperti RSC: tiap komponen async ditunggu dulu, lalu pohon
- * hasilnya yang dirender.
+ * jsdom only renders like a client, and the client renderer rejects async
+ * server components. Like RSC: every async component is awaited first, then
+ * the resulting tree is rendered.
  */
 async function awaitServerComponents(node: ReactNode): Promise<unknown> {
   if (Array.isArray(node)) return Promise.all(node.map(awaitServerComponents));
@@ -114,7 +115,7 @@ async function awaitServerComponents(node: ReactNode): Promise<unknown> {
   return { ...element, props };
 }
 
-/** Kartu statistik: elemen terdalam yang memuat label, angka, dan sublabelnya. */
+/** Stat card: the innermost element holding the label, figure and sublabel. */
 const statCard = (label: string) =>
   screen.getByText(label).closest(".group") as HTMLElement;
 
@@ -136,7 +137,7 @@ beforeEach(() => {
 
 describe("karyawan page", () => {
   it("stat cards count the whole organisation while the list stops at its limit", async () => {
-    // 743 karyawan; daftar hanya membawa beberapa pertama (+1 baris pemeriksa).
+    // 743 employees; the list only brings the first few (+1 probe row).
     wire.listEmployees.mockResolvedValue([
       employee(1),
       employee(2),
@@ -150,8 +151,9 @@ describe("karyawan page", () => {
 
     await renderPage();
 
+    // The limit is mocked to 2 above, so the copy must say 2, not spell 500.
     const expected: [label: string, value: string, sublabel: string][] = [
-      ["Total Karyawan", "743", "Seluruh organisasi, daftar 500 pertama"],
+      ["Total Karyawan", "743", "Seluruh organisasi, daftar 2 pertama"],
       ["Karyawan Aktif", "700", "Status kerja berjalan"],
       ["Nonaktif / Resign", "43", "Nonaktif atau ditangguhkan"],
     ];
@@ -160,11 +162,11 @@ describe("karyawan page", () => {
       expect(within(card).getByText(value)).toBeInTheDocument();
       expect(within(card).getByText(sublabel)).toBeInTheDocument();
     }
-    // Baris pemeriksa ke-3 tidak ditampilkan.
+    // The third row, the probe row, is not displayed.
     expect(document.querySelectorAll("tbody tr")).toHaveLength(2);
     expect(
       screen.getByText(
-        "Menampilkan 500 karyawan pertama (batas baca) — paginasi menyusul.",
+        "Menampilkan 2 karyawan pertama (batas baca) — paginasi menyusul.",
       ),
     ).toBeInTheDocument();
     expect(wire.getEmployeeStats).toHaveBeenCalledWith(ORG);
@@ -188,12 +190,12 @@ describe("karyawan page", () => {
     wire.getOrgWaNotifyEnabled.mockResolvedValue(true);
     const first: RenderResult = await renderPage("admin");
 
-    // Label menyebut keadaan; aria-pressed akan mengulang hal yang sama.
+    // The label states the state; aria-pressed would repeat the same thing.
     const toggle = screen.getByRole("button", {
       name: "Notifikasi WA HR: Aktif",
     });
     expect(toggle).not.toHaveAttribute("aria-pressed");
-    // Menekan tombol saat aktif = mematikan.
+    // Pressing the button while active = turning it off.
     expect(
       toggle.closest("form")?.querySelector('input[name="waNotifyEnabled"]'),
     ).toHaveProperty("value", "false");

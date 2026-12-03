@@ -9,7 +9,7 @@ import { formatIDR, formatIDRTotal } from "@/lib/money";
 import { getDealStats, listDeals } from "@/lib/repos/crm-repo";
 import { countPresentToday, getEmployeeStats } from "@/lib/repos/hrm-repo";
 import { getOrg } from "@/lib/repos/org-repo";
-import { countActiveProjects, listProjects } from "@/lib/repos/project-repo";
+import { countActiveProjects, countProjects } from "@/lib/repos/project-repo";
 import { listAnnouncements } from "@/lib/review/service";
 import {
   DashboardView,
@@ -19,7 +19,7 @@ import {
 
 export const metadata = { title: "Dashboard" };
 
-/** Item feed aktivitas yang diambil per sumber, dan total yang ditampilkan. */
+/** Activity feed items fetched per source, and the total that is displayed. */
 const FEED_SIZE = 6;
 
 const PIPELINE_SLICES: {
@@ -32,12 +32,12 @@ const PIPELINE_SLICES: {
   { status: "lost", label: "Kalah", colorClass: "bg-status-error-dot" },
 ];
 
-/** Hasil query yang gagal menjadi null, bukan nol: null ditampilkan "—". */
+/** A failed query result becomes null, not zero: null is displayed as "—". */
 function valueOf<T>(result: PromiseSettledResult<T>): T | null {
   return result.status === "fulfilled" ? result.value : null;
 }
 
-/** Item feed aktivitas beserta stempel waktunya, untuk urut lintas sumber. */
+/** Activity feed items with their timestamp, for ordering across sources. */
 function feedEntries<T extends { createdAt: Date }>(
   rows: T[] | null,
   toActivity: (row: T) => DashboardActivityItem,
@@ -74,7 +74,7 @@ async function loadDashboardSummary(): Promise<DashboardSummary | null> {
     presentRes,
     leavesRes,
     activeProjectsRes,
-    projectsRes,
+    totalProjectsRes,
     dealStatsRes,
     dealsRes,
     invoiceStatsRes,
@@ -82,13 +82,14 @@ async function loadDashboardSummary(): Promise<DashboardSummary | null> {
     announcementsRes,
     reportsRes,
   ] = await Promise.allSettled([
-    // KPI selalu dari query agregat tanpa cap; daftar hanya mengisi feed.
+    // KPIs always come from the aggregate query without a cap; the list
+    // only fills the feed.
     getOrg(ids.orgId),
     getEmployeeStats(ids.orgId),
     countPresentToday(ids.orgId, today),
     countPendingLeaves(ids.userId, ids.orgId),
     countActiveProjects(ids.orgId),
-    listProjects(ids.orgId),
+    countProjects(ids.orgId),
     getDealStats(ids.orgId),
     listDeals(ids.orgId, undefined, FEED_SIZE),
     getInvoiceStats(ids.orgId),
@@ -102,7 +103,7 @@ async function loadDashboardSummary(): Promise<DashboardSummary | null> {
   const presentToday = valueOf(presentRes);
   const pendingLeaves = valueOf(leavesRes);
   const activeProjects = valueOf(activeProjectsRes);
-  const projects = valueOf(projectsRes);
+  const totalProjects = valueOf(totalProjectsRes);
   const dealStats = valueOf(dealStatsRes);
   const deals = valueOf(dealsRes);
   const invoiceStats = valueOf(invoiceStatsRes);
@@ -117,7 +118,8 @@ async function loadDashboardSummary(): Promise<DashboardSummary | null> {
     : null;
   const netProfit = reports ? reports.income.netIncome : null;
 
-  // null = query agregat deal gagal: bagian pipeline tampil tidak tersedia.
+  // null = the deal aggregate query failed: the pipeline section appears
+  // unavailable.
   const pipelineSlices = dealStats
     ? PIPELINE_SLICES.flatMap(({ status, label, colorClass }) => {
         const { count, value } = dealStats[status];
@@ -125,7 +127,7 @@ async function loadDashboardSummary(): Promise<DashboardSummary | null> {
       })
     : null;
 
-  // Feed diurutkan dari stempel waktu tiap item, bukan per sumber.
+  // The feed is sorted by each item's timestamp, not per source.
   const activities = [
     ...feedEntries(announcements, (a) => ({
       id: `ann-${a.id}`,
@@ -169,7 +171,7 @@ async function loadDashboardSummary(): Promise<DashboardSummary | null> {
     totalEmployees: employeeStats ? employeeStats.total : null,
     pendingLeaves,
     activeProjects,
-    totalProjects: projects ? projects.length : null,
+    totalProjects,
     salesMtdFormatted: revenueMtd === null ? "—" : formatIDRTotal(revenueMtd),
     openDealsCount: dealStats ? dealStats.open.count : null,
     openDealsValueFormatted: dealStats

@@ -346,9 +346,9 @@ export async function generateTodayAction(
           createdRows.push({ id: row.id, title: row.title });
         }
       }
-      // Satu baris audit per task baru, ditulis DI DALAM transaksi: kalau
-      // audit gagal, task harian yang baru dibuat ikut rollback — tidak ada
-      // task tersimpan tanpa audit.
+      // One audit row per new task, written INSIDE the transaction: if the
+      // audit fails, the newly created daily tasks roll back too, so no
+      // task is stored without an audit.
       await recordAuditBatch(
         createdRows.map((row) => ({
           orgId,

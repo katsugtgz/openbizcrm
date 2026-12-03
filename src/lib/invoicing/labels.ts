@@ -1,8 +1,9 @@
 import type { InvoiceStatus } from "@/lib/invoicing/service";
 
 /**
- * Label dan varian badge status faktur: satu definisi untuk daftar, detail,
- * dan dashboard (pola deals/labels — modul bersama tanpa "use client").
+ * Label and badge variant of each invoice status: one definition for the list,
+ * detail, and dashboard (the deals/labels pattern, a shared module without
+ * "use client").
  */
 export interface InvoiceStatusMeta {
   label: string;
@@ -17,7 +18,7 @@ export const INVOICE_STATUS_META: Record<InvoiceStatus, InvoiceStatusMeta> = {
   cancelled: { label: "Batal", variant: "neutral" },
 };
 
-/** Status di luar daftar: tampilkan apa adanya dengan badge netral. */
+/** A status outside the list: show it as is with a neutral badge. */
 export function invoiceStatusMeta(status: string): InvoiceStatusMeta {
   return (
     INVOICE_STATUS_META[status as InvoiceStatus] ?? {

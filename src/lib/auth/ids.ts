@@ -225,22 +225,22 @@ async function resolveSessionIdsOnce(
   return { userId: dbUser.id, orgId };
 }
 
-// Memo per render; kuncinya objek user sesi (lihat resolveSessionIds).
+// Memo per render; the key is the session user object (see resolveSessionIds).
 const sessionReads = cache(
   () => new Map<SessionUser, Promise<ResolvedIds | null>>(),
 );
 
 /**
- * Satu render = satu bacaan: layout (app) dan halaman sama-sama memanggil
- * ini, dan tiap pemanggil membaca user, org, lalu membership. Di luar render
- * (server action, worker) cache React tidak aktif: tiap pemanggilan mendapat
- * Map baru, jadi hasil dan keamanannya sama seperti fungsi biasa.
+ * One render = one read: the (app) layout and the page both call this, and
+ * each caller reads the user, the org, then the membership. Outside a render
+ * (server action, worker) the React cache is off: each call gets a new Map,
+ * so the result and its safety are the same as for a plain function.
  *
- * Hanya bacaan yang sedang berjalan dan hasil sukses yang diingat. Null
- * (mis. user belum ter-provision) dan error DB sementara dihapus dari memo,
- * jadi pemanggil berikutnya di render yang sama membaca ulang — kalau ikut
- * diingat, satu kegagalan sementara membuat seluruh render (layout dan
- * halaman) menelan error atau null yang sebenarnya bisa pulih.
+ * Only in-flight reads and successful results are remembered. Null (e.g. the
+ * user is not provisioned yet) and a transient DB error are removed from the
+ * memo, so the next caller in the same render reads again. If they were
+ * remembered too, one transient failure would make the whole render (layout
+ * and page) swallow an error or null that could actually have recovered.
  */
 export async function resolveSessionIds(
   user: SessionUser,

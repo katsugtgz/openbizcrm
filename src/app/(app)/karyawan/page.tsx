@@ -78,8 +78,8 @@ async function EmployeeTable({
   orgId: string;
   showSalary: boolean;
 }) {
-  // Kartu statistik dari agregat seluruh org (tanpa cap); daftar di bawah
-  // tetap 500 karyawan pertama.
+  // Statistic cards come from the whole-org aggregate (no cap); the list
+  // below remains the first 500 employees.
   const [rows, stats] = await Promise.all([
     listEmployees(orgId, { limit: EMPLOYEE_LIST_DEFAULT_LIMIT + 1 }),
     getEmployeeStats(orgId),
@@ -95,7 +95,7 @@ async function EmployeeTable({
           value={stats.total}
           sublabel={
             truncated
-              ? "Seluruh organisasi, daftar 500 pertama"
+              ? `Seluruh organisasi, daftar ${EMPLOYEE_LIST_DEFAULT_LIMIT} pertama`
               : "Terdaftar di direktori"
           }
           icon={Users}
@@ -123,7 +123,7 @@ async function EmployeeTable({
           <CardTitle>Daftar Karyawan</CardTitle>
           <CardDescription>
             {truncated
-              ? "Menampilkan 500 karyawan pertama (batas baca) — paginasi menyusul."
+              ? `Menampilkan ${EMPLOYEE_LIST_DEFAULT_LIMIT} karyawan pertama (batas baca) — paginasi menyusul.`
               : `${employees.length} karyawan tercatat pada organisasi ini.`}
           </CardDescription>
         </CardHeader>
@@ -255,8 +255,8 @@ async function EmployeeTable({
 }
 
 /**
- * Kill-switch notifikasi WA HR org-wide; hanya dirender untuk admin.
- * Keadaan sudah terbaca dari label tombol, jadi tanpa aria-pressed.
+ * Org-wide HR WhatsApp notification kill-switch; only rendered for admins.
+ * The state can already be read from the button label, so no aria-pressed.
  */
 async function OrgWaNotifyToggle({ orgId }: { orgId: string }) {
   const enabled = await getOrgWaNotifyEnabled(orgId);

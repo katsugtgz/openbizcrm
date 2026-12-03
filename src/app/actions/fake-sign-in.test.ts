@@ -37,7 +37,7 @@ beforeEach(() => {
 afterEach(() => {
   if (previousAuthFake === undefined) delete process.env.AUTH_FAKE;
   else process.env.AUTH_FAKE = previousAuthFake;
-  // NODE_ENV kembali ke nilai semula, termasuk "tadinya tidak ter-set".
+  // NODE_ENV is restored to its original value, including "was unset before".
   vi.unstubAllEnvs();
 });
 
@@ -76,8 +76,8 @@ describe("fakeSignInAction (dev-only, AUTH_FAKE=1)", () => {
     expect(setCookie).not.toHaveBeenCalled();
   });
 
-  // Fail-closed di produksi: AUTH_FAKE=1 yang tertinggal di env tidak bisa
-  // memunculkan sesi palsu, walau id-nya ada di daftar.
+  // Fail-closed in production: an AUTH_FAKE=1 left behind in env cannot
+  // produce a fake session, even when the id is on the list.
   it("NODE_ENV=production: ke /login tanpa cookie walau AUTH_FAKE=1", async () => {
     vi.stubEnv("NODE_ENV", "production");
     await expect(redirectTarget(signIn("seed-owner-1"))).resolves.toBe(

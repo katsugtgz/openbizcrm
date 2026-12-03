@@ -3,6 +3,7 @@ import {
   findAutoReplyMatch,
   matchAutoReplyRule,
   validateAutoReplyInput,
+  validateRegexSafety,
   MAX_AUTO_REPLY_KEYWORD_LENGTH,
   MAX_AUTO_REPLY_REPLY_LENGTH,
   MAX_REGEX_INPUT_LENGTH,
@@ -148,7 +149,7 @@ describe("keamanan regex (anti-ReDoS, PR #25 match.ts:67)", () => {
     validateAutoReplyInput({ keyword, matchType: "regex", reply: "x" });
 
   it.each([
-    // kuantifier bersarang
+    // nested quantifiers
     "(a+)+$",
     "(a*)*",
     "([a-z]+)*",
@@ -157,7 +158,7 @@ describe("keamanan regex (anti-ReDoS, PR #25 match.ts:67)", () => {
     "((a+)b)+",
     "([a-zA-Z]+)*$",
     "(?:\\w+\\s?)*$",
-    // alternasi di dalam grup berkuantifier
+    // alternation inside a quantified group
     "(a|a)+$",
     "(a|aa)+$",
     "(\\w|a)+",
@@ -170,13 +171,13 @@ describe("keamanan regex (anti-ReDoS, PR #25 match.ts:67)", () => {
     "a(?!b)",
     "(?<=a)b",
     "(?<!a)b",
-    // batas pengulangan dan kedalaman grup
+    // repetition bounds and group depth
     "a{1,99999}",
     "a{51,}",
     "((((((a))))))",
   ])("menolak pola rawan ReDoS: %s", (keyword) => {
     expect(validate(keyword)).toMatch(/^Pola regex tidak aman: .+\.$/);
-    // Baris lama di DB (ditulis sebelum validasi ada) tidak pernah cocok.
+    // Old rows in the DB (written before validation existed) never match.
     expect(matchAutoReplyRule(regex(keyword), "a".repeat(40) + "!")).toBe(
       false,
     );
@@ -215,9 +216,55 @@ describe("keamanan regex (anti-ReDoS, PR #25 match.ts:67)", () => {
     expect(matchAutoReplyRule(regex(keyword), text)).toBe(expected);
   });
 
+  it("accepts uppercase hex digits in \\x and \\u escapes like native RegExp does", () => {
+    expect(validate("\\x4A\\u0042")).toBeNull();
+    expect(matchAutoReplyRule(regex("\\x4A\\u0042"), "jb")).toBe(true);
+    expect(matchAutoReplyRule(regex("\\x4A\\u0042"), "hb")).toBe(false);
+    // Incomplete escapes stay rejected.
+    expect(validate("\\x4G")).not.toBeNull();
+  });
+
+  it("rejects reversed quantifier bounds like a{5,2} instead of matching them as a{2}", () => {
+    expect(validateRegexSafety("a{5,2}")).toBe(
+      "Pola regex tidak aman: batas pengulangan tidak urut.",
+    );
+    expect(matchAutoReplyRule(regex("a{5,2}"), "aa")).toBe(false);
+  });
+
+  it("matches case-insensitive ranges that cross the ASCII case boundary like native RegExp", () => {
+    const crossing = regex("[Z-a]");
+    expect(validate("[Z-a]")).toBeNull();
+    expect(matchAutoReplyRule(crossing, "A")).toBe(true);
+    expect(matchAutoReplyRule(crossing, "z")).toBe(true);
+    expect(matchAutoReplyRule(crossing, "[")).toBe(true);
+    expect(matchAutoReplyRule(crossing, "B")).toBe(false);
+    expect(matchAutoReplyRule(crossing, "b")).toBe(false);
+    expect(matchAutoReplyRule(regex("[B-b]"), "A")).toBe(true);
+    expect(matchAutoReplyRule(regex("[a-c]"), "B")).toBe(true);
+    expect(matchAutoReplyRule(regex("[^Z-a]"), "A")).toBe(false);
+  });
+
+  it("folds case inside classes like native RegExp for non-ASCII letters", () => {
+    // U+212A KELVIN SIGN, U+212B ANGSTROM SIGN, U+2126 OHM SIGN and U+1E9E
+    // CAPITAL SHARP S uppercase to themselves, so native `/i` keeps them out
+    // of ranges built from their lowercase form.
+    expect(matchAutoReplyRule(regex("[a-z]"), "K")).toBe(false);
+    expect(matchAutoReplyRule(regex("[^a-z]"), "K")).toBe(true);
+    expect(matchAutoReplyRule(regex("[À-ÿ]"), "Å")).toBe(false);
+    expect(matchAutoReplyRule(regex("[ω]"), "Ω")).toBe(false);
+    expect(matchAutoReplyRule(regex("[ -ß]"), "ẞ")).toBe(false);
+    // A range folds against every code unit it contains: `[α-ς]` holds final
+    // sigma, whose uppercase is "Σ", so the other sigmas match too.
+    expect(matchAutoReplyRule(regex("[α-ς]"), "Σ")).toBe(true);
+    expect(matchAutoReplyRule(regex("[α-ς]"), "σ")).toBe(true);
+    expect(matchAutoReplyRule(regex("[ς]"), "Σ")).toBe(true);
+    expect(matchAutoReplyRule(regex("[ǅ]"), "Ǆ")).toBe(true);
+  });
+
   it("teks panjang non-cocok selesai cepat (mesin linear-time)", () => {
-    // Di mesin backtracking bawaan: `a?` berantai ~2^n detik-menit,
-    // `a{0,50}` berantai 4 detik, `a*a*b` 3,8 detik pada 500 karakter.
+    // On the native backtracking engine: chained `a?` takes ~2^n seconds to
+    // minutes, chained `a{0,50}` 4 seconds, `a*a*b` 3.8 seconds on 500
+    // characters.
     const heavy: Array<[string, string, boolean]> = [
       ["a?".repeat(40) + "b", "a".repeat(60), false],
       ["a?".repeat(40) + "b", "a".repeat(40) + "b", true],
@@ -225,8 +272,8 @@ describe("keamanan regex (anti-ReDoS, PR #25 match.ts:67)", () => {
       ["a{0,50}a{0,50}a{0,50}b", "a".repeat(150), false],
       ["a{0,50}a{0,50}a{0,50}b", "a".repeat(120) + "b", true],
       ["a*a*a*b", "a".repeat(500), false],
-      // 401 karakter: di bawah potongan MAX_REGEX_INPUT_LENGTH, jadi "!"
-      // di akhir masih ikut diuji.
+      // 401 characters: below the MAX_REGEX_INPUT_LENGTH cutoff, so the "!"
+      // at the end is still tested.
       ["^\\w+\\s*\\w+\\s*\\w+$", "a".repeat(400) + "!", false],
       ["^.*\\d+.*$", "7".repeat(500), true],
     ];
@@ -266,6 +313,8 @@ describe("keamanan regex (anti-ReDoS, PR #25 match.ts:67)", () => {
       "\\n",
       "\\x41",
       "\\u0062",
+      "\\x5F",
+      "\\u000A",
       "\\d",
       "\\w",
       "\\s",
@@ -273,6 +322,10 @@ describe("keamanan regex (anti-ReDoS, PR #25 match.ts:67)", () => {
       "[ab]",
       "[^a]",
       "[a-c1-3]",
+      "[Z-a]",
+      "[À-ÿ]",
+      "[α-ς]",
+      "[ς]",
       "[\\w-]",
       "[\\d\\s]",
       ".",
@@ -307,14 +360,17 @@ describe("keamanan regex (anti-ReDoS, PR #25 match.ts:67)", () => {
       }
       return out;
     };
-    const TEXT = "aAbB_1 -!\n\t.";
+    // Plus KELVIN SIGN, ANGSTROM SIGN and OHM SIGN: non-ASCII letters whose
+    // lowercase is an ASCII, Latin-1 or Greek letter.
+    const TEXT = "aAbB_1 -!\n\t.KÅΩΣςǄ";
     let compared = 0;
     for (let s = 0; s < 4000; s++) {
       const keyword = gen(2);
-      if (validate(keyword) !== null) continue; // pola ditolak: tak perlu identik
+      if (validate(keyword) !== null) continue; // rejected pattern: need not be identical
       for (let t = 0; t < 4; t++) {
-        // Karakter pertama bukan spasi: teks tidak habis ter-trim. Oracle
-        // memakai pola dan teks ter-trim, sama seperti perilaku lama.
+        // The first character is not a space: the text is not trimmed away.
+        // The oracle uses the trimmed pattern and text, same as the old
+        // behavior.
         let text = pick(["a", "b", "A", "1", "!", "_"]);
         const len = Math.floor(rand() * 8);
         for (let j = 0; j < len; j++)

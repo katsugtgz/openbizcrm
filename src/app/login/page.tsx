@@ -5,7 +5,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ChevronRight,
-  ShieldCheck,
+  Info,
 } from "lucide-react";
 import { session } from "@/lib/auth";
 import { redirect } from "next/navigation";
@@ -23,8 +23,9 @@ import {
 import { isWorkosConfigured } from "@/lib/auth/config";
 
 /**
- * Mode demo lokal (AUTH_FAKE=1 di luar produksi): siapa pun bisa masuk tanpa
- * kata sandi, jadi teks di halaman tidak boleh menjanjikan sesi terenkripsi.
+ * Local demo mode (AUTH_FAKE=1 outside production): anyone can sign in
+ * without a password, so the page text must not promise an encrypted
+ * session.
  */
 const fakeMode =
   process.env.AUTH_FAKE === "1" && process.env.NODE_ENV !== "production";
@@ -212,14 +213,13 @@ export default function LoginPage() {
           </CardContent>
         </Card>
 
+        {/* No security or storage promise here: this line also shows when WorkOS
+            is not configured and nobody can sign in. */}
         <p className="mt-6 inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-          <ShieldCheck
-            className="size-3.5 text-brand-text"
-            aria-hidden="true"
-          />
+          <Info className="size-3.5 text-brand-text" aria-hidden="true" />
           {fakeMode
             ? "Mode demo: siapa pun bisa masuk tanpa kata sandi. Jangan pakai data asli."
-            : "Sesi Anda terlindungi dan data dikelola dengan aman oleh OpenBizCRM."}
+            : "Tidak bisa masuk? Hubungi administrator organisasi Anda."}
         </p>
       </main>
     </div>

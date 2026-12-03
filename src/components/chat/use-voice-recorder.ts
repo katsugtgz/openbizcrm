@@ -51,7 +51,7 @@ function stopTimer(
   }
 }
 
-/** stop() pada perekam yang sudah berhenti melempar InvalidStateError. */
+/** stop() on a recorder that has already stopped throws InvalidStateError. */
 function stopRecorder(
   recorderRef: React.RefObject<MediaRecorder | null>,
 ): void {
@@ -92,14 +92,15 @@ export function useVoiceRecorder({
   // true sejak mic ditekan sampai izin dijawab: klik kedua tidak boleh
   // memulai perekaman kedua di samping yang pertama.
   const startingRef = React.useRef(false);
-  // Kunci idempotensi + fileId unggahan milik blob yang sedang dipratinjau.
-  // Kirim ulang blob yang sama memakai keduanya lagi, jadi server melihat
-  // retry (no-op kalau percobaan pertama sebenarnya sudah tersimpan), bukan
-  // pesan suara kedua. fileId ikut: kunci sama + berkas beda ditolak server.
+  // Idempotency key + upload fileId owned by the blob currently in preview.
+  // Re-sending the same blob reuses both, so the server sees a retry (a no-op
+  // if the first attempt was in fact already stored), not a second voice
+  // message. fileId is included: same key + different file is rejected by
+  // the server.
   const clientMsgIdRef = React.useRef<string | null>(null);
   const uploadedFileIdRef = React.useRef<string | null>(null);
 
-  /** Blob lain = identitas lain: kunci lama tidak boleh terbawa. */
+  /** Another blob = another identity: the old key must not carry over. */
   const forgetSendIdentity = () => {
     clientMsgIdRef.current = null;
     uploadedFileIdRef.current = null;
@@ -214,8 +215,8 @@ export function useVoiceRecorder({
     timerRef.current = setInterval(() => {
       const sec = Math.floor((Date.now() - startRef.current) / 1000);
       setElapsed(sec);
-      // Berhenti otomatis di batas (onstop membangun pratinjau). Interval masih
-      // berjalan sampai onstop: tick berikutnya tidak boleh stop() lagi.
+      // Auto-stop at the limit (onstop builds the preview). The interval
+      // still runs until onstop: the next tick must not call stop() again.
       if (sec >= VOICE_MAX_DURATION_SEC) stopRecorder(recorderRef);
     }, 250);
   }
@@ -265,7 +266,7 @@ export function useVoiceRecorder({
     try {
       clientMsgIdRef.current ??= newVoiceClientMsgId();
       let fileId = uploadedFileIdRef.current;
-      // Unggahan yang sudah berhasil tidak diulang saat Kirim ulang.
+      // An upload that already succeeded is not repeated on re-send.
       if (!fileId) {
         const ext = voiceFileExtension(
           mimeRef.current.split(";")[0].trim().toLowerCase(),
@@ -286,7 +287,7 @@ export function useVoiceRecorder({
           setState("preview");
           return;
         }
-        // Content-Type WAJIB MIME bertanda (pola cloud-browser).
+        // Content-Type MUST be the tagged MIME type (cloud-browser pattern).
         const put = await fetch(presigned.uploadUrl, {
           method: "PUT",
           body: blob,
@@ -307,6 +308,13 @@ export function useVoiceRecorder({
       const sent = await sendVoiceNoteAction(sfd);
       if (!sent.ok) {
         toast.error(sent.error ?? "Gagal mengirim pesan suara.");
+        // Server signal: the upload reservation has been cleaned up, fileId
+        // is dead. The next Kirim presigns + uploads again with the same key
+        // (this attempt never reached the message transaction). Other
+        // failures keep the fileId: the previous attempt may already be
+        // stored, and a new fileId for that message is rejected by the
+        // server.
+        if (sent.reupload) uploadedFileIdRef.current = null;
         setState("preview");
         return;
       }

@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { auditLogs, orgMemberships } from "@/db/schema";
 import { OrgScopeError, requireOrgRole } from "@/lib/org-scope";
@@ -57,14 +57,21 @@ export async function recordAudit(
   return log;
 }
 
+// postgres.js refuses a statement with 65,534 parameters or more
+// (MAX_PARAMETERS_EXCEEDED) and one audit row binds 7, a failure that rolls
+// back the caller's whole transaction. 1,000 rows leave room for new columns.
+const INSERT_CHUNK = 1000;
+
 /**
- * Beberapa baris audit dari satu aksi (satu org, satu user) dalam SATU
- * insert multi-baris: cek membership sekali, satu round trip, dan
- * createdAt eksplisit naik berurutan sesuai urutan input — riwayat yang
- * diurutkan createdAt tidak lagi seri kalau baris ditulis bersamaan.
- * Pemanggil di dalam transaksi wajib pass tx agar batch ikut atomic.
- * Input kosong = tanpa query.
+ * Several audit rows from one action (one org, one user): membership is
+ * checked once, then one INSERT statement per INSERT_CHUNK rows. createdAt
+ * comes from the database clock, now() plus one millisecond per row in input
+ * order, so a history sorted by createdAt does not tie when rows are written
+ * together.
+ * A caller inside a transaction must pass tx so the batch stays atomic.
+ * Empty input runs no query.
  */
+
 export async function recordAuditBatch(
   inputs: Parameters<typeof recordAudit>[0][],
   exec: Tx | typeof db = db,
@@ -72,8 +79,8 @@ export async function recordAuditBatch(
   const [first] = inputs;
   if (!first) return [];
   const { orgId, userId } = first;
-  // Membership dicek satu kali untuk satu pasangan org + user; batch campur
-  // akan lolos tanpa cek untuk baris lainnya.
+  // Membership is checked once for one org + user pair; a mixed batch would
+  // pass without a check for the remaining rows.
   if (
     inputs.some((input) => input.orgId !== orgId || input.userId !== userId)
   ) {
@@ -82,7 +89,7 @@ export async function recordAuditBatch(
       "Satu batch audit wajib satu organisasi dan satu pengguna.",
     );
   }
-  // Alasan cek sama dengan recordAudit: user yang dicatat benar anggota org.
+  // Same reason as recordAudit: the recorded user is truly an org member.
   const [membership] = await exec
     .select({ id: orgMemberships.id })
     .from(orgMemberships)
@@ -96,21 +103,29 @@ export async function recordAuditBatch(
       "Pengguna bukan anggota organisasi ini.",
     );
   }
-  const baseMs = Date.now();
-  return exec
-    .insert(auditLogs)
-    .values(
-      inputs.map((input, i) => ({
-        orgId: input.orgId,
-        userId: input.userId,
-        action: input.action,
-        entity: input.entity ?? null,
-        entityId: input.entityId ?? null,
-        metadata: input.metadata ?? null,
-        createdAt: new Date(baseMs + i),
-      })),
-    )
-    .returning();
+  // Same clock as the createdAt default of recordAudit: now() is fixed for
+  // the whole transaction, and the offset counts rows of the whole batch, so
+  // the order keeps rising from one chunk to the next.
+  const rows = inputs.map((input, i) => ({
+    orgId: input.orgId,
+    userId: input.userId,
+    action: input.action,
+    entity: input.entity ?? null,
+    entityId: input.entityId ?? null,
+    metadata: input.metadata ?? null,
+    createdAt: sql`now() + (${i} * interval '1 millisecond')`,
+  }));
+  const logs: AuditLog[] = [];
+  for (let at = 0; at < rows.length; at += INSERT_CHUNK) {
+    // react-doctor-disable-next-line react-doctor/async-await-in-loop -- the chunks share one connection and run one after another
+    logs.push(
+      ...(await exec
+        .insert(auditLogs)
+        .values(rows.slice(at, at + INSERT_CHUNK))
+        .returning()),
+    );
+  }
+  return logs;
 }
 
 export type AuditTx = Tx;

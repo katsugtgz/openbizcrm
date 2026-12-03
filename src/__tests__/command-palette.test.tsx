@@ -34,6 +34,8 @@ function openFromTrigger() {
   render(
     <>
       <CommandPaletteTrigger />
+      {/* Same markup as the main region in app-shell.tsx. */}
+      <main id="main-content" tabIndex={-1} />
       <CommandPalette />
     </>,
   );
@@ -43,7 +45,7 @@ function openFromTrigger() {
   flushFrames();
   const input = screen.getByRole("combobox", { name: INPUT });
   expect(input).toHaveFocus();
-  return { trigger, input };
+  return { trigger, input, main: screen.getByRole("main") };
 }
 
 beforeEach(() => {
@@ -85,6 +87,22 @@ describe("CommandPalette focus", () => {
     flushFrames();
     expect(trigger).not.toHaveFocus();
   });
+
+  it.each(["Enter", "mousedown"])(
+    "moves focus to the main content after opening a page by %s",
+    (how) => {
+      const { input, main } = openFromTrigger();
+      fireEvent.change(input, { target: { value: "obrol" } });
+      if (how === "Enter") fireEvent.keyDown(input, { key: "Enter" });
+      else {
+        fireEvent.mouseDown(screen.getByRole("option", { name: /Obrolan/ }));
+      }
+
+      expect(router.push).toHaveBeenCalledWith("/obrolan");
+      expect(screen.queryByRole("dialog", { name: DIALOG })).toBeNull();
+      expect(main).toHaveFocus();
+    },
+  );
 
   it("keeps the search field focused when another part of the palette is pressed", () => {
     const { input } = openFromTrigger();

@@ -1,17 +1,17 @@
 /**
- * Blast WhatsApp ke daftar kontak (story 83): sumber kontak CRM, cap
- * penerima, audit bernomor samar.
+ * WhatsApp blast to a contact list (story 83): CRM contact source, recipient
+ * cap, audit with masked numbers.
  *
- * Kebijakan rate limit (2 lapis, jujur soal batasnya):
- * 1. sendBlast mengantre FIFO ke outbox yang sama dalam satu transaksi atomik
- *    (cap BLAST_MAX_RECIPIENTS per panggilan) — cepat, tanpa sleep.
- * 2. Penegakan laju kirim ada di WORKER drain (drainOutbox opts
- *    minIntervalMs/maxMessagesPerDrain, ./worker.ts) — gunakan
- *    blastIntervalMs(BLAST_DEFAULT_RATE_PER_MINUTE) agar blast tidak
- *    menembak ratusan pesan sekaligus (pemicu ban — lihat peringatan di
- *    ./service.ts). Estimasi durasi: planBlast().
+ * Rate limit policy (2 layers, honest about its limits):
+ * 1. sendBlast enqueues FIFO to the same outbox in one atomic transaction
+ *    (cap BLAST_MAX_RECIPIENTS per call) — fast, no sleep.
+ * 2. The send rate is enforced in the WORKER drain (drainOutbox opts
+ *    minIntervalMs/maxMessagesPerDrain, ./worker.ts) — use
+ *    blastIntervalMs(BLAST_DEFAULT_RATE_PER_MINUTE) so a blast does not fire
+ *    hundreds of messages at once (a ban trigger — see the warning in
+ *    ./service.ts). Duration estimate: planBlast().
  *
- * Peran: admin (kirim massal + baca PII kontak).
+ * Role: admin (bulk send + reading contact PII).
  */
 import { and, eq, isNotNull } from "drizzle-orm";
 import { db, schema } from "@/db";
@@ -122,14 +122,15 @@ export interface BlastResult {
 }
 
 /**
- * Kirim blast: antrekan `message` yang sama ke semua penerima lewat outbox
- * dalam SATU transaksi (enqueueWhatsappBatch) — cek connected, INSERT
- * multi-baris, dan audit blast. Semua penerima masuk antrean atau tidak
- * sama sekali; sesi belum connected melempar sebelum ada yang antre.
- * Audit ringkas `whatsapp.blast.send` mencakup sampel nomor samar.
+ * Send blast: enqueue the same `message` to all recipients through the
+ * outbox in ONE transaction (enqueueWhatsappBatch): connected check,
+ * multi-row INSERT, and blast audit. All recipients are enqueued or none
+ * at all; a session that is not connected yet throws before anything is
+ * enqueued. The brief `whatsapp.blast.send` audit includes a sample of
+ * masked numbers.
  *
- * Penerima dilewatkan SUDAH ter-resolve (lihat listBlastContacts) agar
- * fungsi ini murni orkestrasi antre + audit dan mudah diuji.
+ * Recipients arrive ALREADY resolved (see listBlastContacts), so this
+ * function is pure enqueue + audit orchestration and easy to test.
  */
 export async function sendBlast(
   userId: string,

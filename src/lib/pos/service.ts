@@ -228,8 +228,8 @@ export async function checkout(
       throw new PosError("Total melebihi Number.MAX_SAFE_INTEGER.");
     }
 
-    // Nomor struk max+1 lewat nextDocNumber (pola yang sama dengan faktur);
-    // serialized oleh advisory lock org yang sudah dipegang tx ini.
+    // Receipt number max+1 via nextDocNumber (same pattern as invoices);
+    // serialized by the org advisory lock this tx already holds.
     const saleNumber = await nextDocNumber(tx, orgId, "pos_sales", "SLS");
 
     // Periode fiskal bulan tanggal jurnal harus terbuka (cubic P1 pos:252)

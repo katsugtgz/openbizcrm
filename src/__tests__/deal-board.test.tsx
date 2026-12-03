@@ -4,9 +4,10 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import type { SensorContext } from "@dnd-kit/core";
 
 /**
- * Papan deal: total nilai per tahap, letak fokus setelah kartu dipindah, dan
- * gerak keyboard. dnd-kit diganti tiruan yang hanya menyerahkan event drag ke
- * komponen (overlay merender isinya), dan server action diganti spy.
+ * Deal board: total value per stage, where focus sits after a card is moved,
+ * and keyboard movement. dnd-kit is replaced by a stand-in that only hands
+ * drag events to the component (the overlay renders its children), and the
+ * server action is replaced by a spy.
  */
 type DragStart = (event: { active: { id: string } }) => void;
 type DragEnd = (event: {
@@ -167,7 +168,7 @@ describe("deal board", () => {
   it("Escape during a drag hides the lifted card", () => {
     render(<DealBoard stages={STAGES} deals={[deal("d1", "s1", 1_000_000)]} />);
     act(() => dnd.handlers!.onDragStart({ active: { id: "d1" } }));
-    // Kartu terangkat tampil di overlay di samping kartu aslinya.
+    // The lifted card shows in the overlay next to the original card.
     expect(screen.getAllByText("Ekspansi d1")).toHaveLength(2);
 
     act(() => dnd.handlers!.onDragCancel({ active: { id: "d1" } }));
@@ -193,34 +194,77 @@ describe("deal board", () => {
   });
 });
 
-// Papan uji: tiga kolom berjejer, tiap kolom 258 px di kanan kolom
-// sebelumnya. Kartu d1 bersandar 10 px masuk ke dalam kolom tempat ia
-// berada.
+// Test board: three columns in a row, each column 258 px to the right of
+// the previous one. Card d1 sits 10 px inside the column it is in.
 const THREE_STAGES = ["s1", "s2", "s3"].map((id) => stage(id, `Tahap ${id}`));
-const CARD_AT: Record<string, { x: number; y: number }> = {
-  s1: { x: 110, y: 210 },
-  s2: { x: 368, y: 210 },
-  s3: { x: 626, y: 210 },
+type Board = {
+  ids: string[];
+  // Droppable rect of each stage, in board order.
+  rects: { left: number; top: number; bottom: number }[];
+};
+const SINGLE_ROW: Board = {
+  ids: THREE_STAGES.map((s) => s.id),
+  rects: THREE_STAGES.map((_, i) => ({
+    left: 100 + 258 * i,
+    top: 200,
+    bottom: 440,
+  })),
+};
+// xl breakpoint: eight stages in six columns, the second row 400 px below
+// the first.
+const WRAPPED: Board = {
+  ids: Array.from({ length: 8 }, (_, i) => `s${i + 1}`),
+  rects: Array.from({ length: 8 }, (_, i) => {
+    const row = Math.floor(i / 6);
+    return {
+      left: 100 + 258 * (i % 6),
+      top: 200 + 400 * row,
+      bottom: 440 + 400 * row,
+    };
+  }),
 };
 
-function press(code: string, stageId: string) {
+// A stage outside the viewport is not rendered (content-visibility: auto), so
+// dnd-kit measures an empty box for it.
+const UNMEASURED_SECOND_ROW: Board = {
+  ids: WRAPPED.ids,
+  rects: WRAPPED.rects.map((rect, i) =>
+    i < 6 ? rect : { left: 0, top: 0, bottom: 0 },
+  ),
+};
+// Same board with thirteen stages, scrolled 250 px down: the first row starts
+// above the viewport top and the third row is not rendered.
+const SCROLLED_UNMEASURED_LAST_ROW: Board = {
+  ids: Array.from({ length: 13 }, (_, i) => `s${i + 1}`),
+  rects: Array.from({ length: 13 }, (_, i) => {
+    const row = Math.floor(i / 6);
+    return {
+      left: 100 + 258 * (i % 6),
+      top: row === 2 ? 0 : -50 + 400 * row,
+      bottom: row === 2 ? 0 : 190 + 400 * row,
+    };
+  }),
+};
+
+function press(code: string, stageId: string, board: Board = SINGLE_ROW) {
+  const index = board.ids.indexOf(stageId);
   const event = { code, preventDefault: vi.fn() } as unknown as KeyboardEvent;
-  const coordinates = stageJumpCoordinateGetter(THREE_STAGES.map((s) => s.id))(
+  const coordinates = stageJumpCoordinateGetter(board.ids)(
     event,
     {
       active: "d1",
-      currentCoordinates: CARD_AT[stageId],
+      currentCoordinates: {
+        x: board.rects[index].left + 10,
+        y: board.rects[index].top + 10,
+      },
       context: {
         over: { id: stageId },
-        droppableRects: new Map(
-          THREE_STAGES.map((s, i) => [s.id, { left: 100 + 258 * i, top: 200 }]),
-        ),
+        droppableRects: new Map(board.ids.map((id, i) => [id, board.rects[i]])),
       } as unknown as SensorContext,
     },
   );
   return { coordinates, event };
 }
-
 describe("keyboard stage jump", () => {
   it.each([
     ["ArrowRight", "s1", { x: 368, y: 210 }],
@@ -242,7 +286,66 @@ describe("keyboard stage jump", () => {
   ])("%s on the edge column %s keeps the card where it is", (code, stageId) => {
     const { coordinates, event } = press(code, stageId);
     expect(coordinates).toBeUndefined();
-    // Panah tetap dicegah: halaman tidak boleh ikut menggulir saat drag.
+    // Arrows are still prevented: the page must not scroll during a drag.
     expect(event.preventDefault).toHaveBeenCalled();
+  });
+
+  it.each([
+    ["ArrowDown", "s2", { x: 368, y: 610 }],
+    ["ArrowUp", "s8", { x: 368, y: 210 }],
+    ["ArrowRight", "s7", { x: 368, y: 610 }],
+    ["ArrowLeft", "s8", { x: 110, y: 610 }],
+  ])(
+    "%s moves the card in %s onto the neighbouring stage on a wrapped board",
+    (code, stageId, expected) => {
+      expect(press(code, stageId, WRAPPED).coordinates).toEqual(expected);
+    },
+  );
+
+  it.each([
+    ["ArrowRight", "s6"],
+    ["ArrowLeft", "s7"],
+    ["ArrowDown", "s3"],
+    ["ArrowUp", "s5"],
+  ])(
+    "%s on %s keeps the card where it is when no stage sits in that direction on a wrapped board",
+    (code, stageId) => {
+      const { coordinates, event } = press(code, stageId, WRAPPED);
+      expect(coordinates).toBeUndefined();
+      expect(event.preventDefault).toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["ArrowDown", "s2"],
+    ["ArrowUp", "s8"],
+  ])(
+    "%s on %s keeps the card in place when the stage in that direction is not rendered",
+    (code, stageId) => {
+      const { coordinates, event } = press(
+        code,
+        stageId,
+        UNMEASURED_SECOND_ROW,
+      );
+      expect(coordinates).toBeUndefined();
+      expect(event.preventDefault).toHaveBeenCalled();
+    },
+  );
+
+  it("counts only rendered stages as a row when the first row is above the viewport", () => {
+    // An empty box is not a stage of the first row: down still means the
+    // stage below, and right still stops at the end of the row.
+    expect(
+      press("ArrowDown", "s2", SCROLLED_UNMEASURED_LAST_ROW).coordinates,
+    ).toEqual({ x: 368, y: 360 });
+    expect(
+      press("ArrowRight", "s6", SCROLLED_UNMEASURED_LAST_ROW).coordinates,
+    ).toBeUndefined();
+    expect(
+      press("ArrowDown", "s7", SCROLLED_UNMEASURED_LAST_ROW).coordinates,
+    ).toBeUndefined();
+    expect(
+      press("ArrowUp", "s8", SCROLLED_UNMEASURED_LAST_ROW).coordinates,
+    ).toEqual({ x: 368, y: -40 });
   });
 });

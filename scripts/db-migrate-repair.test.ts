@@ -142,7 +142,7 @@ describe("loadMigrations", () => {
   it("matches what drizzle-orm's own reader hashes and splits", () => {
     const drizzle = readMigrationFiles({ migrationsFolder: MIGRATIONS });
     const migrations = loadMigrations(MIGRATIONS);
-    expect(migrations).toHaveLength(36);
+    expect(migrations).toHaveLength(realJournal().entries.length);
     for (const [i, migration] of migrations.entries()) {
       expect(migration.when).toBe(drizzle[i].folderMillis);
       expect(migration.hash).toBe(drizzle[i].hash);
@@ -308,6 +308,9 @@ const ARTIFACTS_0035: Shape = {
   },
 };
 
+/** What 0036 adds: the per-org daily attendance index. */
+const ARTIFACTS_0036: Shape = { indexes: ["attendances_org_date_idx"] };
+
 /** History rows as Drizzle writes them for the given migrations. */
 function history(
   migrations: ReturnType<typeof loadMigrations>,
@@ -352,11 +355,13 @@ const COMPLETE = catalog(
   ARTIFACTS_0033,
   ARTIFACTS_0034,
   ARTIFACTS_0035,
+  ARTIFACTS_0036,
 );
 const PENDING_FROM_0033 = [
   "0033_abnormal_ironclad",
   "0034_powerful_dracula",
   "0035_flashy_scourge",
+  "0036_keen_charles_xavier",
 ];
 
 describe("buildRepairPlan", () => {
@@ -614,14 +619,17 @@ describe("buildRepairPlan", () => {
 
   it("refuses a history that is newer than the journal", () => {
     const rows = history(MIGRATIONS_LOADED, EVERY);
-    rows.push({ id: 99, hash: "x", createdAt: 1795874600000 });
+    // One millisecond past the newest migration: a created_at at or below it
+    // belongs to a journal entry and is not newer than the journal.
+    const newer = MIGRATIONS_LOADED.at(-1)!.when + 1;
+    rows.push({ id: 99, hash: "x", createdAt: newer });
     const plan = buildRepairPlan({
       migrations: MIGRATIONS_LOADED,
       rows,
       catalog: COMPLETE,
     });
     expect(plan.steps).toEqual([]);
-    expect(plan.blockers).toEqual([expect.stringContaining("1795874600000")]);
+    expect(plan.blockers).toEqual([expect.stringContaining(String(newer))]);
   });
 
   it("records the whole journal for a db:push database whose schema is complete, without running SQL", () => {
@@ -635,10 +643,10 @@ describe("buildRepairPlan", () => {
     expect(plan.pending).toEqual([]);
     expect(sqlSteps(plan)).toEqual([]);
     expect(recordSteps(plan).map((step) => step.idx)).toEqual(EVERY);
-    // Drizzle reads the newest created_at, so the last row must be 0035's.
+    // Drizzle reads the newest created_at, so the last row must be 0036's.
     expect(recordSteps(plan).at(-1)).toMatchObject({
-      idx: 35,
-      createdAt: 1795874599894,
+      idx: 36,
+      createdAt: 1796275654150,
     });
   });
 
@@ -712,7 +720,9 @@ describe("buildRepairPlan", () => {
       ],
     );
     expect(plan.pending[0]).toBe("0016_magical_jimmy_woo");
-    expect(plan.pending).toHaveLength(20);
+    expect(plan.pending).toEqual(
+      MIGRATIONS_LOADED.slice(16).map((m) => m.tag),
+    );
   });
 
   it("runs 0015 once and records it once when 0014 is recorded but its end state is gone", () => {

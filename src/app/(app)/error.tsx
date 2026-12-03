@@ -18,7 +18,7 @@ export default function AppError({
   error: unknown;
   retry: () => void;
 }) {
-  // Tanpa ini kegagalan render di produksi tidak tercatat di mana pun.
+  // Without this, a render failure in production is not recorded anywhere.
   useEffect(() => {
     console.error(error);
   }, [error]);

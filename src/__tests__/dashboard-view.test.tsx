@@ -282,7 +282,7 @@ describe("dashboard view with a summary", () => {
   });
 
   it("shows — for a pipeline total above the safe integer limit", () => {
-    // Tiap slice masih aman (≤ MAX_SAFE_INTEGER); jumlah dua slice tidak.
+    // Each slice is still safe (≤ MAX_SAFE_INTEGER); the sum of the two is not.
     const safeHalf = 5_000_000_000_000_000;
     const slices: PipelineSlice[] = [
       { label: "Terbuka", count: 2, value: safeHalf, colorClass: "bg-chart-1" },
@@ -294,7 +294,7 @@ describe("dashboard view with a summary", () => {
   });
 
   it("shows — instead of a valid-looking figure when a KPI could not be read", () => {
-    // Query agregat gagal: nilainya null, bukan 0.
+    // The aggregate query failed: the value is null, not 0.
     render(
       <DashboardView
         summary={{
@@ -315,7 +315,7 @@ describe("dashboard view with a summary", () => {
     const hadir = statCard("Karyawan Hadir");
     expect(within(hadir).getByText("—")).toBeInTheDocument();
     expect(within(hadir).getByText("dari — karyawan")).toBeInTheDocument();
-    // Data gagal dibaca bukan berarti semua cuti sudah ditangani.
+    // A failed data read does not mean every leave request is handled.
     const cuti = statCard("Cuti Menunggu");
     expect(within(cuti).getByText("—")).toBeInTheDocument();
     expect(
@@ -325,7 +325,7 @@ describe("dashboard view with a summary", () => {
     const proyek = statCard("Proyek Aktif");
     expect(within(proyek).getByText("—")).toBeInTheDocument();
     expect(within(proyek).getByText("dari — proyek")).toBeInTheDocument();
-    // Angka tak tersedia bukan peringatan: ikon tetap netral.
+    // An unavailable figure is not a warning: the icon stays neutral.
     for (const card of [hadir, cuti]) {
       expect(card.querySelector(".bg-muted")).not.toBeNull();
     }

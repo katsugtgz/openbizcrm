@@ -54,14 +54,15 @@ export function RunPayrollDialog({
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const openedAt = useOpenTimeValue(serverNow, () => Date.now());
-  // Naik setiap kali dialog dibuka atau ditutup. Jawaban aksi dari sesi yang
-  // sudah lewat diabaikan, supaya preview/error lama tidak muncul di sesi baru
-  // (dialog ditutup lalu dibuka lagi sementara aksi masih berjalan).
+  // Goes up every time the dialog is opened or closed. Action responses from
+  // a past session are ignored, so an old preview/error does not show up in
+  // the new session (dialog closed and reopened while an action is still
+  // running).
   const sessionRef = useRef(0);
   const now = new Date(openedAt.value);
 
-  // Batal/X/Escape/sukses lewat jalur yang sama, jadi preview dan error ikut
-  // dibersihkan setiap kali dialog berpindah keadaan.
+  // Cancel/X/Escape/success go through the same path, so the preview and
+  // error are cleared too whenever the dialog changes state.
   function handleOpenChange(next: boolean) {
     setOpen(next);
     openedAt.onOpen(next);
@@ -96,16 +97,23 @@ export function RunPayrollDialog({
         // Dialog tetap terbuka supaya pesan error (yang ada di dalam dialog) terlihat.
         // Toast juga: dialog bisa saja sudah ditutup pengguna saat run masih berjalan.
         toast.error(result.error);
-        // Pesan di dalam dialog hanya untuk sesi yang masih berjalan; kalau tidak,
-        // alertnya menunggu di pembukaan berikutnya.
+        // Only the session that started the run shows the message inside the
+        // dialog. Opening the dialog already clears `error`, so a late error
+        // never waits for the next opening; what this guard stops is a run
+        // that fails after the dialog was reopened while it was still going,
+        // so its error does not sit under the new form.
         if (session !== sessionRef.current) return;
         setError(result.error);
         setPreview(null);
         return;
       }
-      // Tutup dulu supaya Konfirmasi hilang sebelum halaman berpindah: selama
-      // perpindahan tombolnya bisa ditekan lagi dan run kedua gagal "sudah ada".
-      handleOpenChange(false);
+      // Close first so the confirmation is gone before the page navigates:
+      // during the transition the button can be pressed again and a second run
+      // fails with "sudah ada".
+      // Only the session that started the run is closed: one opened again
+      // while the run was going does not belong to this answer. The page
+      // still moves on to the result.
+      if (session === sessionRef.current) handleOpenChange(false);
       window.location.href = result.redirectTo;
     });
   }

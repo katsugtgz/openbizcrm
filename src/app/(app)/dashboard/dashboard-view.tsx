@@ -51,8 +51,8 @@ export interface PipelineSlice {
 
 export interface DashboardSummary {
   /**
-   * null = query sumber gagal. Tampil "—", bukan nol yang terlihat sah
-   * (cubic pr25 dashboard/page:67).
+   * null = the source query failed. Shows "—", not a zero that looks
+   * valid (cubic pr25 dashboard/page:67).
    */
   presentToday: number | null;
   totalEmployees: number | null;
@@ -61,17 +61,20 @@ export interface DashboardSummary {
   totalProjects: number | null;
   salesMtdFormatted: string;
   openDealsCount: number | null;
-  /** Sudah terformat; "—" saat agregat deal gagal atau jumlah melewati batas. */
+  /**
+   * Already formatted; "—" when the deal aggregate fails or the amount
+   * exceeds the limit.
+   */
   openDealsValueFormatted: string;
   netProfitFormatted: string;
   unpaidInvoicesCount: number | null;
-  /** null = agregat deal gagal: distribusi tampil tidak tersedia. */
+  /** null = the deal aggregate failed: the distribution appears unavailable. */
   pipelineSlices: PipelineSlice[] | null;
   activities: DashboardActivityItem[];
   orgName?: string | null;
 }
 
-/** Angka KPI: null (query gagal) tampil "—", sama seperti tanpa sesi. */
+/** KPI figure: null (failed query) shows "—", the same as without a session. */
 const kpi = (value: number | null) => (value === null ? "—" : `${value}`);
 
 const QUICK_LINKS = [
@@ -230,7 +233,7 @@ function PendingLeaveKpiCard({
         !summary
           ? "Status persetujuan"
           : summary.pendingLeaves === null
-            ? // Data gagal dibaca bukan berarti semua cuti sudah ditangani.
+            ? // A failed read does not mean all leave has been handled.
               "Data cuti tidak tersedia"
             : summary.pendingLeaves > 0
               ? "Perlu persetujuan"
@@ -284,7 +287,8 @@ function SalesMtdKpiCard({ summary }: { summary: DashboardSummary | null }) {
 }
 
 function SalesHealthCard({ summary }: { summary: DashboardSummary }) {
-  // null = agregat deal gagal; distribusi dibuang dan diganti keterangan.
+  // null = the deal aggregate failed; the distribution is dropped and
+// replaced with a note.
   const slices = summary.pipelineSlices;
   const totalPipelineValue = slices?.reduce((acc, s) => acc + s.value, 0) ?? 0;
   const totalPipelineCount = slices?.reduce((acc, s) => acc + s.count, 0) ?? 0;

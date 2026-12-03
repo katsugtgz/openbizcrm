@@ -13,12 +13,13 @@ export const MAX_AUTO_REPLY_REPLY_LENGTH = 2000;
 /** Batas aturan per org (ditegakkan createAutoReplyRule). */
 export const MAX_AUTO_REPLY_RULES = 100;
 /**
- * Batas panjang teks masuk yang diuji terhadap pola regex, dihitung dari awal
- * teks. Bersama mesin linear-time (bagian "Regex aman" di bawah) ini membatasi
- * biaya satu evaluasi: O(batas ini x ukuran pola), berapa pun polanya.
- * ponytail: teks setelah batas ini tidak dilihat pola berjangkar `$`; mesin
- * linear membuat batas ini murah dinaikkan, atau uji potongan akhir juga
- * bila ada aturan yang membutuhkannya.
+ * Limit on the length of incoming text tested against a regex pattern,
+ * counted from the start of the text. Together with the linear-time engine
+ * (the "Safe regex" section below) this caps the cost of one evaluation:
+ * O(this limit x pattern size), whatever the pattern.
+ * ponytail: text after this limit is not seen by `$`-anchored patterns; the
+ * linear engine makes this limit cheap to raise, or also test the tail slice
+ * if some rule needs it.
  */
 export const MAX_REGEX_INPUT_LENGTH = 500;
 
@@ -72,12 +73,12 @@ export function validateAutoReplyInput(input: {
   }
   if (matchType === "regex") {
     try {
-      // Hanya KOMPILASI untuk cek sintaks oleh mesin bawaan; hasilnya dibuang
-      // dan tidak pernah dijalankan terhadap teks masuk. ReDoS ditangani dua
-      // lapis: validateRegexSafety menolak pola berisiko saat disimpan, dan
-      // matchAutoReplyRule memakai mesin linear-time atas teks yang dipotong
-      // MAX_REGEX_INPUT_LENGTH karakter (bagian "Regex aman" di bawah).
-      // react-doctor-disable-next-line react-doctor/no-unescaped-dynamic-string-in-regexp -- jenis "regex": kata kunci ADALAH pola yang ditulis admin, bukan teks harfiah; escape akan mematikan fitur. Hanya cek sintaks: pola tidak dijalankan mesin bawaan (lihat catatan ReDoS di atas)
+      // COMPILE ONLY for a syntax check by the native engine; the result is
+      // discarded and never run against incoming text. ReDoS is handled in
+      // two layers: validateRegexSafety rejects risky patterns on save, and
+      // matchAutoReplyRule uses the linear-time engine on text truncated to
+      // MAX_REGEX_INPUT_LENGTH characters (the "Safe regex" section below).
+      // react-doctor-disable-next-line react-doctor/no-unescaped-dynamic-string-in-regexp -- match type "regex": the keyword IS the pattern written by the admin, not literal text; escaping it would kill the feature. Syntax check only: the pattern is not run by the native engine (see the ReDoS note above)
       new RegExp(keyword.trim(), "i");
     } catch {
       return "Pola regex tidak valid.";
@@ -109,11 +110,11 @@ export function matchAutoReplyRule(
 }
 
 /**
- * Jenis `regex`: pola admin dijalankan mesin linear-time sendiri, bukan
- * RegExp bawaan, atas teks yang dipotong MAX_REGEX_INPUT_LENGTH karakter.
- * Pola rusak, tidak aman, atau tidak didukung — termasuk baris lama di DB
- * yang ditulis sebelum validasi keamanan ada — tidak pernah cocok dan tidak
- * melempar (fail-closed): evaluasi socket tidak boleh crash maupun memblokir
+ * Match type `regex`: the admin pattern is run by our own linear-time
+ * engine, not the native RegExp, on text truncated to MAX_REGEX_INPUT_LENGTH
+ * characters. A broken, unsafe, or unsupported pattern never matches and
+ * never throws (fail-closed). This includes old DB rows written before the
+ * safety validation existed. Socket evaluation must not crash or block the
  * event loop (ReDoS).
  */
 function testRegex(keyword: string, incomingText: string): boolean {
@@ -142,27 +143,28 @@ export function findAutoReplyMatch<T extends AutoReplyRuleLike>(
 }
 
 // ---------------------------------------------------------------------------
-// Regex aman: validasi statis + mesin cocok linear-time.
+// Safe regex: static validation + linear-time matching engine.
 //
-// Pola regex ditulis admin dan dijalankan terhadap teks dari pengirim WhatsApp
-// apa pun, sinkron di event loop proses socket. Mesin backtracking bawaan JS
-// bisa memakai waktu eksponensial pada pola yang sah (`(a+)+$`, `a?a?…b`) dan
-// detik sampai menit pada pola polinomial (`a*a*b` = 3,8 detik pada 500
-// karakter di Node 22) — ReDoS, PR #25 match.ts:67. Dua lapis penanganan:
-//  1. validateRegexSafety (dipakai validateAutoReplyInput): menolak pola
-//     berisiko saat disimpan, dengan pesan yang jelas.
-//  2. compileRegexMatcher (dipakai matchAutoReplyRule): pola yang lolos
-//     TIDAK dijalankan mesin bawaan, melainkan disimulasikan sebagai NFA
-//     Thompson — linear terhadap panjang teks, apa pun strukturnya. Lapis ini
-//     yang memberi jaminan; aturan statis saja tidak cukup (mis. `a?a?a?…b`
-//     lolos semua aturan di atas tapi tetap eksponensial).
-// Sintaks yang tidak didukung mesin ini ditolak (fail-closed). Semantik:
-// RegExp tanpa flag `u`, dengan flag `i`, hasil boolean saja.
+// Regex patterns are written by the admin and run against text from any
+// WhatsApp sender, synchronously on the event loop of the socket process.
+// The native JS backtracking engine can take exponential time on valid
+// patterns (`(a+)+$`, `a?a?…b`) and seconds to minutes on polynomial ones
+// (`a*a*b` = 3.8 seconds on 500 characters in Node 22). This is ReDoS, PR #25
+// match.ts:67. Two layers of handling:
+//  1. validateRegexSafety (used by validateAutoReplyInput): rejects risky
+//     patterns on save, with a clear message.
+//  2. compileRegexMatcher (used by matchAutoReplyRule): a pattern that
+//     passes is NOT run by the native engine but simulated as a Thompson
+//     NFA, linear in the text length whatever its structure. This layer
+//     gives the guarantee; the static rules alone are not enough (e.g.
+//     `a?a?a?…b` passes every rule above but stays exponential).
+// Syntax this engine does not support is rejected (fail-closed). Semantics:
+// RegExp without the `u` flag, with the `i` flag, boolean result only.
 // ---------------------------------------------------------------------------
 
 const MAX_REPEAT_BOUND = 50;
 const MAX_GROUP_DEPTH = 5;
-/** Batas ukuran NFA setelah `{m,n}` dibentangkan; membatasi biaya evaluasi. */
+/** NFA size limit after `{m,n}` is expanded; caps the evaluation cost. */
 const MAX_REGEX_STATES = 2000;
 
 const UNSAFE = "Pola regex tidak aman";
@@ -183,13 +185,13 @@ type Pattern =
   | { kind: "cat"; parts: Pattern[] }
   | { kind: "alt"; parts: Pattern[] }
   | { kind: "rep"; node: Pattern; min: number; max: number };
-/** Hasil escape: unit kode, escape set, atau assertion batas kata. */
+/** Escape result: a code unit, a set escape, or a word-boundary assertion. */
 type Escape = number | BaseSet | "D" | "W" | "S" | "b" | "B";
 
 class UnsafeRegexError extends Error {}
 
 const BRACE = /^\{(\d+)(,(\d*))?\}/;
-const HEX = { x: /^[0-9a-f]{2}$/, u: /^[0-9a-f]{4}$/ };
+const HEX = { x: /^[0-9a-fA-F]{2}$/, u: /^[0-9a-fA-F]{4}$/ };
 
 function contains(node: Pattern, kind: Pattern["kind"]): boolean {
   return (
@@ -199,17 +201,17 @@ function contains(node: Pattern, kind: Pattern["kind"]): boolean {
   );
 }
 
-/** Parser pola regex; melempar UnsafeRegexError bila tak aman/tak didukung. */
+/** Regex pattern parser; throws UnsafeRegexError when unsafe or unsupported. */
 function parseRegex(src: string): Pattern {
-  // Deklarasi fungsi dengan `never` eksplisit: TypeScript tahu aliran berhenti
-  // di sini, jadi tipe menyempit setelah pemanggilan `fail(...)`.
+  // Function declaration with an explicit `never` return type: TypeScript
+  // knows the flow stops here, so types narrow after a `fail(...)` call.
   function fail(reason: string): never {
     throw new UnsafeRegexError(`${UNSAFE}: ${reason}.`);
   }
   let i = 0;
   let depth = 0;
 
-  /** Karakter setelah `\`. Di dalam class `\b` = backspace, `\B` = "B". */
+  /** The character after `\`. Inside a class `\b` = backspace, `\B` = "B". */
   const escape = (inClass: boolean): Escape => {
     const ch = src[i++];
     if (ch === undefined) fail("diakhiri garis miring terbalik");
@@ -257,7 +259,7 @@ function parseRegex(src: string): Pattern {
       case "S":
         return ch;
       default:
-        return ch.charCodeAt(0); // identity escape: karakter itu sendiri
+        return ch.charCodeAt(0); // identity escape: the character itself
     }
   };
 
@@ -276,7 +278,7 @@ function parseRegex(src: string): Pattern {
         items.push({ kind: "set", set: base as BaseSet, neg: base !== lo });
         continue;
       }
-      // Rentang `x-y`: kedua ujung wajib satu unit kode.
+      // Range `x-y`: both ends must be a single code unit.
       if (src[i] === "-" && src[i + 1] !== undefined && src[i + 1] !== "]") {
         i++;
         const h = src[i++];
@@ -293,7 +295,7 @@ function parseRegex(src: string): Pattern {
     return { kind: "class", neg, items };
   };
 
-  /** Kuantifier tepat setelah `atom` (bila ada), setelah pemeriksaan keamanan. */
+  /** The quantifier right after `atom` (if any), after the safety checks. */
   const quantify = (atom: Pattern): Pattern => {
     const ch = src[i];
     let min: number;
@@ -310,15 +312,17 @@ function parseRegex(src: string): Pattern {
       max = 1;
     } else if (ch === "{") {
       const m = BRACE.exec(src.slice(i));
-      if (!m) return atom; // `{` harfiah
+      if (!m) return atom; // literal `{`
       min = Number(m[1]);
       max = m[2] === undefined ? min : m[3] === "" ? Infinity : Number(m[3]);
+      // `a{5,2}` is a SyntaxError natively; it must not degrade to `a{2}`.
+      if (max < min) fail("batas pengulangan tidak urut");
       width = m[0].length;
     } else {
       return atom;
     }
     i += width;
-    if (src[i] === "?") i++; // lazy: hasil boolean sama
+    if (src[i] === "?") i++; // lazy: same boolean result
     if (atom.kind === "assert" || atom.kind === "rep") {
       fail("kuantifier menempel pada kuantifier/assertion");
     }
@@ -329,9 +333,9 @@ function parseRegex(src: string): Pattern {
       fail(`batas pengulangan maksimal ${MAX_REPEAT_BOUND}`);
     }
     if (atom.kind === "cat" || atom.kind === "alt") {
-      // Grup berkuantifier: isinya wajib polos. Kuantifier atau alternasi di
-      // kedalaman mana pun di dalamnya membuat satu teks bisa cocok lewat
-      // banyak jalur — backtracking meledak (mis. (a+)+, ((a+)b)+, (a|aa)+).
+      // Quantified group: its contents must be plain. A quantifier or
+      // alternation at any depth inside it lets one text match through many
+      // paths, so backtracking explodes (e.g. (a+)+, ((a+)b)+, (a|aa)+).
       if (contains(atom, "rep")) fail(NESTED_REASON);
       if (contains(atom, "alt")) fail(ALT_REASON);
     }
@@ -429,7 +433,7 @@ function parseRegex(src: string): Pattern {
     : { kind: "alt", parts: branches };
 }
 
-/** `.` — karakter apa pun kecuali pemutus baris. */
+/** `.` matches any character except a line terminator. */
 const DOT: Pattern = {
   kind: "class",
   neg: true,
@@ -443,7 +447,7 @@ const DOT: Pattern = {
 
 const SET_TEST: Record<BaseSet, (c: number) => boolean> = {
   d: (c) => c >= 48 && c <= 57,
-  // ASCII saja: tanpa flag `u`, `\w` tidak memuat karakter non-ASCII.
+  // ASCII only: without the `u` flag, `\w` contains no non-ASCII characters.
   w: (c) =>
     c === 95 ||
     (c >= 48 && c <= 57) ||
@@ -465,8 +469,9 @@ const SET_TEST: Record<BaseSet, (c: number) => boolean> = {
 
 const CANON = new Map<number, number>();
 /**
- * Pelipatan huruf untuk flag `i` tanpa `u` (Canonicalize di spec): huruf
- * besar sederhana; karakter non-ASCII yang huruf besarnya ASCII tidak dilipat.
+ * Case folding for the `i` flag without `u` (Canonicalize in the spec):
+ * simple uppercase; non-ASCII characters whose uppercase is ASCII are not
+ * folded.
  */
 function canon(c: number): number {
   let u = CANON.get(c);
@@ -479,24 +484,51 @@ function canon(c: number): number {
   return u;
 }
 
-/** Apakah unit kode `ch` cocok dengan atom karakter `m` (huruf besar/kecil diabaikan). */
+/**
+ * Inverse of `canon`: the other code units whose canonical form is `x`, used
+ * for case folding inside a class range. Built once over every code unit (the
+ * engine runs without `u`) on first use. Only classes with more than one
+ * member are stored, so a missing entry means `x` folds to nothing else.
+ */
+const PEERS = new Map<number, number[]>();
+const NONE: number[] = [];
+let peersBuilt = false;
+function peers(x: number): number[] {
+  if (!peersBuilt) {
+    for (let d = 0; d <= 0xffff; d++) {
+      const u = canon(d);
+      if (u === d) continue;
+      const list = PEERS.get(u);
+      if (list) list.push(d);
+      else PEERS.set(u, [d]);
+    }
+    peersBuilt = true;
+  }
+  return PEERS.get(x) ?? NONE;
+}
+
+/** Whether code unit `ch` matches the character atom `m` (case-insensitive). */
 function matches(m: Pattern, ch: number): boolean {
   if (m.kind === "char") return ch === m.c || canon(ch) === canon(m.c);
   if (m.kind !== "class") return false;
   const x = canon(ch);
-  // Di mesin bawaan tanpa `u`, keanggotaan dicek apa adanya lalu secara
-  // pelipatan huruf; keduanya menentukan hasil sebelum negasi class.
+  const xs = peers(x);
+  // In the native engine without `u`, membership is checked as-is and then
+  // by case folding; both decide the result before the class is negated.
+  // Folding compares `ch` with every code unit of a range through their
+  // canonical forms. Folding only the endpoints empties `[Z-a]`, which `/i`
+  // still matches with "A" or "z"; testing only the lowercase form of `ch`
+  // lets the Kelvin sign into `[a-z]` and drops "σ" from `[α-ς]`.
   const hit = (fold: boolean): boolean => {
     for (const it of m.items) {
       if (it.kind === "set") {
         if (!fold && SET_TEST[it.set](ch) !== it.neg) return true;
       } else if (it.kind === "char") {
         if (fold ? canon(it.c) === x : it.c === ch) return true;
-      } else if (
-        fold
-          ? canon(it.lo) <= x && x <= canon(it.hi)
-          : it.lo <= ch && ch <= it.hi
-      ) {
+      } else if (fold) {
+        if (it.lo <= x && x <= it.hi) return true;
+        for (const d of xs) if (it.lo <= d && d <= it.hi) return true;
+      } else if (it.lo <= ch && ch <= it.hi) {
         return true;
       }
     }
@@ -507,10 +539,10 @@ function matches(m: Pattern, ch: number): boolean {
 }
 
 /**
- * Bangun penguji linear-time untuk `pattern` (case-insensitive, pencarian
- * tidak berjangkar). Melempar UnsafeRegexError bila pola tidak aman atau
- * tidak didukung. NFA Thompson disimulasikan dengan himpunan state per posisi
- * teks, jadi tidak ada backtracking sama sekali.
+ * Build a linear-time tester for `pattern` (case-insensitive, unanchored
+ * search). Throws UnsafeRegexError when the pattern is unsafe or unsupported.
+ * A Thompson NFA is simulated with a set of states per text position, so
+ * there is no backtracking at all.
  */
 function buildRegexMatcher(pattern: string): (text: string) => boolean {
   const root = parseRegex(pattern);
@@ -528,7 +560,7 @@ function buildRegexMatcher(pattern: string): (text: string) => boolean {
     moves.push([]);
     return eps.length - 1;
   };
-  /** Fragmen `node` yang semua keluarnya menuju `next`; kembalikan masukannya. */
+  /** Fragment of `node` with all exits leading to `next`; returns its entry. */
   const emit = (node: Pattern, next: number): number => {
     switch (node.kind) {
       case "cat":
@@ -542,9 +574,9 @@ function buildRegexMatcher(pattern: string): (text: string) => boolean {
         return s;
       }
       case "rep": {
-        // {m,n}: n salinan, salinan setelah ke-m boleh dilewati.
-        // {m,}: m salinan wajib lalu satu salinan yang berulang (boleh
-        // dilewati) — `a+` = `aa*`, jadi m + 1 salinan.
+        // {m,n}: n copies, copies after the m-th may be skipped.
+        // {m,}: m mandatory copies then one looping copy (which may be
+        // skipped): `a+` = `aa*`, so m + 1 copies.
         const looped = node.max === Infinity;
         const copies = looped ? node.min + 1 : node.max;
         for (let k = copies - 1; k >= 0; k--) {
@@ -579,7 +611,7 @@ function buildRegexMatcher(pattern: string): (text: string) => boolean {
     }
   };
 
-  const accept = state(); // state 0: tidak punya keluaran
+  const accept = state(); // state 0: has no exits
   const start = emit(root, accept);
   const words = (eps.length + 31) >>> 5;
   let cur = new Uint32Array(words);
@@ -603,8 +635,8 @@ function buildRegexMatcher(pattern: string): (text: string) => boolean {
     cur.fill(0);
     mark(cur, start);
     for (let p = 0; ; p++) {
-      // Tutup epsilon: state yang bertanda menyebar lewat eps dan gerbang
-      // assertion yang benar di posisi p. Tiap state diproses sekali.
+      // Epsilon closure: marked states spread through eps and through
+      // assertion gates that hold at position p. Each state is processed once.
       for (let w = 0; w < words; w++) {
         let bits = cur[w];
         while (bits !== 0) {
@@ -630,7 +662,7 @@ function buildRegexMatcher(pattern: string): (text: string) => boolean {
       }
       if (marked(cur, accept)) return true;
       if (p === text.length) return false;
-      // Maju satu unit kode; state awal ditambahkan lagi (tanpa jangkar).
+      // Advance one code unit; the start state is added again (unanchored).
       const ch = text.charCodeAt(p);
       nxt.fill(0);
       for (let w = 0; w < words; w++) {
@@ -652,9 +684,9 @@ function buildRegexMatcher(pattern: string): (text: string) => boolean {
 }
 
 /**
- * Penguji linear-time untuk pola, atau null bila pola tidak aman/tidak
- * didukung (tidak pernah melempar). Jalur cocok memakai ini, bukan mesin
- * bawaan: baris lama di DB yang tidak lolos validasi tetap tidak cocok.
+ * Linear-time tester for the pattern, or null when the pattern is unsafe or
+ * unsupported (never throws). The match path uses this, not the native
+ * engine: old DB rows that fail validation still never match.
  */
 function compileRegexMatcher(
   pattern: string,
@@ -668,9 +700,10 @@ function compileRegexMatcher(
 }
 
 /**
- * Validasi keamanan pola regex: kembalikan pesan error Indonesia bila pola
- * rawan ReDoS atau tidak didukung mesin cocok, null bila aman. Murni, tidak
- * melempar. Ditegakkan validateAutoReplyInput saat aturan disimpan.
+ * Regex pattern safety validation: returns an Indonesian error message when
+ * the pattern is prone to ReDoS or unsupported by the matching engine, null
+ * when safe. Pure, never throws. Enforced by validateAutoReplyInput when a
+ * rule is saved.
  */
 export function validateRegexSafety(pattern: string): string | null {
   try {

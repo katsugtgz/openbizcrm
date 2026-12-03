@@ -5,13 +5,12 @@ import {
   CardContent,
   CardDescription,
   CardHeader,
-  CardTitle,
 } from "@/components/ui/card";
 
 /**
- * Kartu kursus beserta daftar materinya. Dipakai bersama oleh /lms (pembelajar)
- * dan /pelatihan (pengelolaan), jadi perbaikan tampilan dan aksesibilitasnya
- * cukup dilakukan di satu tempat.
+ * Course card with the list of its materials. Shared by /lms (learners) and
+ * /pelatihan (management), so display and accessibility fixes only need
+ * to be made in one place.
  */
 export function CourseCard({
   course,
@@ -21,16 +20,20 @@ export function CourseCard({
 }: {
   course: { title: string; description: string | null };
   materials: { id: string; title: string; content: string }[];
-  /** Kursus sudah ditandai selesai oleh pengguna yang membuka halaman. */
+  /** The course has been marked complete by the user viewing the page. */
   done: boolean;
-  /** Tombol di bawah materi, mis. tandai selesai atau tambah materi. */
+  /** Button below the materials, e.g. mark complete or add material. */
   actions?: ReactNode;
 }) {
   return (
     <Card>
       <CardHeader>
         <div className="flex items-start justify-between gap-2">
-          <CardTitle className="text-base">{course.title}</CardTitle>
+          {/* CardTitle renders a div, so the title is a real heading here with
+              the same classes; the page title above is the h1. */}
+          <h2 className="font-heading text-base leading-snug font-semibold tracking-tight text-card-foreground">
+            {course.title}
+          </h2>
           {done && (
             <Badge variant="success" dot>
               Selesai

@@ -1,0 +1,1 @@
+CREATE INDEX "attendances_org_date_idx" ON "attendances" USING btree ("org_id","date");

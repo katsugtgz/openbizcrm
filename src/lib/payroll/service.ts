@@ -66,7 +66,10 @@ async function unpaidLeaveDaysByEmployee(
     .from(leaveRequests)
     .innerJoin(
       approvalRequests,
-      eq(approvalRequests.id, leaveRequests.approvalId),
+      and(
+        eq(approvalRequests.id, leaveRequests.approvalId),
+        eq(approvalRequests.organizationId, orgId),
+      ),
     )
     .where(
       and(
@@ -209,6 +212,14 @@ export function throwIfPayrollRace(
   throw error;
 }
 
+// A statement binds a limited number of parameters: Postgres takes at most
+// 65,535 and postgres.js, the local driver, refuses 65,534 or more. One slip
+// binds five (org_id, run_id, employee_id, breakdown, net_amount), so one
+// statement for 13,108 employees is refused and the whole run rolls back.
+// 1,000 slips bind 5,000 parameters, with room for new columns; same size as
+// the audit batch in recordAuditBatch.
+const SLIPS_PER_INSERT = 1000;
+
 export async function runPayroll(
   userId: string,
   orgId: string,
@@ -264,9 +275,9 @@ export async function runPayroll(
 
   const unpaid = await unpaidLeaveDaysByEmployee(orgId, year, month);
 
-  // Atomik: insert run + seluruh slip + audit dalam satu transaksi —
-  // crash di tengah transaksi me-rollback semuanya sehingga retry tidak
-  // terblokir DUPLICATE_PERIOD oleh run parsial.
+  // Atomic: insert run + every slip + audit in one transaction. A crash
+  // mid-transaction rolls everything back, so a retry is not blocked by
+  // DUPLICATE_PERIOD from a partial run.
   const result = await db.transaction(async (tx) => {
     let run!: PayrollRun;
     try {
@@ -280,27 +291,31 @@ export async function runPayroll(
     // TS: run pasti terisi (insert gagal selalu melempar).
     const payrollRun: PayrollRun = run;
 
-    // Hitung semua slip di memori dulu, lalu SATU insert multi-baris — bukan
-    // satu INSERT ... RETURNING per karyawan (N round trip) di dalam tx.
-    // net_amount = breakdown.net (integer rupiah), jadi nilai yang disimpan
-    // tidak perlu dibaca balik.
-    // ponytail: satu statement maks. 65.535 parameter bind (5 per slip ≈
-    // 13.100 karyawan); chunk bila roster sebesar itu.
+    // Compute every slip in memory first, then insert multiple rows per
+    // SLIPS_PER_INSERT slips instead of one INSERT ... RETURNING per employee
+    // (N round trips) inside the tx.
+    // net_amount = breakdown.net (integer rupiah), so the stored value does
+    // not need to be read back.
     const rows: RunPayrollResult["payslips"] = selected.map((emp) => {
       const breakdown = computePayslip(
         buildPayslipInput(emp, unpaid.get(emp.id) ?? 0, year, month),
       );
       return { employeeId: emp.id, breakdown, net: breakdown.net };
     });
-    await tx.insert(payslips).values(
-      rows.map(({ employeeId, breakdown }) => ({
-        orgId,
-        runId: payrollRun.id,
-        employeeId,
-        breakdown,
-        netAmount: breakdown.net,
-      })),
-    );
+    for (let at = 0; at < rows.length; at += SLIPS_PER_INSERT) {
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- one transaction, one connection: the batches run one after another
+      await tx.insert(payslips).values(
+        rows
+          .slice(at, at + SLIPS_PER_INSERT)
+          .map(({ employeeId, breakdown }) => ({
+            orgId,
+            runId: payrollRun.id,
+            employeeId,
+            breakdown,
+            netAmount: breakdown.net,
+          })),
+      );
+    }
 
     await recordAudit(
       {

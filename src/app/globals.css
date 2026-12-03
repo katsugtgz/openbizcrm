@@ -400,7 +400,7 @@
     );
 }
 
-/* Sama seperti token gelap: hanya di layar, karena cetak selalu terang. */
+/* Same as the dark tokens: screen only, because print is always light. */
 @media screen {
   .dark .astryx-hero-glow {
     background-image:

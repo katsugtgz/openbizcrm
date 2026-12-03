@@ -29,8 +29,9 @@ export function CommandPalette() {
   const previousFocusRef = React.useRef<HTMLElement | null>(null);
 
   /**
-   * Fokus dikembalikan ke elemen sebelum palet hanya saat dismiss (Escape,
-   * backdrop, Ctrl+K). Setelah memilih halaman, fokus milik halaman baru.
+   * Focus returns to the element from before the palette only on dismiss
+   * (Escape, backdrop, Ctrl+K). After a page is picked, focus belongs to
+   * the new page.
    */
   const close = React.useCallback((restoreFocus = true) => {
     setOpen(false);
@@ -111,6 +112,9 @@ export function CommandPalette() {
 
   function go(item: PaletteItem) {
     close(false);
+    // The search field unmounts here, so park focus on the page region. The
+    // shell's <main> persists across route changes; a null (no shell) is a no-op.
+    document.getElementById("main-content")?.focus();
     router.push(item.href);
   }
 
@@ -169,9 +173,10 @@ export function CommandPalette() {
         aria-modal="true"
         aria-label="Pencarian cepat"
         onMouseDown={(e) => {
-          // Input satu-satunya yang boleh menerima fokus. Tanpa ini, klik pada
-          // ikon, padding daftar, atau footer melepas fokus dari input, dan Tab
-          // serta Escape (ditangani di input) berhenti bekerja.
+          // The input is the only element allowed to take focus. Without
+          // this, a click on the icon, the list padding or the footer takes
+          // focus off the input, and Tab and Escape (handled on the input)
+          // stop working.
           if (e.target !== inputRef.current) e.preventDefault();
         }}
         className="relative w-full max-w-xl overflow-hidden rounded-2xl border border-border bg-popover text-popover-foreground shadow-elevation-high animate-in fade-in-0 zoom-in-95 duration-150"

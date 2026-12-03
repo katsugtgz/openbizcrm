@@ -38,7 +38,7 @@ function listBox(list: HTMLElement) {
     scrollTop: {
       configurable: true,
       get: () => box.scrollTop,
-      // Peramban membatasi scrollTop ke isi yang bisa digulir.
+      // The browser clamps scrollTop to the scrollable content.
       set: (value: number) => {
         box.scrollTop = Math.max(
           0,
@@ -76,7 +76,7 @@ describe("chat room auto-scroll", () => {
       />,
     );
 
-    // Dasar daftar: 900px isi - 200px jendela.
+    // Bottom of the list: 900px content - 200px window.
     expect(box.scrollTop).toBe(700);
   });
 

@@ -35,8 +35,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # True when this run's GITHUB_TOKEN keeps the write grants above: on
-      # pushes, and on PRs whose head branch lives in this repository.
-      TOKEN_CAN_WRITE: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+      # pushes, and on PRs from this repository that Dependabot did not open.
+      # Fork PRs and Dependabot PRs both get a read-only token, even though a
+      # Dependabot branch lives in this repository.
+      TOKEN_CAN_WRITE: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]' }}
     steps:
       # fetch-depth: 0 gives React Doctor the full git history it needs to find the merge base with the target branch. Without it a shallow checkout has no merge base, so PR runs can't compare against the base and fall back to reporting every issue in the changed files (pre-existing ones included) instead of only the ones the PR introduced.
       - uses: actions/checkout@v7.0.1
@@ -50,11 +52,11 @@ jobs:
         with:
           # Pin the CLI the action downloads too, instead of "latest".
           version: "0.9.23"
-          # Publish only when this run's GITHUB_TOKEN can write. A fork PR's
-          # pull_request run gets a read-only token, so GitHub downgrades the
-          # two write grants above and each publish call would fail with a
-          # warning. Fork PRs still get the scan; the action mirrors the report
-          # into the run's job summary.
+          # Publish only when this run's GITHUB_TOKEN can write. A fork PR's or
+          # Dependabot PR's pull_request run gets a read-only token, so GitHub
+          # downgrades the two write grants above and each publish call would
+          # fail with a warning. Those PRs still get the scan; the action
+          # mirrors the report into the run's job summary.
           comment: ${{ env.TOKEN_CAN_WRITE }}
           review-comments: ${{ env.TOKEN_CAN_WRITE }}
           commit-status: ${{ env.TOKEN_CAN_WRITE }}

@@ -16,7 +16,7 @@ type PresignReply = {
   contentType?: string;
   error?: string;
 };
-type SendReply = { ok: boolean; error?: string };
+type SendReply = { ok: boolean; error?: string; reupload?: boolean };
 const wire = vi.hoisted(() => ({
   presignVoiceNoteAction: vi.fn<(fd: FormData) => Promise<PresignReply>>(
     async () => ({
@@ -163,7 +163,7 @@ async function stopRecording() {
   });
 }
 
-/** Tahan peristiwa stop: perekam sudah nonaktif, pratinjau belum dibangun. */
+/** Hold the stop event: recorder is already inactive, preview not built yet. */
 function holdStopEvent(active: FakeMediaRecorder) {
   const deliver = active.onstop!;
   let pending: (() => void) | undefined;
@@ -251,7 +251,7 @@ describe("VoiceRecorder", () => {
     const active = await startRecording();
     const held = holdStopEvent(active);
     vi.setSystemTime(Date.now() + (VOICE_MAX_DURATION_SEC - 2) * 1000);
-    // Lewati batas beberapa tick: stop event baru datang setelahnya.
+    // Several ticks past the limit: the stop event only arrives afterwards.
     await act(async () => {
       vi.advanceTimersByTime(2_750);
     });
@@ -265,7 +265,7 @@ describe("VoiceRecorder", () => {
     const active = await startRecording();
     const held = holdStopEvent(active);
     await stopRecording();
-    // Tombol masih terpasang sampai stop event datang.
+    // The button stays mounted until the stop event arrives.
     await stopRecording();
 
     expect(held.stop).toHaveBeenCalledTimes(1);
@@ -451,8 +451,8 @@ describe("VoiceRecorder", () => {
       click("Kirim");
     });
 
-    // Percobaan pertama bisa saja sudah tersimpan di server: kunci dan berkas
-    // yang sama membuat percobaan kedua no-op di sana, bukan pesan kedua.
+    // The first attempt may already be stored on the server: the same key
+    // and file make the second attempt a no-op there, not a second message.
     const [first, second] = wire.sendVoiceNoteAction.mock.calls.map(
       ([fd]) => fd,
     );
@@ -483,7 +483,7 @@ describe("VoiceRecorder", () => {
     const retried = wire.sendVoiceNoteAction.mock.calls[0][0];
     expect(retried.get("fileId")).toBe("file-2");
 
-    // Rekaman lain bukan retry dari rekaman ini.
+    // A different recording is not a retry of this one.
     await act(async () => {
       click(MIC);
     });
@@ -493,6 +493,41 @@ describe("VoiceRecorder", () => {
     });
     const next = wire.sendVoiceNoteAction.mock.calls[1][0];
     expect(next.get("clientMsgId")).not.toBe(retried.get("clientMsgId"));
+  });
+
+  it("server reports the upload gone: the next Kirim presigns and uploads again but keeps the key", async () => {
+    await startRecording();
+    await stopRecording();
+    wire.sendVoiceNoteAction.mockResolvedValueOnce({
+      ok: false,
+      error: "File tidak ditemukan.",
+      reupload: true,
+    });
+    await act(async () => {
+      click("Kirim");
+    });
+    expect(toast.error).toHaveBeenCalledWith("File tidak ditemukan.");
+    wire.presignVoiceNoteAction.mockResolvedValueOnce({
+      ok: true,
+      uploadUrl: "https://r2.example/voice-note-2",
+      fileId: "file-2",
+      contentType: "audio/webm",
+    });
+    await act(async () => {
+      click("Kirim");
+    });
+
+    // The failed attempt never reached the message transaction, so only the
+    // dead fileId is replaced; the key stays.
+    const [first, second] = wire.sendVoiceNoteAction.mock.calls.map(
+      ([fd]) => fd,
+    );
+    expect(first.get("fileId")).toBe("file-1");
+    expect(second.get("fileId")).toBe("file-2");
+    expect(second.get("clientMsgId")).toBe(first.get("clientMsgId"));
+    expect(wire.presignVoiceNoteAction).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][0]).toBe("https://r2.example/voice-note-2");
+    expect(onSent).toHaveBeenCalledTimes(1);
   });
 
   it("perekam bertipe mp4 (Safari): nama berkas, MIME, dan Content-Type ikut perekam, bukan webm", async () => {

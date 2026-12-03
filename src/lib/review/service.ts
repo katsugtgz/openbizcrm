@@ -851,7 +851,7 @@ export async function listAnnouncements(
     .from(announcements)
     .where(eq(announcements.orgId, orgId))
     .orderBy(desc(announcements.createdAt));
-  // Tanpa limit: seluruh riwayat, seperti sebelum opsi ini ada.
+  // Without a limit: the whole history, as before this option existed.
   return opts?.limit === undefined ? query : query.limit(opts.limit);
 }
 

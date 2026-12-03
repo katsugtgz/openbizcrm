@@ -17,9 +17,10 @@ function ThemeColorSync() {
     const metas = document.querySelectorAll<HTMLMetaElement>(
       'meta[name="theme-color"]',
     );
-    // Browser memakai tag yang media query-nya cocok dengan tema OS, dan
-    // pilihan itu bisa berganti saat tema OS berubah. Karena itu semua tag
-    // diisi warna yang sama, supaya bar tidak pernah kembali ke warna server.
+    // The browser uses the tag whose media query matches the OS theme, and
+    // that choice can change when the OS theme changes. That is why every
+    // tag is filled with the same color, so the bar never goes back to the
+    // server color.
     for (const meta of metas) {
       meta.content = resolvedTheme === "dark" ? "#111113" : "#f5f5f7";
     }

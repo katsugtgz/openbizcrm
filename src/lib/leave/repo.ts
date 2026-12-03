@@ -46,9 +46,14 @@ export async function listLeaveRequests(
     })
     .from(leaveRequests)
     .leftJoin(employees, eq(employees.id, leaveRequests.employeeId))
+    // Approval state only from this org: a cross-org approval_id reads as
+    // "no state" (pending), not as another org's status.
     .leftJoin(
       approvalRequests,
-      eq(approvalRequests.id, leaveRequests.approvalId),
+      and(
+        eq(approvalRequests.id, leaveRequests.approvalId),
+        eq(approvalRequests.organizationId, orgId),
+      ),
     )
     .where(and(...conds))
     .orderBy(desc(leaveRequests.startDate), desc(leaveRequests.createdAt))
@@ -65,11 +70,12 @@ export async function listLeaveRequests(
 }
 
 /**
- * Jumlah cuti yang menunggu persetujuan, query agregat TANPA cap: KPI
- * dashboard yang diturunkan dari listLeaveRequests (cap 500) salah saat
- * permintaan > 500. Peran dan cakupan sama dengan listLeaveRequests tanpa
- * filter employeeId; status dibaca dari state approval, dan baris tanpa state
- * dihitung pending (persis pemetaan listLeaveRequests).
+ * Number of leaves waiting for approval, an aggregate query with NO cap:
+ * the dashboard KPI derived from listLeaveRequests (cap 500) is wrong once
+ * there are > 500 requests. Role and scope are the same as listLeaveRequests
+ * without the employeeId filter; status is read from the approval state, and
+ * rows without a state count as pending (exactly the listLeaveRequests
+ * mapping).
  */
 export async function countPendingLeaves(
   userId: string,
@@ -79,9 +85,14 @@ export async function countPendingLeaves(
   const [row] = await db
     .select({ n: sql<number>`count(*)::int` })
     .from(leaveRequests)
+    // The org condition sits in the ON join, not WHERE: rows without an
+    // approval state still count as pending (exactly like listLeaveRequests).
     .leftJoin(
       approvalRequests,
-      eq(approvalRequests.id, leaveRequests.approvalId),
+      and(
+        eq(approvalRequests.id, leaveRequests.approvalId),
+        eq(approvalRequests.organizationId, orgId),
+      ),
     )
     .where(
       and(
@@ -101,7 +112,12 @@ export async function getLeaveState(
   const rows = await db
     .select({ state: approvalRequests.state })
     .from(approvalRequests)
-    .where(eq(approvalRequests.id, approvalId))
+    .where(
+      and(
+        eq(approvalRequests.id, approvalId),
+        eq(approvalRequests.organizationId, orgId),
+      ),
+    )
     .limit(1);
   return rows[0]?.state ?? null;
 }

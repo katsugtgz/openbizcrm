@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("./service", () => ({
-  // Jalur per-pesan (satu transaksi per baris). sendBlast tidak boleh
-  // memakainya lagi; mock ini ada agar itu bisa dipastikan.
+  // The per-message path (one transaction per row). sendBlast must not use
+  // it any more; this mock exists so that can be asserted.
   enqueueWhatsappMessage: vi.fn(),
   enqueueWhatsappBatch: vi.fn(
     async (
@@ -98,8 +98,8 @@ describe("sendBlast (mocked service)", () => {
       ratePerMinute: BLAST_DEFAULT_RATE_PER_MINUTE,
       intervalMs: 3000,
     });
-    // Satu transaksi untuk semua penerima; urutan daftar = urutan antrean.
-    // Audit blast ikut di dalam transaksi yang sama.
+    // One transaction for all recipients; list order = queue order. The
+    // blast audit is included in the same transaction.
     expect(vi.mocked(enqueueWhatsappBatch).mock.calls).toEqual([
       [
         "u",
@@ -119,7 +119,7 @@ describe("sendBlast (mocked service)", () => {
         },
       ],
     ]);
-    // Jalur per-pesan (satu transaksi per penerima) sudah tidak dipakai.
+    // The per-message path (one transaction per recipient) is no longer used.
     expect(enqueueWhatsappMessage).not.toHaveBeenCalled();
   });
 

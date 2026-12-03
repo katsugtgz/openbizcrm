@@ -4,8 +4,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  * generateTodayAction without a database. The transaction is faked with a
  * journal: rows written through tx are committed only when the transaction
  * callback finishes without an error, rows written through db commit at
- * once. A row without an explicit createdAt gets one shared timestamp, like
- * now() inside one transaction, so a history sorted by createdAt ties.
+ * once, and every insert call adds its rows to the store. A row without an
+ * explicit createdAt gets one shared timestamp, like now() inside one
+ * transaction. A createdAt the code sends as an SQL expression is resolved
+ * by the fake database clock.
  */
 
 type Row = Record<string, unknown>;
@@ -26,6 +28,11 @@ const fake = vi.hoisted(() => ({
     { name: "Kirim invoice", description: "bulanan", priority: "medium" },
   ],
   existingTitles: [] as string[],
+  // Highest position among the project's todo tasks; null = none yet.
+  maxPos: null as number | null,
+  // Titles the daily-task unique index already holds when the insert runs,
+  // as after a concurrent request: ON CONFLICT DO NOTHING returns no row.
+  conflictingTitles: [] as string[],
   auditInsertFails: false,
   committed: { tasks: [], audit_logs: [] } as Journal,
 }));
@@ -39,15 +46,17 @@ vi.mock("@/db", async () => {
 
   // Reads answer per table. On tasks, a { maxPos } projection is the
   // position aggregate; any other projection lists today's daily tasks.
+  // A read of any other table is a gap in the fake, so it fails loudly.
   const answer = (name: string, projection: Record<string, unknown>) => {
     if (name === "task_templates") return fake.templates;
     if (name === "tasks") {
       return "maxPos" in projection
-        ? [{ maxPos: null }]
+        ? [{ maxPos: fake.maxPos }]
         : fake.existingTitles.map((title) => ({ title }));
     }
     if (name === "org_memberships") return [{ id: "m1", role: "member" }];
-    return [{ id: PROJECT }]; // projects: row lock + assertProjectInOrg
+    if (name === "projects") return [{ id: PROJECT }]; // row lock + assertProjectInOrg
+    throw new Error(`fake db: unexpected read on ${name}`);
   };
 
   const read =
@@ -65,19 +74,45 @@ vi.mock("@/db", async () => {
       return chain;
     };
 
+  // createdAt of an inserted row: the row's own value, else now(). A value
+  // that is not a Date is the SQL expression now() + (<n> * interval
+  // '1 millisecond'); the fake database reads n off the SQL object, where
+  // a bound number sits as a plain chunk.
+  const createdAtOf = (row: Row) => {
+    const { createdAt } = row;
+    if (createdAt === undefined) return NOW;
+    if (createdAt instanceof Date) return createdAt;
+    const n = (createdAt as { queryChunks: unknown[] }).queryChunks.find(
+      (chunk) => typeof chunk === "number",
+    ) as number;
+    return new Date(NOW.getTime() + n);
+  };
+
   const write = (table: Table, value: Row | Row[]) => {
     const name = getTableName(table);
+    let doNothing = false;
     const statement = {
-      onConflictDoNothing: () => statement,
+      onConflictDoNothing: () => {
+        doNothing = true;
+        return statement;
+      },
       returning: async () => {
         if (name === "audit_logs" && fake.auditInsertFails) {
           throw new Error("audit_logs tidak bisa ditulis");
         }
-        const rows = (Array.isArray(value) ? value : [value]).map((row) => ({
-          id: `${name}-${++seq}`,
-          createdAt: NOW,
-          ...row,
-        }));
+        const rows = (Array.isArray(value) ? value : [value]).flatMap((row) => {
+          // ON CONFLICT DO NOTHING on a title the unique index already
+          // holds inserts nothing and returns no row.
+          if (
+            doNothing &&
+            fake.conflictingTitles.includes(row.title as string)
+          ) {
+            return [];
+          }
+          return [
+            { ...row, id: `${name}-${++seq}`, createdAt: createdAtOf(row) },
+          ];
+        });
         (staged ?? fake.committed)[name].push(...rows);
         return rows;
       },
@@ -131,6 +166,8 @@ const committed = () => fake.committed;
 
 beforeEach(() => {
   fake.existingTitles = [];
+  fake.maxPos = null;
+  fake.conflictingTitles = [];
   fake.auditInsertFails = false;
   fake.committed = { tasks: [], audit_logs: [] };
 });
@@ -178,5 +215,28 @@ describe("generateTodayAction", () => {
       created: 0,
     });
     expect(committed()).toEqual({ tasks: [], audit_logs: [] });
+  });
+
+  it("starts new tasks after the highest todo position", async () => {
+    fake.maxPos = 4;
+    await generateTodayAction(PROJECT);
+    expect(committed().tasks.map((t) => t.position)).toEqual([5, 6]);
+  });
+
+  it("counts and audits only the task whose insert returned a row when a title is already taken", async () => {
+    fake.conflictingTitles = ["Cek stok"];
+    await expect(generateTodayAction(PROJECT)).resolves.toEqual({
+      ok: true,
+      created: 1,
+    });
+    const tasks = committed().tasks;
+    expect(tasks.map((t) => [t.title, t.position])).toEqual([
+      ["Kirim invoice", 0],
+    ]);
+    const audits = committed().audit_logs;
+    expect(audits.map((a) => a.entityId)).toEqual([tasks[0].id]);
+    expect(audits.map((a) => a.metadata)).toEqual([
+      { projectId: PROJECT, title: "Kirim invoice", daily: true },
+    ]);
   });
 });

@@ -61,8 +61,8 @@ describe("nextDocNumber — allowlist identifier (tabel, kolom)", () => {
     expect(rendered(queries[0]).sql).toContain("sale_number");
   });
 
-  // POS checkout memakai fungsi ini: nomor struk = pad 3 digit sampai 999,
-  // lalu tetap unik tanpa dipotong — sama seperti query inline lamanya.
+  // POS checkout uses this function: receipt number = pad 3 digits up to
+  // 999, then still unique and not truncated, same as the old inline query.
   it.each([
     [41, "SLS-042"],
     [998, "SLS-999"],

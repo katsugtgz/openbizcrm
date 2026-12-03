@@ -66,8 +66,9 @@ function DialogContent({
         )}
         {...props}
       >
-        {/* Isi menggulir di sini, bukan di dialog: tombol tutup (absolut, di
-            luar pembungkus ini) tidak ikut menghilang pada dialog panjang. */}
+        {/* The content scrolls here, not in the dialog: the close button
+            (absolute, outside this wrapper) does not disappear with it on
+            long dialogs. */}
         <div
           data-slot="dialog-body"
           className="grid max-h-[calc(100dvh-2rem)] gap-4 overflow-y-auto overscroll-contain p-5"

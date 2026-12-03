@@ -33,12 +33,16 @@ async function Board({
   companyId?: string;
 }) {
   await requireOrgRole(userId, orgId, "member");
-  // Hitungan chip dari agregat seluruh org (tanpa cap 500 baris listDeals);
-  // kedua bacaan hanya butuh orgId, jadi berjalan bersamaan.
-  const [companies, dealCountByCompany] = await Promise.all([
-    listCompanies(orgId),
+  // Chip counts come from the aggregate over the whole org (no 500-row cap
+  // as in listDeals); both reads need only orgId, so they run together.
+  // Probe +1 (same pattern as the deals read below): exactly the limit
+  // means the list is complete.
+  const [companyRows, dealCountByCompany] = await Promise.all([
+    listCompanies(orgId, CRM_LIST_DEFAULT_LIMIT + 1),
     countDealsByCompany(orgId),
   ]);
+  const companiesTruncated = companyRows.length > CRM_LIST_DEFAULT_LIMIT;
+  const companies = companyRows.slice(0, CRM_LIST_DEFAULT_LIMIT);
   if (companies.length === 0) {
     return (
       <Card>
@@ -70,10 +74,11 @@ async function Board({
     activeCompanyId,
     { userId },
   );
-  // Probe +1 (pola crm/perusahaan): tepat 500 = lengkap. Chip di atas
-  // menghitung seluruh deal, kartu papan dibatasi 500 baris.
+  // Probe +1 (same pattern as crm/perusahaan): exactly 500 = complete.
+  // The chips above count every deal; the board cards are capped at
+  // 500 rows.
   const rows = await listDeals(orgId, pipeline.id, CRM_LIST_DEFAULT_LIMIT + 1);
-  const truncated = rows.length > CRM_LIST_DEFAULT_LIMIT;
+  const dealsTruncated = rows.length > CRM_LIST_DEFAULT_LIMIT;
   const deals = rows.slice(0, CRM_LIST_DEFAULT_LIMIT);
   const companyName = new Map(companies.map((c) => [c.id, c.name]));
   const boardDeals = deals.map((d) => ({
@@ -117,7 +122,14 @@ async function Board({
         </p>
       </div>
 
-      {truncated && (
+      {companiesTruncated && (
+        <p className="text-xs text-muted-foreground">
+          Menampilkan {CRM_LIST_DEFAULT_LIMIT} perusahaan pertama (batas baca) —
+          paginasi menyusul.
+        </p>
+      )}
+
+      {dealsTruncated && (
         <p className="text-xs text-muted-foreground">
           Menampilkan {CRM_LIST_DEFAULT_LIMIT} deal pertama (batas baca) —
           paginasi menyusul.
@@ -195,10 +207,13 @@ async function CompaniesGate({
   userId: string;
 }) {
   await requireOrgRole(userId, orgId, "member");
-  const companies = await listCompanies(orgId);
+  // Same cap as the board chips; the board shows the truncation notice.
+  const rows = await listCompanies(orgId, CRM_LIST_DEFAULT_LIMIT + 1);
   return (
     <NewDealDialog
-      companies={companies.map((c) => ({ id: c.id, name: c.name }))}
+      companies={rows
+        .slice(0, CRM_LIST_DEFAULT_LIMIT)
+        .map((c) => ({ id: c.id, name: c.name }))}
     />
   );
 }

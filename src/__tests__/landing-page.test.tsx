@@ -145,7 +145,9 @@ describe("landing page", () => {
     ).toBeInTheDocument();
 
     // Pratinjau UI produk.
-    const preview = screen.getByLabelText("Pratinjau antarmuka OpenBizCRM");
+    const preview = screen
+      .getByText("Karyawan Hadir")
+      .closest('div[aria-hidden="true"]') as HTMLElement;
     for (const text of [
       "app.openbizcrm.id",
       "PT Contoh Sejahtera",

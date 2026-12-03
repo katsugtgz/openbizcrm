@@ -154,10 +154,10 @@ async function AkuntansiOverview({
                         {a.code}
                       </TableCell>
                       <TableCell className="whitespace-normal font-medium text-foreground sm:whitespace-nowrap">
-                        {/* Di layar sempit nama akun adalah satu-satunya tautan;
-                            di sm ke atas namanya teks biasa dan tombol "Lihat"
-                            tautannya, supaya papan ketik berhenti sekali per
-                            baris. */}
+                        {/* On narrow screens the account name is the only
+                            link; from sm up the name is plain text and the
+                            "Lihat" button is its link, so the keyboard stops
+                            once per row. */}
                         <Link
                           href={`/akuntansi/buku-besar?account=${a.id}`}
                           className="group inline-flex flex-col gap-1 rounded-xs transition-colors hover:text-brand-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:hidden"

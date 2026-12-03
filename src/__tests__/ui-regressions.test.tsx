@@ -549,23 +549,30 @@ describe("a failed save must not hide its error", () => {
         await screen.findByRole("button", { name: "Konfirmasi Jalankan" }),
       );
       await waitFor(() => expect(runPayrollAction).toHaveBeenCalledTimes(1));
-      // The user closes the dialog while the run is still going.
+      // The user closes the dialog while the run is still going, then opens
+      // it again before the run has answered.
       closeWithEscape();
       await waitUntilClosed("Bulan");
+      click("Jalankan Payroll");
+      await screen.findByLabelText("Bulan");
     } finally {
       // Never leave the run hanging, also when an assertion fails.
       finish?.();
     }
 
-    // The message inside the dialog is gone with the dialog, so a toast must say it.
+    // The message inside the dialog was gone with the dismissed session, so a
+    // toast must say it.
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith("Gagal menjalankan payroll."),
     );
 
-    // The run finished after the close. Its error must not be waiting inside
-    // the next opening, next to a form that was reset.
-    click("Jalankan Payroll");
-    await screen.findByLabelText("Bulan");
+    // The run failed after the reopen. Its error belongs to the dismissed
+    // session, so it must not sit under the form that is open now. Opening
+    // the dialog clears the error anyway: checking only after another reopen
+    // would pass without the session guard.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Tinjau" })).toBeEnabled(),
+    );
     expect(screen.queryByRole("alert")).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Konfirmasi Jalankan" }),
@@ -623,6 +630,52 @@ describe("a failed save must not hide its error", () => {
       ).toBeNull();
       expect(navigation.visited).toEqual(["/penggajian?ok=selesai"]);
     } finally {
+      navigation.restore();
+    }
+  });
+
+  it("payroll: a run that succeeds after the dialog was reopened navigates without closing the new session", async () => {
+    vi.mocked(previewPayrollAction).mockResolvedValueOnce(PREVIEW_OK);
+    let finish: (() => void) | undefined;
+    vi.mocked(runPayrollAction).mockImplementationOnce(
+      () =>
+        new Promise<{ ok: true; redirectTo: string }>((resolve) => {
+          finish = () =>
+            resolve({ ok: true, redirectTo: "/penggajian?ok=selesai" });
+        }),
+    );
+    const navigation = captureNavigation();
+    try {
+      render(<RunPayrollDialog now={MID_NOVEMBER_UTC.getTime()} />);
+      click("Jalankan Payroll");
+      click("Tinjau");
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Konfirmasi Jalankan" }),
+      );
+      await waitFor(() => expect(runPayrollAction).toHaveBeenCalledTimes(1));
+      // The user closes the dialog while the run is still going, then opens
+      // it again: a session that did not start the run.
+      closeWithEscape();
+      await waitUntilClosed("Bulan");
+      click("Jalankan Payroll");
+      await screen.findByLabelText("Bulan");
+
+      finish?.();
+      await waitFor(() =>
+        expect(navigation.visited).toEqual(["/penggajian?ok=selesai"]),
+      );
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Tinjau" })).toBeEnabled(),
+      );
+      // The page moves on to the result, but the dialog that is open now is
+      // not the one that ran, so the old answer leaves it alone.
+      expect(screen.getByLabelText("Bulan")).toBeVisible();
+      expect(
+        screen.queryByRole("button", { name: "Konfirmasi Jalankan" }),
+      ).toBeNull();
+    } finally {
+      // Never leave the run hanging, also when an assertion fails.
+      finish?.();
       navigation.restore();
     }
   });
