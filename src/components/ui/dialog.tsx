@@ -61,32 +61,47 @@ function DialogContent({
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          "fixed top-1/2 left-1/2 z-50 w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-2xl border border-border bg-popover text-sm text-popover-foreground shadow-elevation-high duration-150 outline-none sm:max-w-md data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          "fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-border bg-popover text-sm text-popover-foreground shadow-elevation-high duration-150 outline-none sm:max-w-md data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
           className,
         )}
         {...props}
       >
-        {/* The content scrolls here, not in the dialog: the close button
-            (absolute, outside this wrapper) does not disappear with it on
-            long dialogs. */}
+        {/* Isi menggulir di dalam dialog (tinggi dibatasi viewport) supaya dialog
+            panjang tetap bisa disimpan di ponsel. Area gulir selebar dialog
+            tanpa padding: scrollbar klasik di desktop menempel di tepi kanan
+            sepanjang tinggi dialog, dan footer full-bleed (DialogFooter pakai
+            -mx-5 -mb-5) tetap menyentuhnya. Padding ada di pembungkus isi.
+            Tombol tutup menempel (sticky) di dalam area gulir: tidak ikut
+            menggulir dan tidak tertutup scrollbar. Urutan DOM tidak berubah,
+            tombol tutup tetap menerima fokus Tab terakhir. Isi tetap grid
+            gap-4; kolomnya boleh lebih sempit dari isi (minmax(0,1fr)) supaya
+            satu baris yang terlalu lebar di layar sempit tidak ikut
+            melebarkan footer dan memunculkan scrollbar horizontal. */}
         <div
           data-slot="dialog-body"
-          className="grid max-h-[calc(100dvh-2rem)] gap-4 overflow-y-auto overscroll-contain p-5"
+          className="flex min-h-0 flex-col overflow-y-auto overscroll-contain"
         >
-          {children}
-        </div>
-        {showCloseButton && (
-          <DialogPrimitive.Close data-slot="dialog-close" asChild>
-            <Button
-              variant="ghost"
-              className="absolute top-2.5 right-2.5 rounded-full"
-              size="icon"
+          <div data-slot="dialog-inner" className="grid grid-cols-1 gap-4 p-5">
+            {children}
+          </div>
+          {showCloseButton && (
+            <div
+              data-slot="dialog-close-anchor"
+              className="sticky top-2.5 order-first z-10 h-0"
             >
-              <XIcon />
-              <span className="sr-only">Tutup</span>
-            </Button>
-          </DialogPrimitive.Close>
-        )}
+              <DialogPrimitive.Close data-slot="dialog-close" asChild>
+                <Button
+                  variant="ghost"
+                  className="absolute top-0 right-2.5 rounded-full"
+                  size="icon"
+                >
+                  <XIcon />
+                  <span className="sr-only">Tutup</span>
+                </Button>
+              </DialogPrimitive.Close>
+            </div>
+          )}
+        </div>
       </DialogPrimitive.Content>
     </DialogPortal>
   );

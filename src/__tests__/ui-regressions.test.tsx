@@ -176,7 +176,7 @@ describe("typing an invalid amount must not take the page down", () => {
       type("Deskripsi item 1", "Jasa konsultansi");
       if (price) type("Harga item 1", price);
 
-      click("Simpan Draft");
+      click("Simpan Draf");
 
       expect(toast.error).toHaveBeenCalledWith(
         "Lengkapi minimal 1 item (deskripsi, qty, harga).",
@@ -194,7 +194,7 @@ describe("typing an invalid amount must not take the page down", () => {
     type("Harga item 1", "1000");
     fireEvent.change(field("Qty item 1"), { target: { value: "" } });
 
-    click("Simpan Draft");
+    click("Simpan Draf");
 
     expect(toast.error).toHaveBeenCalledWith(
       "Lengkapi minimal 1 item (deskripsi, qty, harga).",
@@ -203,6 +203,30 @@ describe("typing an invalid amount must not take the page down", () => {
       "Total faktur melebihi batas aman. Kurangi jumlah atau harga item.",
     );
     expect(wire.createInvoiceAction).not.toHaveBeenCalled();
+  });
+
+  it("invoice: a qty with a leading zero is a filled item, as on the server", async () => {
+    // Server membaca "01" sebagai 1 (actions.ts: digit, lalu Number).
+    render(<NewInvoiceDialog companies={[COMPANY]} today={TODAY_WIB} />);
+    click("Faktur Baru");
+    type("Perusahaan faktur", "c1");
+    type("Deskripsi item 1", "Kopi");
+    type("Qty item 1", "01");
+    type("Harga item 1", "2000");
+
+    // Subtotal dan Total sama-sama terhitung dari item itu.
+    expect(
+      within(screen.getByRole("status")).getAllByText("Rp2.000"),
+    ).toHaveLength(2);
+    click("Simpan Draf");
+
+    await waitFor(() =>
+      expect(wire.createInvoiceAction).toHaveBeenCalledTimes(1),
+    );
+    const sent = wire.createInvoiceAction.mock.calls[0][0] as FormData;
+    expect(JSON.parse(String(sent.get("items")))).toEqual([
+      { description: "Kopi", qty: "01", unitPrice: "2000" },
+    ]);
   });
 
   it.each([
@@ -223,7 +247,7 @@ describe("typing an invalid amount must not take the page down", () => {
 
       const status = screen.getByRole("status");
       expect(within(status).getAllByText("—")).toHaveLength(dashes);
-      click("Simpan Draft");
+      click("Simpan Draf");
       // Itemnya lengkap; yang salah totalnya. Pesan "lengkapi item" menyesatkan.
       expect(toast.error).toHaveBeenCalledWith(
         "Total faktur melebihi batas aman. Kurangi jumlah atau harga item.",
@@ -334,7 +358,7 @@ describe("closing a dialog must not keep part of what was typed", () => {
       type("Perusahaan faktur", "c1");
       type("Harga item 1", "1000");
       type("Deskripsi item 1", "Foo");
-      click("Simpan Draft");
+      click("Simpan Draf");
       await waitFor(() =>
         expect(wire.createInvoiceAction).toHaveBeenCalledTimes(1),
       );
@@ -353,9 +377,7 @@ describe("closing a dialog must not keep part of what was typed", () => {
     // The save failed: the user is told and can try again.
     await waitFor(() => expect(toast.error).toHaveBeenCalled());
     await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: "Simpan Draft" }),
-      ).toBeEnabled(),
+      expect(screen.getByRole("button", { name: "Simpan Draf" })).toBeEnabled(),
     );
   });
 
@@ -728,7 +750,7 @@ describe("rows keep their values and the server gets the same data as before", (
       "B",
     ]);
     type("Perusahaan faktur", "c1");
-    click("Simpan Draft");
+    click("Simpan Draf");
     await waitFor(() =>
       expect(wire.createInvoiceAction).toHaveBeenCalledTimes(1),
     );
@@ -772,7 +794,7 @@ describe("rows keep their values and the server gets the same data as before", (
 });
 
 describe("the dialog close button must not scroll away with a long form", () => {
-  it("sits beside the scrolling body, which holds everything else", () => {
+  it("stays pinned at the top of the scrolling body, which holds everything else", () => {
     render(<RunPayrollDialog now={MID_NOVEMBER_UTC.getTime()} />);
     click("Jalankan Payroll");
 
@@ -788,8 +810,11 @@ describe("the dialog close button must not scroll away with a long form", () => 
     );
     expect(body).toHaveClass("overflow-y-auto");
     const close = within(content).getByRole("button", { name: "Tutup" });
-    expect(body).not.toContainElement(close);
-    expect(close).toBe(content.lastElementChild);
+    // Menempel (sticky) di dalam area gulir: tidak ikut menggulir, dan tetap
+    // pemberhentian Tab terakhir.
+    const anchor = close.closest('[data-slot="dialog-close-anchor"]');
+    expect(anchor).toHaveClass("sticky");
+    expect(body.lastElementChild).toBe(anchor);
   });
 });
 

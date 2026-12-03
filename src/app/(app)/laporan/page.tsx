@@ -13,9 +13,9 @@ import { requireOrgRole } from "@/lib/org-scope";
 import { listAnnouncements, listCourses } from "@/lib/review/service";
 import { listAttendances } from "@/lib/repos/hrm-repo";
 import { jakartaDateISO } from "@/lib/attendance/rules";
-import { listDeals } from "@/lib/repos/crm-repo";
+import { sumDealsByStatus } from "@/lib/repos/crm-repo";
 import { financialReports } from "@/lib/accounting/service";
-import { formatIDR } from "@/lib/money";
+import { formatIDRTotal } from "@/lib/money";
 import { db } from "@/db";
 import { courseCompletions } from "@/db/schema";
 import { EmptyState } from "@/components/empty-state";
@@ -44,7 +44,7 @@ export default async function LaporanPage() {
   const [
     completions,
     attendancesToday,
-    deals,
+    dealTotals,
     reports,
     courses,
     announcements,
@@ -54,7 +54,7 @@ export default async function LaporanPage() {
       .from(courseCompletions)
       .where(eq(courseCompletions.orgId, ids.orgId)),
     listAttendances(ids.orgId, { from: today, to: today }),
-    listDeals(ids.orgId),
+    sumDealsByStatus(ids.orgId),
     financialReports(ids.orgId, today.slice(0, 7)).catch(
       () => "error" as const,
     ),
@@ -67,8 +67,7 @@ export default async function LaporanPage() {
       : reports
         ? reports.income.revenue.reduce<number>((s, r) => s + r.balance, 0)
         : null;
-  const openDeals = deals.filter((d) => d.status === "open");
-  const openValue = openDeals.reduce((s, d) => s + d.value, 0);
+  const openDeals = dealTotals.open ?? { count: 0, value: 0 };
   const presentCount = attendancesToday.filter((a) =>
     ["ontime", "late", "wfh"].includes(a.status),
   ).length;
@@ -92,8 +91,8 @@ export default async function LaporanPage() {
         />
         <StatCard
           label="Deal Terbuka"
-          value={`${openDeals.length}`}
-          sublabel={`nilai total ${formatIDR(openValue)}`}
+          value={`${openDeals.count}`}
+          sublabel={`nilai total ${formatIDRTotal(openDeals.value)}`}
           icon={Handshake}
           tone="brand"
           href="/crm"
@@ -105,7 +104,7 @@ export default async function LaporanPage() {
               ? "Tidak tersedia"
               : revenueMtd === null
                 ? "—"
-                : formatIDR(revenueMtd)
+                : formatIDRTotal(revenueMtd)
           }
           sublabel={
             revenueMtd === "error"

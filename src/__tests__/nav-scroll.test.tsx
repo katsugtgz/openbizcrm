@@ -79,18 +79,20 @@ describe("accounting sub-navigation", () => {
 });
 
 describe("browser bar color", () => {
-  it("follows the theme the user picks, not only the theme of the OS", async () => {
-    // OS terang; Next merender satu meta per media query dan browser
-    // memakai yang cocok dengan OS.
-    const osMeta = document.createElement("meta");
-    osMeta.name = "theme-color";
-    osMeta.media = "(prefers-color-scheme: light)";
-    osMeta.content = "#f5f5f7";
-    document.head.append(osMeta);
-    // jsdom has no matchMedia, which next-themes listens to.
+  /** Meta theme-color seperti yang dirender server: satu per tema OS. */
+  function themeMeta(scheme: "light" | "dark") {
+    const meta = document.createElement("meta");
+    meta.name = "theme-color";
+    meta.media = `(prefers-color-scheme: ${scheme})`;
+    meta.content = scheme === "dark" ? "#111113" : "#f5f5f7";
+    document.head.append(meta);
+    return meta;
+  }
+  // jsdom has no matchMedia, which next-themes listens to.
+  function osIs(os: () => string) {
     Object.defineProperty(window, "matchMedia", {
       value: (query: string) => ({
-        matches: query.includes("light"),
+        matches: query.includes(os()),
         media: query,
         addEventListener: vi.fn(),
         removeEventListener: vi.fn(),
@@ -99,14 +101,20 @@ describe("browser bar color", () => {
       }),
       configurable: true,
     });
-    const Probe = () => {
-      const { setTheme } = useTheme();
-      return (
-        <button type="button" onClick={() => setTheme("dark")}>
-          Pakai gelap
-        </button>
-      );
-    };
+  }
+  const Probe = () => {
+    const { setTheme } = useTheme();
+    return (
+      <button type="button" onClick={() => setTheme("dark")}>
+        Pakai gelap
+      </button>
+    );
+  };
+
+  it("follows the theme the user picks, not only the theme of the OS", async () => {
+    // OS terang; browser memakai meta yang media query-nya cocok dengan OS.
+    const light = themeMeta("light");
+    osIs(() => "light");
     render(
       <ThemeProvider>
         <Probe />
@@ -115,6 +123,28 @@ describe("browser bar color", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Pakai gelap" }));
 
-    await waitFor(() => expect(osMeta.content).toBe("#111113"));
+    await waitFor(() => expect(light.content).toBe("#111113"));
+  });
+
+  it("keeps the picked theme after the OS switches between light and dark", async () => {
+    // Tema gelap dipilih selagi OS gelap: hanya meta gelap yang cocok dengan OS.
+    let os = "dark";
+    const light = themeMeta("light");
+    themeMeta("dark");
+    osIs(() => os);
+    render(
+      <ThemeProvider>
+        <Probe />
+      </ThemeProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Pakai gelap" }));
+    await waitFor(() =>
+      expect(document.documentElement.classList.contains("dark")).toBe(true),
+    );
+
+    // OS berganti ke terang: browser kini memakai meta terang.
+    os = "light";
+
+    expect(light.content).toBe("#111113");
   });
 });

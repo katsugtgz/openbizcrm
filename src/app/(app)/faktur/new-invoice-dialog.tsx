@@ -70,15 +70,17 @@ export function NewInvoiceDialog({
     // supaya pesan kesalahan saat simpan tidak menyesatkan).
     let incomplete = items.length === 0;
     for (const it of items) {
-      // digit-only sama dengan server (cubic r2: "1e3"/spasi lolos
-      // Number() tapi ditolak parseIDRInput — jangan tampilkan total
-      // yang pasti gagal submit). Cek dengan regex: parseIDRInput melempar
-      // untuk ""/bukan digit, jadi harga kosong tidak boleh crash saat render.
-      // Qty kosong lolos validasi asli form (tidak ada `required`): hitung
-      // sebagai item belum lengkap, bukan total yang terlalu besar.
+      // Same rule as the server (actions.ts): qty is digits only and at least
+      // 1 ("01" is valid there), price is digits only (cubic r2: "1e3" and
+      // spaces pass Number() but parseIDRInput rejects them, so never show a
+      // total that cannot be submitted). An empty price must not crash the
+      // render, and an empty qty passes the form's own validation (no
+      // `required`): both count as an item that is not complete yet, not as
+      // a total that is too large.
       if (
         !it.description.trim() ||
-        !/^[1-9]\d*$/.test(it.qty) ||
+        !/^\d+$/.test(it.qty) ||
+        Number(it.qty) < 1 ||
         !/^\d+$/.test(it.unitPrice)
       ) {
         ok = false;
@@ -86,14 +88,6 @@ export function NewInvoiceDialog({
         continue;
       }
       const qty = Number(it.qty);
-      // An empty, 0, negative or fractional qty means the item is not
-      // complete yet, not a total that is too large, so it must not reach
-      // the "batas aman" message.
-      if (!Number.isInteger(qty) || qty <= 0) {
-        ok = false;
-        incomplete = true;
-        continue;
-      }
       try {
         subtotal += computeLineTotals(qty, Number(it.unitPrice), 0).lineTotal;
       } catch {
@@ -173,7 +167,7 @@ export function NewInvoiceDialog({
       if (result.ok) {
         setOpen(false);
         resetDraft();
-        toast.success("Faktur draft dibuat.");
+        toast.success("Faktur draf dibuat.");
         if (result.redirectTo) router.push(result.redirectTo);
       } else {
         toast.error(result.error ?? "Gagal.");
@@ -195,7 +189,7 @@ export function NewInvoiceDialog({
           <DialogHeader>
             <DialogTitle>Faktur Baru</DialogTitle>
             <DialogDescription>
-              Tersimpan draft; kirim untuk posting jurnal piutang.
+              Tersimpan sebagai draf; kirim untuk posting jurnal piutang.
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-3 sm:grid-cols-2">
@@ -335,7 +329,7 @@ export function NewInvoiceDialog({
               Batal
             </Button>
             <Button type="submit" disabled={pending}>
-              {pending ? "Menyimpan..." : "Simpan Draft"}
+              {pending ? "Menyimpan..." : "Simpan Draf"}
             </Button>
           </DialogFooter>
         </form>
