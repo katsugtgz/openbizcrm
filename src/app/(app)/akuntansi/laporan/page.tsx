@@ -5,7 +5,7 @@ import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
 import { financialReports } from "@/lib/accounting/service";
-import { formatIDR } from "@/lib/money";
+import { formatIDR, formatIDRTotal } from "@/lib/money";
 import {
   Card,
   CardContent,
@@ -65,7 +65,7 @@ function ReportTable({
       </Table>
       <p className="flex justify-between border-t px-3 pt-2 text-sm font-medium tabular-nums">
         <span>{totalLabel}</span>
-        <span>{formatIDR(total)}</span>
+        <span>{formatIDRTotal(total)}</span>
       </p>
     </>
   );
@@ -118,7 +118,7 @@ async function Reports({
           </div>
           <p className="flex justify-between rounded-md bg-muted p-3 text-sm font-semibold tabular-nums">
             <span>Laba bersih</span>
-            <span>{formatIDR(income.netIncome)}</span>
+            <span>{formatIDRTotal(income.netIncome)}</span>
           </p>
         </CardContent>
       </Card>

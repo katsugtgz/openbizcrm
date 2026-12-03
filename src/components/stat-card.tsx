@@ -25,6 +25,28 @@ const ICON_TONE: Record<StatTone, string> = {
 };
 
 /**
+ * Perkiraan lebar nominal dalam em (Figtree 600, tabular-nums), sedikit di
+ * atas ukuran aslinya supaya ukuran yang dihitung CSS tidak kurang. Angkanya
+ * diukur di browser; karakter lain dihitung 1em.
+ */
+const CHAR_EM: Record<string, number> = {
+  R: 0.65,
+  p: 0.61,
+  ".": 0.24,
+  ",": 0.25,
+  " ": 0.25,
+  "—": 1.1,
+};
+
+function estimateEm(text: string): number {
+  let em = 0;
+  for (const c of text) {
+    em += c >= "0" && c <= "9" ? 0.64 : (CHAR_EM[c] ?? 1);
+  }
+  return em;
+}
+
+/**
  * Kartu metrik KPI terinspirasi template Dashboard AstryX:
  * label senyap di atas, angka Figtree tabular-nums dominan, konteks di bawah.
  */
@@ -45,13 +67,19 @@ export function StatCard({
   href?: string;
   className?: string;
 }) {
+  // Nominal berupa teks: ukurannya menyusut hanya sejauh perlu agar muat
+  // (--n = perkiraan lebar dalam em). Bukan teks: CSS memakai batas lamanya.
+  const n =
+    typeof value === "string" || typeof value === "number"
+      ? estimateEm(String(value))
+      : null;
   const inner = (
     <div
       className={cn(
-        // @container: ukuran angka mengikuti lebar kartu sendiri. Selama kartu
-        // cukup lebar ukurannya sama seperti sebelumnya; di kartu sempit angka
-        // menyusut (maks 11.75% lebar kartu per em) supaya nominal panjang
-        // tidak patah di tengah angka. Batas bawah 14px.
+        // @container: nominal panjang menyusut agar tidak patah di tengah
+        // angka dan tetap di dalam kartu. Batasnya dihitung dari perkiraan
+        // lebar nominal (--n) terhadap lebar kartu (cqi), jadi nominal pendek
+        // tetap seukuran sebelumnya. Batas bawah 14px.
         "@container group relative flex h-full min-w-0 flex-col gap-2.5 rounded-2xl border border-border bg-card p-3.5 text-card-foreground shadow-elevation-low transition-all duration-150 sm:gap-3 sm:p-5",
         href &&
           "hover:-translate-y-0.5 hover:border-border-strong hover:shadow-elevation-med",
@@ -80,7 +108,10 @@ export function StatCard({
         ) : null}
       </div>
       <div className="min-w-0 space-y-1">
-        <p className="font-heading text-[max(0.875rem,min(clamp(1.0625rem,4.2vw,1.35rem),11.75cqw))] leading-tight font-semibold tracking-tight whitespace-nowrap tabular-nums sm:text-[max(0.875rem,min(1.5rem,11.75cqw))] xl:text-[max(0.875rem,min(1.625rem,11.75cqw))]">
+        <p
+          className="font-heading text-[max(0.875rem,min(clamp(1.0625rem,4.2vw,1.35rem),calc(100cqi/var(--n,8.5))))] leading-tight font-semibold tracking-tight whitespace-nowrap tabular-nums sm:text-[max(0.875rem,min(1.5rem,calc(100cqi/var(--n,8.5))))] xl:text-[max(0.875rem,min(1.625rem,calc(100cqi/var(--n,8.5))))]"
+          style={n === null ? undefined : ({ "--n": n } as React.CSSProperties)}
+        >
           {value}
         </p>
         {sublabel && (

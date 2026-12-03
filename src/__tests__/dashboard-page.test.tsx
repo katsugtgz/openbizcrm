@@ -184,6 +184,20 @@ describe("dashboard summary", () => {
     ).toBeInTheDocument();
   });
 
+  it("the month is the Jakarta month, also when UTC is still in the previous month", async () => {
+    // 2026-11-30T17:00:00Z = 1 Desember 2026 pukul 00.00 WIB; UTC masih 30
+    // November. Halaman yang memakai bulan UTC meminta "2026-11".
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-30T17:00:00Z"));
+    try {
+      render(await DashboardPage());
+
+      expect(wire.financialReports).toHaveBeenCalledWith(ORG, "2026-12");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("Laba Bersih Berjalan is this month's result, not the all-time total", async () => {
     // Since founding the profit is Rp200 million; this month is a Rp5 million
     // loss. financialReports without period returns the cumulative figure;

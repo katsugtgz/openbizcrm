@@ -43,7 +43,9 @@ export function LandingHero() {
             variant="outline"
             className="rounded-full bg-card/90 px-7"
           >
-            <Link href="#modul">Jelajahi Modul</Link>
+            {/* <a> asli, bukan next/link: alasan sama dengan LandingNavLink
+                (klik hash yang sudah ada di URL harus tetap menggulir). */}
+            <a href="#modul">Jelajahi Modul</a>
           </Button>
         </div>
 

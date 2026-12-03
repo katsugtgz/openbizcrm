@@ -95,4 +95,37 @@ describe("chat room auto-scroll", () => {
 
     expect(box.scrollTop).toBe(100);
   });
+
+  it("follows again once the whole conversation fits", () => {
+    // Pembaca sudah naik ke atas, lalu daftar pas muat (tanpa event scroll,
+    // mis. keyboard menutup): pembaca pasti berada di dasar sekarang.
+    const { rerender, box } = openAtBottom();
+    box.scrollTop = 0;
+    fireEvent.scroll(screen.getByRole("list", { name: "Pesan" }));
+    box.scrollHeight = 200;
+
+    rerender(
+      <ChatRoom
+        conversationId="c1"
+        messages={[message("m1", "Halo"), message("m2", "Pendek")]}
+      />,
+    );
+
+    // Pesan berikutnya membuat daftar meluber lagi: tetap diikuti.
+    box.scrollHeight = 300;
+    rerender(
+      <ChatRoom
+        conversationId="c1"
+        messages={[
+          message("m1", "Halo"),
+          message("m2", "Pendek"),
+          message("m3", "Lagi"),
+        ]}
+      />,
+    );
+
+    // Dasar daftar: isi 300px - jendela 200px. Tanpa perbaikan pembaca tetap
+    // di atas (scrollTop 0).
+    expect(box.scrollTop).toBe(100);
+  });
 });

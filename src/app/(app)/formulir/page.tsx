@@ -20,7 +20,7 @@ import { Button } from "@/components/ui/button";
 export const metadata = { title: "Formulir" };
 
 const STATUS_LABEL: Record<string, string> = {
-  draft: "Draft",
+  draft: "Draf",
   active: "Aktif",
   closed: "Ditutup",
 };

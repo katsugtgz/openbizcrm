@@ -72,14 +72,18 @@ function DialogContent({
             sepanjang tinggi dialog, dan footer full-bleed (DialogFooter pakai
             -mx-5 -mb-5) tetap menyentuhnya. Padding ada di pembungkus isi.
             Tombol tutup menempel (sticky) di dalam area gulir: tidak ikut
-            menggulir dan tidak tertutup scrollbar. Urutan DOM tidak berubah,
-            tombol tutup tetap menerima fokus Tab terakhir. Isi tetap grid
-            gap-4; kolomnya boleh lebih sempit dari isi (minmax(0,1fr)) supaya
-            satu baris yang terlalu lebar di layar sempit tidak ikut
-            melebarkan footer dan memunculkan scrollbar horizontal. */}
+            menggulir dan tidak tertutup scrollbar. Latar tombol sama dengan
+            dialog, jadi field yang menggulir ke bawahnya tertutup dan tombol
+            tetap terlihat sebagai tombol, bukan bagian dari field. Isi diberi
+            scroll-padding supaya field yang digulirkan browser (fokus, validasi)
+            tidak berhenti di bawah tombol. Urutan DOM tidak berubah, tombol
+            tutup tetap menerima fokus Tab terakhir. Isi tetap grid gap-4;
+            kolomnya boleh lebih sempit dari isi (minmax(0,1fr)) supaya satu
+            baris yang terlalu lebar di layar sempit tidak ikut melebarkan
+            footer dan memunculkan scrollbar horizontal. */}
         <div
           data-slot="dialog-body"
-          className="flex min-h-0 flex-col overflow-y-auto overscroll-contain"
+          className="flex min-h-0 flex-col overflow-y-auto overscroll-contain scroll-pt-14"
         >
           <div data-slot="dialog-inner" className="grid grid-cols-1 gap-4 p-5">
             {children}
@@ -92,7 +96,7 @@ function DialogContent({
               <DialogPrimitive.Close data-slot="dialog-close" asChild>
                 <Button
                   variant="ghost"
-                  className="absolute top-0 right-2.5 rounded-full"
+                  className="absolute top-0 right-2.5 rounded-full bg-popover"
                   size="icon"
                 >
                   <XIcon />

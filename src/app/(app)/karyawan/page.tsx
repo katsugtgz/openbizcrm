@@ -171,10 +171,13 @@ async function EmployeeTable({
                       {e.employeeNo}
                     </TableCell>
                     {/* Nama panjang boleh melipat sampai xl: satu baris
-                        (nowrap) membuat tabel meluber di 700–1279px. */}
+                        (nowrap) membuat tabel meluber di 700–1279px.
+                        wrap-anywhere (bukan break-words) juga memenggal
+                        satu kata panjang tanpa spasi: lebar minimumnya ikut
+                        menyusut. */}
                     <TableCell className="px-2.5 whitespace-normal lg:px-3.5 xl:whitespace-nowrap">
                       <Link
-                        className="group inline-flex items-center gap-2 rounded-md font-medium break-words text-foreground hover:text-brand-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:gap-2.5"
+                        className="group inline-flex items-center gap-2 rounded-md font-medium wrap-anywhere text-foreground hover:text-brand-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:gap-2.5"
                         href={`/karyawan/${e.id}`}
                       >
                         <Avatar className="hidden size-7 shrink-0 border border-border sm:inline-flex">

@@ -8,6 +8,7 @@ import { resolveSessionIds } from "@/lib/auth/ids";
 import { hasRole, requireOrgRole } from "@/lib/org-scope";
 import { PayrollError, getRun } from "@/lib/payroll/service";
 import { formatIDR } from "@/lib/money";
+import { formatTaxStatus } from "@/lib/hrm/tax-status";
 import { Button } from "@/components/ui/button";
 import { PrintButton } from "./print-button";
 
@@ -100,7 +101,7 @@ export default async function PayslipPage({
           <span className="text-muted-foreground">Nama</span>
           <span className="font-medium">{b.name}</span>
           <span className="text-muted-foreground">Status Pajak</span>
-          <span>{b.taxStatus}</span>
+          <span>{formatTaxStatus(b.taxStatus)}</span>
           <span className="text-muted-foreground">Hari Izin Tak Dibayar</span>
           <span>{b.unpaidLeaveDays} hari</span>
         </section>

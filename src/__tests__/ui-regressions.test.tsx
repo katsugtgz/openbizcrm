@@ -291,7 +291,7 @@ describe("typing an invalid amount must not take the page down", () => {
       type("Qty item 1", qty);
       type("Harga item 1", price);
 
-      click("Simpan Draft");
+      click("Simpan Draf");
 
       expect(toast.error).toHaveBeenCalledExactlyOnceWith(
         "Total faktur melebihi batas aman. Kurangi jumlah atau harga item.",

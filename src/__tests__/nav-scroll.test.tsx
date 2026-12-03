@@ -147,4 +147,23 @@ describe("browser bar color", () => {
 
     expect(light.content).toBe("#111113");
   });
+
+  it("follows the picked theme again after a navigation replaces the tags", async () => {
+    // Navigasi klien merender ulang <head>: node meta lama hilang dan node
+    // baru membawa warna dari server, tanpa perubahan tema.
+    osIs(() => "light");
+    const server = themeMeta("light");
+    render(
+      <ThemeProvider>
+        <Probe />
+      </ThemeProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Pakai gelap" }));
+    await waitFor(() => expect(server.content).toBe("#111113"));
+
+    server.remove();
+    const fresh = themeMeta("light");
+
+    await waitFor(() => expect(fresh.content).toBe("#111113"));
+  });
 });

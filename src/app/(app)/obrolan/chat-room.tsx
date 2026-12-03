@@ -56,6 +56,12 @@ export function ChatRoom({
     const last = messages[messages.length - 1];
     const isInitialForConv = initializedConvRef.current !== conversationId;
     const hasNewLastMsg = last?.id !== lastMsgIdRef.current;
+    // Isi tidak meluber (mis. jendela membesar atau keyboard menutup): pembaca
+    // pasti di dasar. Keadaan itu tidak memicu event scroll, jadi ukuran
+    // terakhir yang tersimpan bisa masih "jauh dari dasar".
+    if (el.scrollHeight <= el.clientHeight) {
+      stickToBottomRef.current = true;
+    }
     const nearBottom = stickToBottomRef.current;
 
     if (isInitialForConv || (hasNewLastMsg && (last?.mine || nearBottom))) {

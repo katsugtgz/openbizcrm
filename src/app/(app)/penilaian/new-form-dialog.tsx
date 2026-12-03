@@ -100,7 +100,9 @@ export function NewFormDialog() {
               required
               aria-label="Definisi field JSON"
               rows={8}
-              className="font-mono text-xs"
+              // Dasar Textarea: text-base md:text-sm (16px di ponsel). Pemanggil
+              // yang menimpa ukuran harus menimpa juga varian md-nya.
+              className="font-mono md:text-xs"
               defaultValue={DEFAULT_FIELDS}
             />
           </div>

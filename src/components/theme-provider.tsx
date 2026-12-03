@@ -14,16 +14,25 @@ function ThemeColorSync() {
   React.useEffect(() => {
     // Tema belum terbaca saat render pertama: biarkan meta dari server.
     if (!resolvedTheme) return;
-    const metas = document.querySelectorAll<HTMLMetaElement>(
-      'meta[name="theme-color"]',
-    );
     // The browser uses the tag whose media query matches the OS theme, and
     // that choice can change when the OS theme changes. That is why every
     // tag is filled with the same color, so the bar never goes back to the
     // server color.
-    for (const meta of metas) {
-      meta.content = resolvedTheme === "dark" ? "#111113" : "#f5f5f7";
-    }
+    const color = resolvedTheme === "dark" ? "#111113" : "#f5f5f7";
+    const apply = () => {
+      document
+        .querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')
+        .forEach((meta) => {
+          meta.content = color;
+        });
+    };
+    apply();
+    // A client navigation or router.refresh() renders <head> again and
+    // replaces the tags with new nodes that carry the server color. The
+    // theme did not change, so this effect does not run again: watch <head>.
+    const observer = new MutationObserver(apply);
+    observer.observe(document.head, { childList: true });
+    return () => observer.disconnect();
   }, [resolvedTheme]);
   return null;
 }

@@ -114,7 +114,7 @@ export default async function DealDetailPage({
             status={deal.status}
           />
           <p className="text-xs text-muted-foreground">
-            Transisi quotation: Draft → Terkirim → Diterima/Ditolak.
+            Transisi quotation: Draf → Terkirim → Diterima/Ditolak.
           </p>
           {deal.status === "open" && (
             <>

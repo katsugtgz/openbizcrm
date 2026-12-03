@@ -141,7 +141,10 @@ export function ProductGrid({
   }
 
   return (
-    <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+    // grid-cols-1 juga di bawah lg: kolom ponsel boleh menyempit
+    // (minmax(0,1fr)), jadi nama produk yang panjang dipotong di dalam kartu
+    // dan tidak melebarkan halaman.
+    <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
       <ProductCatalog
         products={products}
         cart={cart}
@@ -359,15 +362,19 @@ function CartPanel({
       <CardContent className="space-y-4">
         {/* Di desktop daftar item menggulir sendiri supaya tombol Checkout
             tetap terlihat walau keranjang panjang dan kolomnya sticky: sisakan
-            ruang untuk header halaman, judul + total keranjang, dan tombolnya. */}
+            ruang untuk header halaman, judul + total keranjang, dan tombolnya.
+            Batas bawah 8rem: di jendela yang lebih pendek daftar tetap
+            menampilkan beberapa baris dan halaman yang menggulir. */}
         {items.length > 0 && (
-          <ul className="divide-y divide-border lg:max-h-[calc(100dvh-29rem)] lg:overflow-y-auto">
+          <ul className="divide-y divide-border lg:max-h-[max(8rem,calc(100dvh-29rem))] lg:overflow-y-auto">
             {items.map(({ product, qty }) => (
+              // Nama tidak menyusut sampai hilang di kolom sempit: minimal
+              // 7rem, dan harga pindah ke baris kedua kalau tidak muat.
               <li
                 key={product.id}
-                className="flex items-center justify-between gap-3 py-2.5 text-sm first:pt-0 last:pb-0"
+                className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2.5 text-sm first:pt-0 last:pb-0"
               >
-                <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                <span className="min-w-[7rem] flex-1 truncate font-medium text-foreground">
                   {product.name}
                 </span>
                 <span className="flex items-center gap-1.5">
@@ -393,7 +400,7 @@ function CartPanel({
                     <Plus className="size-3" aria-hidden="true" />
                   </Button>
                 </span>
-                <span className="w-28 text-right text-xs font-medium tabular-nums">
+                <span className="ml-auto w-28 text-right text-xs font-medium tabular-nums">
                   {unsafe(product.price * qty)
                     ? "—"
                     : formatIDR(product.price * qty)}
