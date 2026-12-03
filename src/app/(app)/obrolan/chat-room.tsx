@@ -56,12 +56,6 @@ export function ChatRoom({
     const last = messages[messages.length - 1];
     const isInitialForConv = initializedConvRef.current !== conversationId;
     const hasNewLastMsg = last?.id !== lastMsgIdRef.current;
-    // Isi tidak meluber (mis. jendela membesar atau keyboard menutup): pembaca
-    // pasti di dasar. Keadaan itu tidak memicu event scroll, jadi ukuran
-    // terakhir yang tersimpan bisa masih "jauh dari dasar".
-    if (el.scrollHeight <= el.clientHeight) {
-      stickToBottomRef.current = true;
-    }
     const nearBottom = stickToBottomRef.current;
 
     if (isInitialForConv || (hasNewLastMsg && (last?.mine || nearBottom))) {
@@ -70,6 +64,23 @@ export function ChatRoom({
     initializedConvRef.current = conversationId;
     lastMsgIdRef.current = last?.id;
   }, [conversationId, messages]);
+
+  React.useEffect(() => {
+    const el = listRef.current;
+    // jsdom tidak punya ResizeObserver.
+    if (!el || typeof ResizeObserver === "undefined") return;
+    // Kotak daftar berubah ukuran tanpa event scroll (keyboard menutup,
+    // jendela membesar): begitu isinya muat, pembaca berada di dasar. Tanpa
+    // ini ukuran terakhir yang tersimpan bisa masih "jauh dari dasar" saat
+    // pesan berikutnya membuat daftar meluber lagi.
+    const observer = new ResizeObserver(() => {
+      if (el.scrollHeight <= el.clientHeight) {
+        stickToBottomRef.current = true;
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   React.useEffect(() => {
     const id = setInterval(() => {

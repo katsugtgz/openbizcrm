@@ -13,7 +13,7 @@ import { requireOrgRole } from "@/lib/org-scope";
 import { listAnnouncements, listCourses } from "@/lib/review/service";
 import { listAttendances } from "@/lib/repos/hrm-repo";
 import { jakartaDateISO } from "@/lib/attendance/rules";
-import { sumDealsByStatus } from "@/lib/repos/crm-repo";
+import { getDealStats } from "@/lib/repos/crm-repo";
 import { financialReports } from "@/lib/accounting/service";
 import { formatIDRTotal } from "@/lib/money";
 import { db } from "@/db";
@@ -44,7 +44,7 @@ export default async function LaporanPage() {
   const [
     completions,
     attendancesToday,
-    dealTotals,
+    dealStats,
     reports,
     courses,
     announcements,
@@ -54,7 +54,7 @@ export default async function LaporanPage() {
       .from(courseCompletions)
       .where(eq(courseCompletions.orgId, ids.orgId)),
     listAttendances(ids.orgId, { from: today, to: today }),
-    sumDealsByStatus(ids.orgId),
+    getDealStats(ids.orgId),
     financialReports(ids.orgId, today.slice(0, 7)).catch(
       () => "error" as const,
     ),
@@ -67,7 +67,7 @@ export default async function LaporanPage() {
       : reports
         ? reports.income.revenue.reduce<number>((s, r) => s + r.balance, 0)
         : null;
-  const openDeals = dealTotals.open ?? { count: 0, value: 0 };
+  const openDeals = dealStats.open;
   const presentCount = attendancesToday.filter((a) =>
     ["ontime", "late", "wfh"].includes(a.status),
   ).length;

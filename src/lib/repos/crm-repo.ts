@@ -609,35 +609,6 @@ export async function countDealsByCompany(
   return new Map(rows.map((r) => [r.companyId, r.n]));
 }
 
-export interface DealStatusTotal {
-  count: number;
-  /** Jumlah nilai deal (rupiah) pada status ini; bisa melewati batas aman JS. */
-  value: number;
-}
-
-/**
- * Jumlah dan nilai deal per status, SATU query agregat TANPA cap. Dashboard
- * menurunkan "Nilai Pipeline Aktif" dan distribusinya dari sini: daftar deal
- * dibatasi 500 baris terbaru, jadi jumlah dari daftar itu salah saat deal
- * > 500.
- */
-export async function sumDealsByStatus(
-  orgId: string,
-): Promise<Record<string, DealStatusTotal>> {
-  const rows = await db
-    .select({
-      status: crmDeals.status,
-      count: sql<number>`count(*)::int`,
-      value: sql<number>`coalesce(sum(${crmDeals.value}), 0)::float8`,
-    })
-    .from(crmDeals)
-    .where(eq(crmDeals.orgId, orgId))
-    .groupBy(crmDeals.status);
-  return Object.fromEntries(
-    rows.map((r) => [r.status, { count: r.count, value: r.value }]),
-  );
-}
-
 export async function getDeal(
   orgId: string,
   id: string,

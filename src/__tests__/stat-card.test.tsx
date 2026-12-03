@@ -26,14 +26,28 @@ describe("StatCard number size", () => {
     expect(Number(estimatedEm(12))).toBeCloseTo(1.28);
   });
 
-  it("counts the minus sign and the dash at their measured width or wider", () => {
-    // Tanda minus terukur 0,41em dan "—" 1,096em; keduanya tidak boleh
-    // dihitung lebih sempit dari itu.
-    expect(Number(estimatedEm("-Rp12.345"))).toBeGreaterThan(
-      0.407 + 0.633 + 0.593 + 5 * 0.625 + 0.228,
-    );
-    expect(Number(estimatedEm("—"))).toBeGreaterThanOrEqual(1.096);
-  });
+  // Lebar tiap karakter di browser, dalam em (Figtree 600, tabular-nums).
+  const MEASURED: [string, number][] = [
+    ["0", 0.625],
+    ["R", 0.633],
+    ["p", 0.593],
+    [".", 0.228],
+    [",", 0.241],
+    [" ", 0.237],
+    ["-", 0.407],
+    ["—", 1.096],
+  ];
+
+  it.each(MEASURED)(
+    "counts %j at its measured width or a little above",
+    (char, measured) => {
+      // Tidak boleh lebih sempit dari ukuran asli (teks luber keluar kartu),
+      // dan tidak jauh lebih lebar (nominal menyusut lebih dari perlu).
+      const estimate = Number(estimatedEm(char));
+      expect(estimate).toBeGreaterThanOrEqual(measured);
+      expect(estimate).toBeLessThanOrEqual(measured * 1.1 + 0.012);
+    },
+  );
 
   it("a value that is not text keeps the old cap", () => {
     expect(estimatedEm(<strong>12</strong>)).toBe("");
