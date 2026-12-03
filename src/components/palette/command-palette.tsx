@@ -28,14 +28,19 @@ export function CommandPalette() {
   const inputRef = React.useRef<HTMLInputElement>(null);
   const previousFocusRef = React.useRef<HTMLElement | null>(null);
 
-  const close = React.useCallback(() => {
+  /**
+   * Focus returns to the element from before the palette only on dismiss
+   * (Escape, backdrop, Ctrl+K). After a page is picked, focus belongs to
+   * the new page.
+   */
+  const close = React.useCallback((restoreFocus = true) => {
     setOpen(false);
     setQuery("");
     setRecords([]);
     setActive(0);
     const prev = previousFocusRef.current;
     previousFocusRef.current = null;
-    if (prev && prev.isConnected) {
+    if (restoreFocus && prev && prev.isConnected) {
       requestAnimationFrame(() => prev.focus());
     }
   }, []);
@@ -106,7 +111,10 @@ export function CommandPalette() {
   const clamped = results.length === 0 ? 0 : active % results.length;
 
   function go(item: PaletteItem) {
-    close();
+    close(false);
+    // The search field unmounts here, so park focus on the page region. The
+    // shell's <main> persists across route changes; a null (no shell) is a no-op.
+    document.getElementById("main-content")?.focus();
     router.push(item.href);
   }
 
@@ -158,12 +166,19 @@ export function CommandPalette() {
           close();
         }}
         // click tanpa mousedown (element.click(), teknologi bantuan) juga menutup.
-        onClick={close}
+        onClick={() => close()}
       />
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Pencarian cepat"
+        onMouseDown={(e) => {
+          // The input is the only element allowed to take focus. Without
+          // this, a click on the icon, the list padding or the footer takes
+          // focus off the input, and Tab and Escape (handled on the input)
+          // stop working.
+          if (e.target !== inputRef.current) e.preventDefault();
+        }}
         className="relative w-full max-w-xl overflow-hidden rounded-2xl border border-border bg-popover text-popover-foreground shadow-elevation-high animate-in fade-in-0 zoom-in-95 duration-150"
       >
         <div className="flex items-center gap-2.5 border-b border-border px-4">
@@ -228,10 +243,7 @@ export function CommandPalette() {
                   role="option"
                   aria-selected={isSelected}
                   onMouseMove={() => setActive(i)}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    go(item);
-                  }}
+                  onMouseDown={() => go(item)}
                   className={cn(
                     "flex cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2 text-sm transition-colors",
                     isSelected

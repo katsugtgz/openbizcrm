@@ -50,20 +50,32 @@ export interface PipelineSlice {
 }
 
 export interface DashboardSummary {
-  presentToday: number;
-  totalEmployees: number;
-  pendingLeaves: number;
-  activeProjects: number;
-  totalProjects: number;
+  /**
+   * null = the source query failed. Shows "—", not a zero that looks
+   * valid (cubic pr25 dashboard/page:67).
+   */
+  presentToday: number | null;
+  totalEmployees: number | null;
+  pendingLeaves: number | null;
+  activeProjects: number | null;
+  totalProjects: number | null;
   salesMtdFormatted: string;
-  openDealsCount: number;
+  openDealsCount: number | null;
+  /**
+   * Already formatted; "—" when the deal aggregate fails or the amount
+   * exceeds the limit.
+   */
   openDealsValueFormatted: string;
   netProfitFormatted: string;
-  unpaidInvoicesCount: number;
-  pipelineSlices: PipelineSlice[];
+  unpaidInvoicesCount: number | null;
+  /** null = the deal aggregate failed: the distribution appears unavailable. */
+  pipelineSlices: PipelineSlice[] | null;
   activities: DashboardActivityItem[];
   orgName?: string | null;
 }
+
+/** KPI figure: null (failed query) shows "—", the same as without a session. */
+const kpi = (value: number | null) => (value === null ? "—" : `${value}`);
 
 const QUICK_LINKS = [
   {
@@ -195,14 +207,14 @@ function PresenceKpiCard({ summary }: { summary: DashboardSummary | null }) {
   return (
     <StatCard
       label="Karyawan Hadir"
-      value={summary ? `${summary.presentToday}` : "—"}
+      value={summary ? kpi(summary.presentToday) : "—"}
       sublabel={
         summary
-          ? `dari ${summary.totalEmployees} karyawan`
+          ? `dari ${kpi(summary.totalEmployees)} karyawan`
           : "Data presensi hari ini"
       }
       icon={Fingerprint}
-      tone={summary && summary.presentToday > 0 ? "success" : "neutral"}
+      tone={(summary?.presentToday ?? 0) > 0 ? "success" : "neutral"}
       href="/presensi"
     />
   );
@@ -216,16 +228,19 @@ function PendingLeaveKpiCard({
   return (
     <StatCard
       label="Cuti Menunggu"
-      value={summary ? `${summary.pendingLeaves}` : "—"}
+      value={summary ? kpi(summary.pendingLeaves) : "—"}
       sublabel={
-        summary
-          ? summary.pendingLeaves > 0
-            ? "Perlu persetujuan"
-            : "Semua tertangani"
-          : "Status persetujuan"
+        !summary
+          ? "Status persetujuan"
+          : summary.pendingLeaves === null
+            ? // A failed read does not mean all leave has been handled.
+              "Data cuti tidak tersedia"
+            : summary.pendingLeaves > 0
+              ? "Perlu persetujuan"
+              : "Semua tertangani"
       }
       icon={CalendarClock}
-      tone={summary && summary.pendingLeaves > 0 ? "warning" : "neutral"}
+      tone={(summary?.pendingLeaves ?? 0) > 0 ? "warning" : "neutral"}
       href="/cuti"
     />
   );
@@ -239,9 +254,11 @@ function ActiveProjectsKpiCard({
   return (
     <StatCard
       label="Proyek Aktif"
-      value={summary ? `${summary.activeProjects}` : "—"}
+      value={summary ? kpi(summary.activeProjects) : "—"}
       sublabel={
-        summary ? `dari ${summary.totalProjects} proyek` : "Proyek berjalan"
+        summary
+          ? `dari ${kpi(summary.totalProjects)} proyek`
+          : "Proyek berjalan"
       }
       icon={Kanban}
       tone="purple"
@@ -256,11 +273,11 @@ function SalesMtdKpiCard({ summary }: { summary: DashboardSummary | null }) {
       label="Penjualan Bulan Ini"
       value={summary ? summary.salesMtdFormatted : "—"}
       sublabel={
-        summary
-          ? summary.unpaidInvoicesCount > 0
-            ? `${summary.unpaidInvoicesCount} faktur belum lunas`
-            : "Pendapatan bulan berjalan"
-          : "Pendapatan berjalan"
+        (summary?.unpaidInvoicesCount ?? 0) > 0
+          ? `${summary?.unpaidInvoicesCount} faktur belum lunas`
+          : summary
+            ? "Pendapatan bulan berjalan"
+            : "Pendapatan berjalan"
       }
       icon={TrendingUp}
       tone="brand"
@@ -270,14 +287,11 @@ function SalesMtdKpiCard({ summary }: { summary: DashboardSummary | null }) {
 }
 
 function SalesHealthCard({ summary }: { summary: DashboardSummary }) {
-  const totalPipelineValue = summary.pipelineSlices.reduce(
-    (acc, s) => acc + s.value,
-    0,
-  );
-  const totalPipelineCount = summary.pipelineSlices.reduce(
-    (acc, s) => acc + s.count,
-    0,
-  );
+  // null = the deal aggregate failed; the distribution is dropped and
+// replaced with a note.
+  const slices = summary.pipelineSlices;
+  const totalPipelineValue = slices?.reduce((acc, s) => acc + s.value, 0) ?? 0;
+  const totalPipelineCount = slices?.reduce((acc, s) => acc + s.count, 0) ?? 0;
 
   return (
     <Card className="lg:col-span-7">
@@ -321,17 +335,23 @@ function SalesHealthCard({ summary }: { summary: DashboardSummary }) {
           <div className="flex items-baseline justify-between gap-2 rounded-xl border border-border bg-muted/45 px-3.5 py-2.5 sm:block sm:p-3.5 dark:bg-background/60">
             <p className="text-xs text-muted-foreground">Faktur Belum Lunas</p>
             <p className="font-heading text-sm font-semibold tabular-nums sm:mt-1 sm:text-base xl:text-lg">
-              {summary.unpaidInvoicesCount}
+              {kpi(summary.unpaidInvoicesCount)}
             </p>
           </div>
         </div>
 
-        {summary.pipelineSlices.length > 0 && (
-          <PipelineDistribution
-            slices={summary.pipelineSlices}
-            totalValue={totalPipelineValue}
-            totalCount={totalPipelineCount}
-          />
+        {slices === null ? (
+          <p className="border-t border-border pt-4 text-xs text-muted-foreground">
+            Distribusi pipeline tidak tersedia.
+          </p>
+        ) : (
+          slices.length > 0 && (
+            <PipelineDistribution
+              slices={slices}
+              totalValue={totalPipelineValue}
+              totalCount={totalPipelineCount}
+            />
+          )
         )}
       </CardContent>
     </Card>

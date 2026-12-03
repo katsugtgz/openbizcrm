@@ -400,23 +400,26 @@
     );
 }
 
-.dark .astryx-hero-glow {
-  background-image:
-    radial-gradient(
-      60% 50% at 50% 0%,
-      rgba(109, 156, 254, 0.14) 0%,
-      rgba(109, 156, 254, 0) 70%
-    ),
-    radial-gradient(
-      38% 45% at 18% 40%,
-      rgba(223, 132, 63, 0.08) 0%,
-      rgba(223, 132, 63, 0) 70%
-    ),
-    radial-gradient(
-      38% 45% at 84% 36%,
-      rgba(192, 132, 252, 0.09) 0%,
-      rgba(192, 132, 252, 0) 70%
-    );
+/* Same as the dark tokens: screen only, because print is always light. */
+@media screen {
+  .dark .astryx-hero-glow {
+    background-image:
+      radial-gradient(
+        60% 50% at 50% 0%,
+        rgba(109, 156, 254, 0.14) 0%,
+        rgba(109, 156, 254, 0) 70%
+      ),
+      radial-gradient(
+        38% 45% at 18% 40%,
+        rgba(223, 132, 63, 0.08) 0%,
+        rgba(223, 132, 63, 0) 70%
+      ),
+      radial-gradient(
+        38% 45% at 84% 36%,
+        rgba(192, 132, 252, 0.09) 0%,
+        rgba(192, 132, 252, 0) 70%
+      );
+  }
 }
 
 /*

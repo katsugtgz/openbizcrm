@@ -10,14 +10,8 @@ import {
 } from "@/lib/review/service";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
-import { Badge } from "@/components/ui/badge";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { CourseCard } from "@/components/lms/course-card";
+import { Card, CardContent } from "@/components/ui/card";
 import { AddMaterialButton, NewCourseDialog } from "./course-dialog";
 import { CompleteCourseButton } from "./course-controls";
 
@@ -66,44 +60,23 @@ export default async function PelatihanPage() {
         </Card>
       ) : (
         <div className="grid gap-4 md:grid-cols-2">
-          {courses.map((c) => (
-            <Card key={c.id}>
-              <CardHeader>
-                <div className="flex items-start justify-between gap-2">
-                  <CardTitle className="text-base">{c.title}</CardTitle>
-                  {doneIds.has(c.id) && (
-                    <Badge variant="success" dot>
-                      Selesai
-                    </Badge>
-                  )}
-                </div>
-                {c.description && (
-                  <CardDescription>{c.description}</CardDescription>
-                )}
-              </CardHeader>
-              <CardContent className="space-y-3">
-                {(materialsByCourse.get(c.id) ?? []).map((m) => (
-                  <details
-                    key={m.id}
-                    className="rounded-xl border border-border bg-muted/35 px-3.5 py-2.5 dark:bg-background/60"
-                  >
-                    <summary className="cursor-pointer text-sm font-medium text-foreground">
-                      {m.title}
-                    </summary>
-                    <p className="mt-2 whitespace-pre-wrap text-sm text-muted-foreground">
-                      {m.content}
-                    </p>
-                  </details>
-                ))}
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  {!doneIds.has(c.id) && (
-                    <CompleteCourseButton courseId={c.id} />
-                  )}
-                  <AddMaterialButton courseId={c.id} />
-                </div>
-              </CardContent>
-            </Card>
-          ))}
+          {courses.map((c) => {
+            const done = doneIds.has(c.id);
+            return (
+              <CourseCard
+                key={c.id}
+                course={c}
+                materials={materialsByCourse.get(c.id) ?? []}
+                done={done}
+                actions={
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {!done && <CompleteCourseButton courseId={c.id} />}
+                    <AddMaterialButton courseId={c.id} />
+                  </div>
+                }
+              />
+            );
+          })}
         </div>
       )}
     </div>

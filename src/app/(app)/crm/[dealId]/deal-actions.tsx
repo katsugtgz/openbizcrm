@@ -81,7 +81,7 @@ export function DealActions({
           <Button
             size="sm"
             variant="outline"
-            className="border-status-success-border bg-status-success-bg text-status-success-fg hover:brightness-95 dark:hover:brightness-110"
+            className="border-status-success-border bg-status-success-bg text-status-success-fg hover:bg-status-success-bg hover:text-status-success-fg hover:brightness-95 dark:hover:brightness-110"
             disabled={pending}
             onClick={() => close("won")}
           >

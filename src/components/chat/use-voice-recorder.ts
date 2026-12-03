@@ -51,6 +51,14 @@ function stopTimer(
   }
 }
 
+/** stop() on a recorder that has already stopped throws InvalidStateError. */
+function stopRecorder(
+  recorderRef: React.RefObject<MediaRecorder | null>,
+): void {
+  const recorder = recorderRef.current;
+  if (recorder && recorder.state !== "inactive") recorder.stop();
+}
+
 /**
  * Otak perekam voice note (SPEC #62): state idle → recording → preview →
  * sending, timer 250 ms, kepemilikan URL pratinjau, dan alur kirim
@@ -84,6 +92,19 @@ export function useVoiceRecorder({
   // true sejak mic ditekan sampai izin dijawab: klik kedua tidak boleh
   // memulai perekaman kedua di samping yang pertama.
   const startingRef = React.useRef(false);
+  // Idempotency key + upload fileId owned by the blob currently in preview.
+  // Re-sending the same blob reuses both, so the server sees a retry (a no-op
+  // if the first attempt was in fact already stored), not a second voice
+  // message. fileId is included: same key + different file is rejected by
+  // the server.
+  const clientMsgIdRef = React.useRef<string | null>(null);
+  const uploadedFileIdRef = React.useRef<string | null>(null);
+
+  /** Another blob = another identity: the old key must not carry over. */
+  const forgetSendIdentity = () => {
+    clientMsgIdRef.current = null;
+    uploadedFileIdRef.current = null;
+  };
 
   React.useEffect(() => {
     mountedRef.current = true;
@@ -182,6 +203,7 @@ export function useVoiceRecorder({
         return;
       }
       blobRef.current = blob;
+      forgetSendIdentity();
       const url = URL.createObjectURL(blob);
       holdPreviewUrl(url);
       setState("preview");
@@ -193,13 +215,14 @@ export function useVoiceRecorder({
     timerRef.current = setInterval(() => {
       const sec = Math.floor((Date.now() - startRef.current) / 1000);
       setElapsed(sec);
-      // Berhenti otomatis di batas (onstop membangun pratinjau).
-      if (sec >= VOICE_MAX_DURATION_SEC) recorderRef.current?.stop();
+      // Auto-stop at the limit (onstop builds the preview). The interval
+      // still runs until onstop: the next tick must not call stop() again.
+      if (sec >= VOICE_MAX_DURATION_SEC) stopRecorder(recorderRef);
     }, 250);
   }
 
   function stopRecording() {
-    recorderRef.current?.stop();
+    stopRecorder(recorderRef);
   }
 
   function cancelRecording() {
@@ -227,6 +250,7 @@ export function useVoiceRecorder({
 
   function discardPreview() {
     blobRef.current = null;
+    forgetSendIdentity();
     holdPreviewUrl(null);
     setElapsed(0);
     setState("idle");
@@ -240,46 +264,57 @@ export function useVoiceRecorder({
     );
     setState("sending");
     try {
-      const ext = voiceFileExtension(
-        mimeRef.current.split(";")[0].trim().toLowerCase(),
-      );
-      const fileName = `voice-note-${Date.now()}.${ext}`;
-      const pfd = new FormData();
-      pfd.set("fileName", fileName);
-      pfd.set("mimeType", blob.type || mimeRef.current);
-      pfd.set("sizeBytes", String(blob.size));
-      const presigned = await presignVoiceNoteAction(pfd);
-      if (
-        !presigned.ok ||
-        !presigned.uploadUrl ||
-        !presigned.fileId ||
-        !presigned.contentType
-      ) {
-        toast.error(presigned.error ?? "Gagal menyiapkan unggahan audio.");
-        setState("preview");
-        return;
-      }
-      // Content-Type WAJIB MIME bertanda (pola cloud-browser).
-      const put = await fetch(presigned.uploadUrl, {
-        method: "PUT",
-        body: blob,
-        headers: { "Content-Type": presigned.contentType },
-      });
-      if (!put.ok) {
-        toast.error(`Unggahan audio gagal (HTTP ${put.status}).`);
-        setState("preview");
-        return;
+      clientMsgIdRef.current ??= newVoiceClientMsgId();
+      let fileId = uploadedFileIdRef.current;
+      // An upload that already succeeded is not repeated on re-send.
+      if (!fileId) {
+        const ext = voiceFileExtension(
+          mimeRef.current.split(";")[0].trim().toLowerCase(),
+        );
+        const fileName = `voice-note-${Date.now()}.${ext}`;
+        const pfd = new FormData();
+        pfd.set("fileName", fileName);
+        pfd.set("mimeType", blob.type || mimeRef.current);
+        pfd.set("sizeBytes", String(blob.size));
+        const presigned = await presignVoiceNoteAction(pfd);
+        if (
+          !presigned.ok ||
+          !presigned.uploadUrl ||
+          !presigned.fileId ||
+          !presigned.contentType
+        ) {
+          toast.error(presigned.error ?? "Gagal menyiapkan unggahan audio.");
+          setState("preview");
+          return;
+        }
+        // Content-Type MUST be the tagged MIME type (cloud-browser pattern).
+        const put = await fetch(presigned.uploadUrl, {
+          method: "PUT",
+          body: blob,
+          headers: { "Content-Type": presigned.contentType },
+        });
+        if (!put.ok) {
+          toast.error(`Unggahan audio gagal (HTTP ${put.status}).`);
+          setState("preview");
+          return;
+        }
+        fileId = uploadedFileIdRef.current = presigned.fileId;
       }
       const sfd = new FormData();
       sfd.set("conversationId", conversationId);
-      sfd.set("fileId", presigned.fileId);
+      sfd.set("fileId", fileId);
       sfd.set("durationSec", String(durationSec));
-      // Kunci baru tiap ketuk Kirim (tombol disabled saat sending —
-      // double-tap tak mungkin; retry manual tak pernah mismatch).
-      sfd.set("clientMsgId", newVoiceClientMsgId());
+      sfd.set("clientMsgId", clientMsgIdRef.current);
       const sent = await sendVoiceNoteAction(sfd);
       if (!sent.ok) {
         toast.error(sent.error ?? "Gagal mengirim pesan suara.");
+        // Server signal: the upload reservation has been cleaned up, fileId
+        // is dead. The next Kirim presigns + uploads again with the same key
+        // (this attempt never reached the message transaction). Other
+        // failures keep the fileId: the previous attempt may already be
+        // stored, and a new fileId for that message is rejected by the
+        // server.
+        if (sent.reupload) uploadedFileIdRef.current = null;
         setState("preview");
         return;
       }

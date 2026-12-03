@@ -38,9 +38,13 @@ const PREVIEW_ROWS = [
 export function LandingProductPreview() {
   return (
     <div
-      aria-label="Pratinjau antarmuka OpenBizCRM"
+      aria-hidden="true"
       className="mt-8 w-full max-w-5xl rounded-3xl border border-border bg-card/95 p-2.5 text-left shadow-elevation-high sm:p-3.5"
     >
+      {/* Decorative, so hidden from assistive tech: every figure is fabricated
+          and nothing is interactive, which would leave screen readers with a
+          stream of meaningless numbers. The hero heading and paragraph carry
+          the real description. */}
       <div className="overflow-hidden rounded-2xl border border-border bg-background">
         {/* Window bar */}
         <div className="flex items-center justify-between gap-2 border-b border-border bg-card px-3 py-2.5 sm:px-4">

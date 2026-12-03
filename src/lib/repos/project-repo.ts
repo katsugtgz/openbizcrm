@@ -40,6 +40,24 @@ export async function listProjects(orgId: string): Promise<Project[]> {
     .orderBy(asc(projects.code));
 }
 
+/** Number of "active" projects in the org; aggregate query, no rows loaded. */
+export async function countActiveProjects(orgId: string): Promise<number> {
+  const [row] = await db
+    .select({ n: count() })
+    .from(projects)
+    .where(and(eq(projects.orgId, orgId), eq(projects.status, "active")));
+  return Number(row?.n ?? 0);
+}
+
+/** Total number of projects in the org; aggregate query, no rows loaded. */
+export async function countProjects(orgId: string): Promise<number> {
+  const [row] = await db
+    .select({ n: count() })
+    .from(projects)
+    .where(eq(projects.orgId, orgId));
+  return Number(row?.n ?? 0);
+}
+
 export async function getProject(
   orgId: string,
   projectId: string,

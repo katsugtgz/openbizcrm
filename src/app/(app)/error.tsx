@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect } from "react";
 import { TriangleAlertIcon } from "lucide-react";
 import { EmptyState } from "@/components/empty-state";
 import { Button } from "@/components/ui/button";
@@ -11,11 +12,17 @@ import { Button } from "@/components/ui/button";
  * bawah (app), bukan layout.tsx/template.tsx segmen ini sendiri.
  */
 export default function AppError({
+  error,
   retry,
 }: {
   error: unknown;
   retry: () => void;
 }) {
+  // Without this, a render failure in production is not recorded anywhere.
+  useEffect(() => {
+    console.error(error);
+  }, [error]);
+
   return (
     <div role="alert">
       <EmptyState

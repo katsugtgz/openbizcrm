@@ -5,7 +5,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ChevronRight,
-  ShieldCheck,
+  Info,
 } from "lucide-react";
 import { session } from "@/lib/auth";
 import { redirect } from "next/navigation";
@@ -21,6 +21,14 @@ import {
   CardHeader,
 } from "@/components/ui/card";
 import { isWorkosConfigured } from "@/lib/auth/config";
+
+/**
+ * Local demo mode (AUTH_FAKE=1 outside production): anyone can sign in
+ * without a password, so the page text must not promise an encrypted
+ * session.
+ */
+const fakeMode =
+  process.env.AUTH_FAKE === "1" && process.env.NODE_ENV !== "production";
 
 /** Dev fixture list — same identities as src/db/seed.ts (server allowlist). */
 const SEED_USERS = [
@@ -68,8 +76,6 @@ async function WorkosSignIn() {
 
 /** Runtime-only session gate; inside the Suspense hole with the sign-in UI. */
 async function SignInBody() {
-  const fakeMode =
-    process.env.AUTH_FAKE === "1" && process.env.NODE_ENV !== "production";
   if (!fakeMode && isWorkosConfigured()) {
     if (await session.getSession()) redirect("/dashboard");
   }
@@ -116,6 +122,7 @@ async function SignInBody() {
               >
                 <span className="flex min-w-0 items-center gap-3">
                   <span
+                    aria-hidden="true"
                     className={`flex size-9 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${user.avatarTone}`}
                   >
                     {user.initials}
@@ -206,12 +213,13 @@ export default function LoginPage() {
           </CardContent>
         </Card>
 
+        {/* No security or storage promise here: this line also shows when WorkOS
+            is not configured and nobody can sign in. */}
         <p className="mt-6 inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-          <ShieldCheck
-            className="size-3.5 text-brand-text"
-            aria-hidden="true"
-          />
-          Sesi terenkripsi &amp; data tersimpan di server organisasi Anda.
+          <Info className="size-3.5 text-brand-text" aria-hidden="true" />
+          {fakeMode
+            ? "Mode demo: siapa pun bisa masuk tanpa kata sandi. Jangan pakai data asli."
+            : "Tidak bisa masuk? Hubungi administrator organisasi Anda."}
         </p>
       </main>
     </div>

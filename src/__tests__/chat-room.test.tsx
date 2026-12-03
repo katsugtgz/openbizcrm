@@ -38,8 +38,12 @@ function listBox(list: HTMLElement) {
     scrollTop: {
       configurable: true,
       get: () => box.scrollTop,
+      // The browser clamps scrollTop to the scrollable content.
       set: (value: number) => {
-        box.scrollTop = value;
+        box.scrollTop = Math.max(
+          0,
+          Math.min(value, box.scrollHeight - box.clientHeight),
+        );
       },
     },
   });
@@ -72,7 +76,8 @@ describe("chat room auto-scroll", () => {
       />,
     );
 
-    expect(box.scrollTop).toBe(900);
+    // Bottom of the list: 900px content - 200px window.
+    expect(box.scrollTop).toBe(700);
   });
 
   it("does not jump down when the reader has scrolled up", () => {

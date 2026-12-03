@@ -74,7 +74,7 @@ function RunningTimer({
 
   return (
     <div className="flex items-center justify-between gap-3 rounded-xl border border-status-success-border bg-status-success-bg px-4 py-3">
-      <p className="text-sm font-medium text-status-success-fg">
+      <p className="min-w-0 text-sm font-medium break-words text-status-success-fg">
         Timer berjalan: {taskTitle} —{" "}
         <span className="font-mono tabular-nums">{elapsed}</span>
       </p>

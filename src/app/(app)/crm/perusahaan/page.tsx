@@ -61,8 +61,8 @@ async function Tables({ orgId, userId }: { orgId: string; userId: string }) {
         <CardContent>
           {companiesTruncated && (
             <p className="pb-2 text-xs text-muted-foreground">
-              Menampilkan 500 perusahaan pertama (batas baca) — paginasi
-              menyusul.
+              Menampilkan {CRM_LIST_DEFAULT_LIMIT} perusahaan pertama (batas
+              baca) — paginasi menyusul.
             </p>
           )}
           {companies.length === 0 ? (
@@ -116,7 +116,8 @@ async function Tables({ orgId, userId }: { orgId: string; userId: string }) {
         <CardContent>
           {contactsTruncated && (
             <p className="pb-2 text-xs text-muted-foreground">
-              Menampilkan 500 kontak pertama (batas baca) — paginasi menyusul.
+              Menampilkan {CRM_LIST_DEFAULT_LIMIT} kontak pertama (batas baca) —
+              paginasi menyusul.
             </p>
           )}
           {contacts.length === 0 ? (

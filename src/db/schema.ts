@@ -323,6 +323,9 @@ export const attendances = pgTable(
   },
   (table) => [
     unique("attendances_employee_date_unique").on(table.employeeId, table.date),
+    // Daily attendance per org (dashboard, recaps): without it an org_id +
+    // date query scans every tenant's attendance.
+    index("attendances_org_date_idx").on(table.orgId, table.date),
     foreignKey({
       name: "attendances_employee_org_fk",
       columns: [table.employeeId, table.orgId],

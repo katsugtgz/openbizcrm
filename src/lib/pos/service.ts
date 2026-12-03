@@ -17,7 +17,7 @@ import { recordAudit } from "@/lib/repos/audit-repo";
 import { assertSafeAmount } from "@/lib/money";
 import { AccountingError, assertISODate } from "@/lib/accounting/engine";
 import { computeLineTotals, floorTax } from "@/lib/invoicing/totals";
-import { PPN_OUT_CODE } from "@/lib/invoicing/service";
+import { nextDocNumber, PPN_OUT_CODE } from "@/lib/invoicing/service";
 
 export class PosError extends Error {
   constructor(message: string) {
@@ -228,17 +228,9 @@ export async function checkout(
       throw new PosError("Total melebihi Number.MAX_SAFE_INTEGER.");
     }
 
-    // Nomor struk max+1 (advisory lock org sudah dipegang).
-    const numResult = await tx.execute<{ maxseq: number }>(sql`
-      SELECT coalesce(max((regexp_replace(sale_number, '^SLS-', ''))::int), 0) AS maxseq
-      FROM pos_sales
-      WHERE org_id = ${orgId} AND sale_number ~ '^SLS-[0-9]+$'
-    `);
-    const numRows: { maxseq: number }[] =
-      Array.isArray(numResult) === false && "rows" in (numResult as object)
-        ? (numResult as unknown as { rows: { maxseq: number }[] }).rows
-        : (numResult as unknown as { maxseq: number }[]);
-    const saleNumber = `SLS-${String((numRows[0]?.maxseq ?? 0) + 1).padStart(3, "0")}`;
+    // Receipt number max+1 via nextDocNumber (same pattern as invoices);
+    // serialized by the org advisory lock this tx already holds.
+    const saleNumber = await nextDocNumber(tx, orgId, "pos_sales", "SLS");
 
     // Periode fiskal bulan tanggal jurnal harus terbuka (cubic P1 pos:252)
     // — assert dalam tx yang sama, sama dengan accounting/invoicing.

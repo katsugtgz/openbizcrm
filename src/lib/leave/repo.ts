@@ -46,9 +46,14 @@ export async function listLeaveRequests(
     })
     .from(leaveRequests)
     .leftJoin(employees, eq(employees.id, leaveRequests.employeeId))
+    // Approval state only from this org: a cross-org approval_id reads as
+    // "no state" (pending), not as another org's status.
     .leftJoin(
       approvalRequests,
-      eq(approvalRequests.id, leaveRequests.approvalId),
+      and(
+        eq(approvalRequests.id, leaveRequests.approvalId),
+        eq(approvalRequests.organizationId, orgId),
+      ),
     )
     .where(and(...conds))
     .orderBy(desc(leaveRequests.startDate), desc(leaveRequests.createdAt))
@@ -64,6 +69,40 @@ export async function listLeaveRequests(
   });
 }
 
+/**
+ * Number of leaves waiting for approval, an aggregate query with NO cap:
+ * the dashboard KPI derived from listLeaveRequests (cap 500) is wrong once
+ * there are > 500 requests. Role and scope are the same as listLeaveRequests
+ * without the employeeId filter; status is read from the approval state, and
+ * rows without a state count as pending (exactly the listLeaveRequests
+ * mapping).
+ */
+export async function countPendingLeaves(
+  userId: string,
+  orgId: string,
+): Promise<number> {
+  await requireOrgRole(userId, orgId, "member");
+  const [row] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(leaveRequests)
+    // The org condition sits in the ON join, not WHERE: rows without an
+    // approval state still count as pending (exactly like listLeaveRequests).
+    .leftJoin(
+      approvalRequests,
+      and(
+        eq(approvalRequests.id, leaveRequests.approvalId),
+        eq(approvalRequests.organizationId, orgId),
+      ),
+    )
+    .where(
+      and(
+        eq(leaveRequests.orgId, orgId),
+        sql`coalesce(${approvalRequests.state}->>'status', 'pending') = 'pending'`,
+      ),
+    );
+  return row?.n ?? 0;
+}
+
 export async function getLeaveState(
   userId: string,
   orgId: string,
@@ -73,7 +112,12 @@ export async function getLeaveState(
   const rows = await db
     .select({ state: approvalRequests.state })
     .from(approvalRequests)
-    .where(eq(approvalRequests.id, approvalId))
+    .where(
+      and(
+        eq(approvalRequests.id, approvalId),
+        eq(approvalRequests.organizationId, orgId),
+      ),
+    )
     .limit(1);
   return rows[0]?.state ?? null;
 }

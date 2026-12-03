@@ -101,6 +101,16 @@ const TODAY_WIB = "2026-11-29";
 const STALE_DAY = "2026-11-28";
 // Mid-month, so every timezone agrees on month and year.
 const MID_NOVEMBER_UTC = new Date("2026-11-15T12:00:00Z");
+const PREVIEW_OK = {
+  ok: true as const,
+  preview: {
+    employeeCount: 2,
+    totalBruto: 10_000_000,
+    totalNet: 9_000_000,
+    month: 11,
+    year: 2026,
+  },
+};
 
 const field = (label: string | RegExp) =>
   screen.getByLabelText(label) as HTMLInputElement | HTMLSelectElement;
@@ -112,6 +122,28 @@ const waitUntilClosed = (labelInside: string | RegExp) =>
   waitFor(() => expect(screen.queryByLabelText(labelInside)).toBeNull());
 const closeWithEscape = () =>
   fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+/**
+ * jsdom refuses to navigate. A stand-in for window.location records the address
+ * the page was about to open instead.
+ */
+function captureNavigation() {
+  const visited: string[] = [];
+  const original = Object.getOwnPropertyDescriptor(window, "location");
+  Object.defineProperty(window, "location", {
+    configurable: true,
+    value: Object.defineProperty({}, "href", {
+      get: () => "",
+      set: (url: string) => visited.push(url),
+    }),
+  });
+  return {
+    visited,
+    restore: () => {
+      if (original) Object.defineProperty(window, "location", original);
+    },
+  };
+}
 
 // jsdom has no layout, and Radix Select calls this when it moves focus.
 beforeAll(() => {
@@ -194,6 +226,50 @@ describe("typing an invalid amount must not take the page down", () => {
       click("Simpan Draft");
       // Itemnya lengkap; yang salah totalnya. Pesan "lengkapi item" menyesatkan.
       expect(toast.error).toHaveBeenCalledWith(
+        "Total faktur melebihi batas aman. Kurangi jumlah atau harga item.",
+      );
+      expect(wire.createInvoiceAction).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["", "0", "-1", "1.5"])(
+    "invoice: qty %j at a valid price is an incomplete item, not an oversized total",
+    (qty) => {
+      render(<NewInvoiceDialog companies={[COMPANY]} today={TODAY_WIB} />);
+      click("Faktur Baru");
+      type("Perusahaan faktur", "c1");
+      type("Deskripsi item 1", "Jasa konsultansi");
+      type("Harga item 1", "1000");
+      type("Qty item 1", qty);
+
+      // Browsers stop a zero or fractional qty before submit; send the form
+      // directly so the handler is reached for every value.
+      fireEvent.submit(field("Deskripsi item 1").form!);
+
+      // Nothing is added up for this item, so its total cannot be too large.
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+        "Lengkapi minimal 1 item (deskripsi, qty, harga).",
+      );
+      expect(wire.createInvoiceAction).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["1", "9007199254740992"],
+    ["2", "5000000000000001"],
+  ])(
+    "invoice: qty %s at price %s is an oversized total, not an incomplete item",
+    (qty, price) => {
+      render(<NewInvoiceDialog companies={[COMPANY]} today={TODAY_WIB} />);
+      click("Faktur Baru");
+      type("Perusahaan faktur", "c1");
+      type("Deskripsi item 1", "Jasa");
+      type("Qty item 1", qty);
+      type("Harga item 1", price);
+
+      click("Simpan Draft");
+
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
         "Total faktur melebihi batas aman. Kurangi jumlah atau harga item.",
       );
       expect(wire.createInvoiceAction).not.toHaveBeenCalled();
@@ -473,18 +549,135 @@ describe("a failed save must not hide its error", () => {
         await screen.findByRole("button", { name: "Konfirmasi Jalankan" }),
       );
       await waitFor(() => expect(runPayrollAction).toHaveBeenCalledTimes(1));
-      // The user closes the dialog while the run is still going.
+      // The user closes the dialog while the run is still going, then opens
+      // it again before the run has answered.
       closeWithEscape();
       await waitUntilClosed("Bulan");
+      click("Jalankan Payroll");
+      await screen.findByLabelText("Bulan");
     } finally {
       // Never leave the run hanging, also when an assertion fails.
       finish?.();
     }
 
-    // The message inside the dialog is gone with the dialog, so a toast must say it.
+    // The message inside the dialog was gone with the dismissed session, so a
+    // toast must say it.
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith("Gagal menjalankan payroll."),
     );
+
+    // The run failed after the reopen. Its error belongs to the dismissed
+    // session, so it must not sit under the form that is open now. Opening
+    // the dialog clears the error anyway: checking only after another reopen
+    // would pass without the session guard.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Tinjau" })).toBeEnabled(),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Konfirmasi Jalankan" }),
+    ).toBeNull();
+  });
+
+  it("payroll: a preview that arrives after the dialog was reopened is dropped", async () => {
+    let finish: ((reply: typeof PREVIEW_OK) => void) | undefined;
+    vi.mocked(previewPayrollAction).mockImplementationOnce(
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+    try {
+      render(<RunPayrollDialog now={MID_NOVEMBER_UTC.getTime()} />);
+      click("Jalankan Payroll");
+      click("Tinjau");
+      await waitFor(() =>
+        expect(previewPayrollAction).toHaveBeenCalledTimes(1),
+      );
+      closeWithEscape();
+      await waitUntilClosed("Bulan");
+      click("Jalankan Payroll");
+      await screen.findByLabelText("Bulan");
+    } finally {
+      // Never leave the preview hanging, also when an assertion fails.
+      finish?.(PREVIEW_OK);
+    }
+    await screen.findByRole("button", { name: "Tinjau" });
+
+    // The form is back to its defaults, so totals for the dismissed attempt must
+    // not sit under it: Konfirmasi would run that other period.
+    expect(
+      screen.queryByRole("button", { name: "Konfirmasi Jalankan" }),
+    ).toBeNull();
+    expect(screen.queryByText(/Karyawan aktif/)).toBeNull();
+  });
+
+  it("payroll: a successful run closes the dialog, so Konfirmasi cannot be pressed again", async () => {
+    vi.mocked(previewPayrollAction).mockResolvedValueOnce(PREVIEW_OK);
+    vi.mocked(runPayrollAction).mockResolvedValueOnce({
+      ok: true,
+      redirectTo: "/penggajian?ok=selesai",
+    });
+    const navigation = captureNavigation();
+    try {
+      render(<RunPayrollDialog now={MID_NOVEMBER_UTC.getTime()} />);
+      click("Jalankan Payroll");
+      click("Tinjau");
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Konfirmasi Jalankan" }),
+      );
+
+      await waitUntilClosed("Bulan");
+      expect(
+        screen.queryByRole("button", { name: "Konfirmasi Jalankan" }),
+      ).toBeNull();
+      expect(navigation.visited).toEqual(["/penggajian?ok=selesai"]);
+    } finally {
+      navigation.restore();
+    }
+  });
+
+  it("payroll: a run that succeeds after the dialog was reopened navigates without closing the new session", async () => {
+    vi.mocked(previewPayrollAction).mockResolvedValueOnce(PREVIEW_OK);
+    let finish: (() => void) | undefined;
+    vi.mocked(runPayrollAction).mockImplementationOnce(
+      () =>
+        new Promise<{ ok: true; redirectTo: string }>((resolve) => {
+          finish = () =>
+            resolve({ ok: true, redirectTo: "/penggajian?ok=selesai" });
+        }),
+    );
+    const navigation = captureNavigation();
+    try {
+      render(<RunPayrollDialog now={MID_NOVEMBER_UTC.getTime()} />);
+      click("Jalankan Payroll");
+      click("Tinjau");
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Konfirmasi Jalankan" }),
+      );
+      await waitFor(() => expect(runPayrollAction).toHaveBeenCalledTimes(1));
+      // The user closes the dialog while the run is still going, then opens
+      // it again: a session that did not start the run.
+      closeWithEscape();
+      await waitUntilClosed("Bulan");
+      click("Jalankan Payroll");
+      await screen.findByLabelText("Bulan");
+
+      finish?.();
+      await waitFor(() =>
+        expect(navigation.visited).toEqual(["/penggajian?ok=selesai"]),
+      );
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Tinjau" })).toBeEnabled(),
+      );
+      // The page moves on to the result, but the dialog that is open now is
+      // not the one that ran, so the old answer leaves it alone.
+      expect(screen.getByLabelText("Bulan")).toBeVisible();
+      expect(
+        screen.queryByRole("button", { name: "Konfirmasi Jalankan" }),
+      ).toBeNull();
+    } finally {
+      // Never leave the run hanging, also when an assertion fails.
+      finish?.();
+      navigation.restore();
+    }
   });
 });
 
@@ -553,7 +746,18 @@ describe("rows keep their values and the server gets the same data as before", (
     fireEvent.change(selects[0], { target: { value: "acc-1" } });
     fireEvent.change(selects[1], { target: { value: "acc-2" } });
     type("Debit baris 1", "1000");
-    type("Kredit baris 2", "1000");
+    type("Kredit baris 2", "400");
+
+    click("+ Baris");
+    // The new row comes last and empty; the rows filled before keep their values.
+    const after = await screen.findAllByLabelText(/^Debit baris/);
+    expect(after.map((el) => (el as HTMLInputElement).value)).toEqual([
+      "1000",
+      "",
+      "",
+    ]);
+    type("Akun baris 3", "acc-2");
+    type("Kredit baris 3", "600");
 
     click("Simpan Draf");
     await waitFor(() =>
@@ -562,8 +766,30 @@ describe("rows keep their values and the server gets the same data as before", (
 
     const sent = wire.createJournalEntryAction.mock.calls[0][0];
     expect(String(sent.get("lines"))).toBe(
-      '[{"accountId":"acc-1","debit":"1000","credit":""},{"accountId":"acc-2","debit":"","credit":"1000"}]',
+      '[{"accountId":"acc-1","debit":"1000","credit":""},{"accountId":"acc-2","debit":"","credit":"400"},{"accountId":"acc-2","debit":"","credit":"600"}]',
     );
+  });
+});
+
+describe("the dialog close button must not scroll away with a long form", () => {
+  it("sits beside the scrolling body, which holds everything else", () => {
+    render(<RunPayrollDialog now={MID_NOVEMBER_UTC.getTime()} />);
+    click("Jalankan Payroll");
+
+    const content = document.querySelector(
+      '[data-slot="dialog-content"]',
+    ) as HTMLElement;
+    const body = content.querySelector(
+      '[data-slot="dialog-body"]',
+    ) as HTMLElement;
+    expect(body).toContainElement(screen.getByLabelText("Bulan"));
+    expect(body).toContainElement(
+      screen.getByRole("button", { name: "Batal" }),
+    );
+    expect(body).toHaveClass("overflow-y-auto");
+    const close = within(content).getByRole("button", { name: "Tutup" });
+    expect(body).not.toContainElement(close);
+    expect(close).toBe(content.lastElementChild);
   });
 });
 

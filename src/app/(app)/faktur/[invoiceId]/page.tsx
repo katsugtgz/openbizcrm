@@ -4,6 +4,7 @@ import { notFound, redirect } from "next/navigation";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
+import { invoiceStatusMeta } from "@/lib/invoicing/labels";
 import { getInvoice, listInvoicePayments } from "@/lib/invoicing/service";
 import { listCompanies } from "@/lib/repos/crm-repo";
 import { jakartaDateISO } from "@/lib/attendance/rules";
@@ -36,20 +37,6 @@ import { PrintButton } from "./print-button";
 
 export const metadata = { title: "Detail Faktur" };
 
-const STATUS_LABEL: Record<
-  string,
-  {
-    label: string;
-    variant: "neutral" | "info" | "success" | "destructive";
-  }
-> = {
-  draft: { label: "Draf", variant: "neutral" },
-  sent: { label: "Terkirim", variant: "info" },
-  paid: { label: "Lunas", variant: "success" },
-  overdue: { label: "Jatuh Tempo", variant: "destructive" },
-  cancelled: { label: "Batal", variant: "neutral" },
-};
-
 async function InvoiceDetail({
   orgId,
   userId,
@@ -70,10 +57,7 @@ async function InvoiceDetail({
     listInvoicePayments(orgId, invoiceId),
   ]);
   const remaining = invoice.total - invoice.paidAmount;
-  const s = STATUS_LABEL[invoice.status] ?? {
-    label: invoice.status,
-    variant: "neutral" as const,
-  };
+  const s = invoiceStatusMeta(invoice.status);
   const payable = invoice.status === "sent" || invoice.status === "overdue";
   // Tanggal default dihitung server lalu dikirim sebagai string — klien tidak
   // memanggil new Date() saat render (hindari hydration mismatch).

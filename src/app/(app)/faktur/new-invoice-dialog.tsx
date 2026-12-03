@@ -85,13 +85,20 @@ export function NewInvoiceDialog({
         incomplete = true;
         continue;
       }
+      const qty = Number(it.qty);
+      // An empty, 0, negative or fractional qty means the item is not
+      // complete yet, not a total that is too large, so it must not reach
+      // the "batas aman" message.
+      if (!Number.isInteger(qty) || qty <= 0) {
+        ok = false;
+        incomplete = true;
+        continue;
+      }
       try {
-        subtotal += computeLineTotals(
-          Number(it.qty),
-          Number(it.unitPrice),
-          0,
-        ).lineTotal;
+        subtotal += computeLineTotals(qty, Number(it.unitPrice), 0).lineTotal;
       } catch {
+        // Numbers too large: unit price, qty above the DB column limit, or
+        // qty × price: the "batas aman" message is meant for exactly this.
         ok = false;
       }
     }
@@ -183,7 +190,7 @@ export function NewInvoiceDialog({
       <DialogTrigger asChild>
         <Button>Faktur Baru</Button>
       </DialogTrigger>
-      <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent className="sm:max-w-2xl">
         <form onSubmit={submit} className="space-y-4">
           <DialogHeader>
             <DialogTitle>Faktur Baru</DialogTitle>

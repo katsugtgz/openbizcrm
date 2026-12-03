@@ -282,18 +282,70 @@ describe("dashboard view with a summary", () => {
   });
 
   it("shows — for a pipeline total above the safe integer limit", () => {
-    // Tiap deal masih valid (≤ MAX_SAFE_INTEGER); jumlahnya tidak.
+    // Each slice is still safe (≤ MAX_SAFE_INTEGER); the sum of the two is not.
+    const safeHalf = 5_000_000_000_000_000;
     const slices: PipelineSlice[] = [
-      {
-        label: "Terbuka",
-        count: 2,
-        value: 10_000_000_000_000_000,
-        colorClass: "bg-chart-1",
-      },
+      { label: "Terbuka", count: 2, value: safeHalf, colorClass: "bg-chart-1" },
+      { label: "Menang", count: 1, value: safeHalf, colorClass: "bg-chart-2" },
     ];
     render(<DashboardView summary={{ ...SUMMARY, pipelineSlices: slices }} />);
     const health = cardTitled("Kesehatan Penjualan & Keuangan");
     expect(within(health).getByText("Total —")).toBeInTheDocument();
+  });
+
+  it("shows — instead of a valid-looking figure when a KPI could not be read", () => {
+    // The aggregate query failed: the value is null, not 0.
+    render(
+      <DashboardView
+        summary={{
+          ...SUMMARY,
+          presentToday: null,
+          totalEmployees: null,
+          pendingLeaves: null,
+          activeProjects: null,
+          totalProjects: null,
+          openDealsCount: null,
+          openDealsValueFormatted: "—",
+          unpaidInvoicesCount: null,
+          pipelineSlices: null,
+        }}
+      />,
+    );
+
+    const hadir = statCard("Karyawan Hadir");
+    expect(within(hadir).getByText("—")).toBeInTheDocument();
+    expect(within(hadir).getByText("dari — karyawan")).toBeInTheDocument();
+    // A failed data read does not mean every leave request is handled.
+    const cuti = statCard("Cuti Menunggu");
+    expect(within(cuti).getByText("—")).toBeInTheDocument();
+    expect(
+      within(cuti).getByText("Data cuti tidak tersedia"),
+    ).toBeInTheDocument();
+    expect(within(cuti).queryByText("Semua tertangani")).toBeNull();
+    const proyek = statCard("Proyek Aktif");
+    expect(within(proyek).getByText("—")).toBeInTheDocument();
+    expect(within(proyek).getByText("dari — proyek")).toBeInTheDocument();
+    // An unavailable figure is not a warning: the icon stays neutral.
+    for (const card of [hadir, cuti]) {
+      expect(card.querySelector(".bg-muted")).not.toBeNull();
+    }
+
+    const health = cardTitled("Kesehatan Penjualan & Keuangan");
+    const tiles: [label: string, value: string][] = [
+      ["Nilai Pipeline Aktif", "—"],
+      ["Laba Bersih Berjalan", "Rp25.000.000"],
+      ["Faktur Belum Lunas", "—"],
+    ];
+    for (const [label, value] of tiles) {
+      expect(
+        within(health).getByText(label).nextElementSibling,
+      ).toHaveTextContent(value);
+    }
+    expect(
+      within(health).getByText("Distribusi pipeline tidak tersedia."),
+    ).toBeInTheDocument();
+    expect(segments(health)).toHaveLength(0);
+    expect(within(health).queryByText(/Total Rp/)).toBeNull();
   });
 
   it("keeps a thin pipeline slice visible and drops a slice without any share", () => {

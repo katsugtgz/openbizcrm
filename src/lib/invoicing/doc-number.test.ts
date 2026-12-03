@@ -61,6 +61,19 @@ describe("nextDocNumber — allowlist identifier (tabel, kolom)", () => {
     expect(rendered(queries[0]).sql).toContain("sale_number");
   });
 
+  // POS checkout uses this function: receipt number = pad 3 digits up to
+  // 999, then still unique and not truncated, same as the old inline query.
+  it.each([
+    [41, "SLS-042"],
+    [998, "SLS-999"],
+    [999, "SLS-1000"],
+  ])("pos_sales: maxseq %i => %s", async (maxseq, expected) => {
+    const { exec } = fakeExec(maxseq);
+    await expect(
+      nextDocNumber(exec, "org-1", "pos_sales", "SLS"),
+    ).resolves.toBe(expected);
+  });
+
   it.each([
     "pg_class",
     "constructor",

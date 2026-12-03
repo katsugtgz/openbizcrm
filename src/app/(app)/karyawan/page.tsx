@@ -15,6 +15,7 @@ import { resolveSessionIds } from "@/lib/auth/ids";
 import { hasRole, requireOrgRole } from "@/lib/org-scope";
 import {
   EMPLOYEE_LIST_DEFAULT_LIMIT,
+  getEmployeeStats,
   listEmployees,
 } from "@/lib/repos/hrm-repo";
 import { formatIDR } from "@/lib/money";
@@ -77,34 +78,39 @@ async function EmployeeTable({
   orgId: string;
   showSalary: boolean;
 }) {
-  const rows = await listEmployees(orgId, {
-    limit: EMPLOYEE_LIST_DEFAULT_LIMIT + 1,
-  });
+  // Statistic cards come from the whole-org aggregate (no cap); the list
+  // below remains the first 500 employees.
+  const [rows, stats] = await Promise.all([
+    listEmployees(orgId, { limit: EMPLOYEE_LIST_DEFAULT_LIMIT + 1 }),
+    getEmployeeStats(orgId),
+  ]);
   const truncated = rows.length > EMPLOYEE_LIST_DEFAULT_LIMIT;
   const employees = rows.slice(0, EMPLOYEE_LIST_DEFAULT_LIMIT);
-  const activeCount = employees.filter((e) => e.status === "active").length;
-  const inactiveCount = employees.length - activeCount;
 
   return (
     <div className="flex flex-col gap-6">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4">
         <StatCard
           label="Total Karyawan"
-          value={employees.length}
-          sublabel={truncated ? "Batas tampil 500 karyawan" : "Terdaftar di direktori"}
+          value={stats.total}
+          sublabel={
+            truncated
+              ? `Seluruh organisasi, daftar ${EMPLOYEE_LIST_DEFAULT_LIMIT} pertama`
+              : "Terdaftar di direktori"
+          }
           icon={Users}
           tone="brand"
         />
         <StatCard
           label="Karyawan Aktif"
-          value={activeCount}
+          value={stats.active}
           sublabel="Status kerja berjalan"
           icon={UserCheck}
           tone="success"
         />
         <StatCard
           label="Nonaktif / Resign"
-          value={inactiveCount}
+          value={stats.inactive}
           sublabel="Nonaktif atau ditangguhkan"
           icon={UserX}
           tone="neutral"
@@ -117,7 +123,7 @@ async function EmployeeTable({
           <CardTitle>Daftar Karyawan</CardTitle>
           <CardDescription>
             {truncated
-              ? "Menampilkan 500 karyawan pertama (batas baca) — paginasi menyusul."
+              ? `Menampilkan ${EMPLOYEE_LIST_DEFAULT_LIMIT} karyawan pertama (batas baca) — paginasi menyusul.`
               : `${employees.length} karyawan tercatat pada organisasi ini.`}
           </CardDescription>
         </CardHeader>
@@ -248,7 +254,10 @@ async function EmployeeTable({
   );
 }
 
-/** Kill-switch notifikasi WA HR org-wide; hanya dirender untuk admin. */
+/**
+ * Org-wide HR WhatsApp notification kill-switch; only rendered for admins.
+ * The state can already be read from the button label, so no aria-pressed.
+ */
 async function OrgWaNotifyToggle({ orgId }: { orgId: string }) {
   const enabled = await getOrgWaNotifyEnabled(orgId);
   return (
@@ -258,16 +267,17 @@ async function OrgWaNotifyToggle({ orgId }: { orgId: string }) {
         name="waNotifyEnabled"
         value={enabled ? "false" : "true"}
       />
-      <Button
-        type="submit"
-        variant="outline"
-        size="sm"
-        aria-pressed={enabled}
-      >
+      <Button type="submit" variant="outline" size="sm">
         {enabled ? (
-          <Bell className="size-3.5 text-status-success-dot" aria-hidden="true" />
+          <Bell
+            className="size-3.5 text-status-success-dot"
+            aria-hidden="true"
+          />
         ) : (
-          <BellOff className="size-3.5 text-muted-foreground" aria-hidden="true" />
+          <BellOff
+            className="size-3.5 text-muted-foreground"
+            aria-hidden="true"
+          />
         )}
         Notifikasi WA HR: {enabled ? "Aktif" : "Nonaktif"}
       </Button>

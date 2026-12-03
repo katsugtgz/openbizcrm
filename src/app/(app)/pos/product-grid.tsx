@@ -212,24 +212,25 @@ function ProductCard({
       className="group relative flex flex-col justify-between gap-3 rounded-xl border border-border bg-muted/35 p-4 text-left transition-[border-color,background-color,box-shadow,opacity] duration-150 hover:border-border-strong hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-55 dark:bg-background/60"
       aria-label={`Tambah ${p.name} ke keranjang, stok ${p.stockQty}`}
     >
-      <div className="flex w-full items-start justify-between gap-2">
-        <div className="min-w-0">
+      {/* Only phrasing content is allowed inside <button>: use <span>. */}
+      <span className="flex w-full items-start justify-between gap-2">
+        <span className="min-w-0">
           <span className="block truncate font-heading text-sm font-semibold text-foreground">
             {p.name}
           </span>
           <span className="font-mono text-[11px] text-muted-foreground">
             {p.sku}
           </span>
-        </div>
+        </span>
         {inCart > 0 && (
           <Badge variant="info" className="tabular-nums">
             ×{inCart}
           </Badge>
         )}
-      </div>
+      </span>
 
       {/* flex-wrap: harga panjang + badge stok tidak muat pada kartu sempit. */}
-      <div className="flex w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 pt-1">
+      <span className="flex w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 pt-1">
         <span className="font-heading text-sm font-semibold tabular-nums text-foreground">
           {formatIDR(p.price)}
         </span>
@@ -241,7 +242,7 @@ function ProductCard({
         >
           Stok {p.stockQty}
         </Badge>
-      </div>
+      </span>
     </button>
   );
 }
