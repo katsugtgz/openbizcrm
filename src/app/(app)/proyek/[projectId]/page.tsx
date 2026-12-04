@@ -19,12 +19,15 @@ import { NewTaskDialog, GenerateTodayButton } from "./task-dialogs";
 
 export const metadata = { title: "Detail Proyek" };
 
-const STATUS_BADGE: Record<string, string> = {
-  planning: "bg-yellow-100 text-yellow-800",
-  active: "bg-green-100 text-green-800",
-  on_hold: "bg-orange-100 text-orange-800",
-  done: "bg-blue-100 text-blue-800",
-  cancelled: "bg-red-100 text-red-800",
+const STATUS_VARIANT: Record<
+  string,
+  "warning" | "success" | "orange" | "info" | "destructive"
+> = {
+  planning: "warning",
+  active: "success",
+  on_hold: "orange",
+  done: "info",
+  cancelled: "destructive",
 };
 
 async function TaskSection({
@@ -98,13 +101,17 @@ function TaskSkeleton() {
   );
 }
 
+export const instant = false;
+
 export default async function ProjectDetailPage({
   params,
 }: {
   params: Promise<{ projectId: string }>;
 }) {
-  const { projectId } = await params;
-  const user = await session.getSession();
+  const [{ projectId }, user] = await Promise.all([
+    params,
+    session.getSession(),
+  ]);
   if (!user) redirect("/login");
   // WorkOS session IDs -> internal UUIDs before the org-scoped reads.
   const ids = await resolveSessionIds(user);
@@ -123,7 +130,7 @@ export default async function ProjectDetailPage({
             <h1 className="text-2xl font-semibold tracking-tight">
               {project.name}
             </h1>
-            <Badge className={STATUS_BADGE[project.status] ?? ""}>
+            <Badge variant={STATUS_VARIANT[project.status] ?? "info"} dot>
               {project.code}
             </Badge>
           </div>

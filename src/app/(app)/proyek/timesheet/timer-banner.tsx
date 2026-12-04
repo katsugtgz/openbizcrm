@@ -73,10 +73,10 @@ function RunningTimer({
   }
 
   return (
-    <div className="flex items-center justify-between rounded-lg border border-green-300 bg-green-50 px-4 py-3">
-      <p className="text-sm font-medium text-green-900">
+    <div className="flex items-center justify-between gap-3 rounded-xl border border-status-success-border bg-status-success-bg px-4 py-3">
+      <p className="min-w-0 text-sm font-medium break-words text-status-success-fg">
         Timer berjalan: {taskTitle} —{" "}
-        <span className="tabular-nums font-mono">{elapsed}</span>
+        <span className="font-mono tabular-nums">{elapsed}</span>
       </p>
       <Button variant="destructive" size="sm" onClick={stop} disabled={pending}>
         {pending ? "Menghentikan..." : "Stop Timer"}

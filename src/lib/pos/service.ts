@@ -17,7 +17,7 @@ import { recordAudit } from "@/lib/repos/audit-repo";
 import { assertSafeAmount } from "@/lib/money";
 import { AccountingError, assertISODate } from "@/lib/accounting/engine";
 import { computeLineTotals, floorTax } from "@/lib/invoicing/totals";
-import { PPN_OUT_CODE } from "@/lib/invoicing/service";
+import { nextDocNumber, PPN_OUT_CODE } from "@/lib/invoicing/service";
 
 export class PosError extends Error {
   constructor(message: string) {
@@ -195,6 +195,7 @@ export async function checkout(
       lineTotal: number;
     }[] = [];
     for (const [productId, qty] of qtyByProduct) {
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- kunci FOR UPDATE per produk di satu transaksi + subtotal berjalan: berurutan by design
       const [product] = await tx
         .select()
         .from(products)
@@ -227,17 +228,9 @@ export async function checkout(
       throw new PosError("Total melebihi Number.MAX_SAFE_INTEGER.");
     }
 
-    // Nomor struk max+1 (advisory lock org sudah dipegang).
-    const numResult = await tx.execute<{ maxseq: number }>(sql`
-      SELECT coalesce(max((regexp_replace(sale_number, '^SLS-', ''))::int), 0) AS maxseq
-      FROM pos_sales
-      WHERE org_id = ${orgId} AND sale_number ~ '^SLS-[0-9]+$'
-    `);
-    const numRows: { maxseq: number }[] =
-      Array.isArray(numResult) === false && "rows" in (numResult as object)
-        ? (numResult as unknown as { rows: { maxseq: number }[] }).rows
-        : (numResult as unknown as { maxseq: number }[]);
-    const saleNumber = `SLS-${String((numRows[0]?.maxseq ?? 0) + 1).padStart(3, "0")}`;
+    // Receipt number max+1 via nextDocNumber (same pattern as invoices);
+    // serialized by the org advisory lock this tx already holds.
+    const saleNumber = await nextDocNumber(tx, orgId, "pos_sales", "SLS");
 
     // Periode fiskal bulan tanggal jurnal harus terbuka (cubic P1 pos:252)
     // — assert dalam tx yang sama, sama dengan accounting/invoicing.
@@ -262,6 +255,7 @@ export async function checkout(
       .from(accounts)
       .where(and(eq(accounts.orgId, orgId), eq(accounts.code, cashCode)))
       .limit(1);
+    // react-doctor-disable-next-line react-doctor/server-sequential-independent-await -- dua baca akun di koneksi transaksi yang sama: paralel tanpa gain
     const [revenueAccount] = await tx
       .select({ id: accounts.id })
       .from(accounts)
@@ -385,6 +379,7 @@ export async function checkout(
     // Potong stok (produk masih terkunci FOR UPDATE) + kartu mutasi
     // `sale` di transaksi yang sama (cubic pr8 schema:761).
     for (const [productId, qty] of qtyByProduct) {
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- per produk: potong stok lalu tulis kartu mutasi, di satu transaksi: urutan tulisan dijaga
       await tx
         .update(products)
         .set({ stockQty: sql`${products.stockQty} - ${qty}` })

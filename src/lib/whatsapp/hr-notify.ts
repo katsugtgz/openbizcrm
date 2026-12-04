@@ -106,20 +106,23 @@ interface NotifyEmployee {
 }
 
 async function loadContext(orgId: string): Promise<OrgContext> {
-  const [org] = await db
-    .select({
-      name: organizations.name,
-      waNotifyEnabled: organizations.waNotifyEnabled,
-    })
-    .from(organizations)
-    .where(eq(organizations.id, orgId))
-    .limit(1);
-  // Baca saja: sesi yang belum pernah dibuat tidak dibuat di sini.
-  const [session] = await db
-    .select({ status: whatsappSessions.status })
-    .from(whatsappSessions)
-    .where(eq(whatsappSessions.orgId, orgId))
-    .limit(1);
+  // Dua baca bebas (tanpa tulis, tanpa lock): jalan bersamaan, bukan beruntun.
+  const [[org], [session]] = await Promise.all([
+    db
+      .select({
+        name: organizations.name,
+        waNotifyEnabled: organizations.waNotifyEnabled,
+      })
+      .from(organizations)
+      .where(eq(organizations.id, orgId))
+      .limit(1),
+    // Baca saja: sesi yang belum pernah dibuat tidak dibuat di sini.
+    db
+      .select({ status: whatsappSessions.status })
+      .from(whatsappSessions)
+      .where(eq(whatsappSessions.orgId, orgId))
+      .limit(1),
+  ]);
   return {
     companyName: org?.name ?? null,
     orgEnabled: org?.waNotifyEnabled ?? false,
@@ -208,16 +211,19 @@ export async function sendWaNotify(
   orgId: string,
   event: HrNotifyEvent,
 ): Promise<WaNotifyResult> {
-  const ctx = await loadContext(orgId);
-  const [employee] = await loadEmployees(orgId, [event.employeeId]);
+  // Konteks org dan karyawan dibaca bersamaan: keduanya baca bebas.
+  const [ctx, [employee]] = await Promise.all([
+    loadContext(orgId),
+    loadEmployees(orgId, [event.employeeId]),
+  ]);
   return sendOne(userId, orgId, ctx, event, employee);
 }
 
 /**
  * Beberapa event satu org (mis. seluruh payroll): org, sesi, dan seluruh
- * karyawan dibaca sekali. Berurutan, bukan paralel — outbox dikuras FIFO
- * menurut createdAt, jadi paralel mengacak urutan kirim. Hasil sejajar
- * dengan events.
+ * karyawan dibaca sekali (bersamaan). Pengantrean berurutan, bukan paralel
+ * — outbox dikuras FIFO menurut createdAt, jadi paralel mengacak urutan
+ * kirim. Hasil sejajar dengan events.
  *
  * ponytail: event yang melempar menghentikan sisa batch (pemanggil hanya
  * mencatat warning). Isolasi per-event saat satu baris karyawan bermasalah
@@ -228,15 +234,18 @@ export async function sendWaNotifyBatch(
   orgId: string,
   events: HrNotifyEvent[],
 ): Promise<WaNotifyResult[]> {
-  const ctx = await loadContext(orgId);
-  const staff = await loadEmployees(
-    orgId,
-    events.map((event) => event.employeeId),
-  );
+  const [ctx, staff] = await Promise.all([
+    loadContext(orgId),
+    loadEmployees(
+      orgId,
+      events.map((event) => event.employeeId),
+    ),
+  ]);
   const byId = new Map(staff.map((employee) => [employee.id, employee]));
   const results: WaNotifyResult[] = [];
   for (const event of events) {
     results.push(
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- notifikasi masuk antrean WA satu per satu (FIFO); hasil mengikuti urutan event
       await sendOne(userId, orgId, ctx, event, byId.get(event.employeeId)),
     );
   }

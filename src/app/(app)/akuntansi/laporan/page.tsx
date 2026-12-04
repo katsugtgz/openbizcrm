@@ -5,7 +5,7 @@ import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
 import { financialReports } from "@/lib/accounting/service";
-import { formatIDR } from "@/lib/money";
+import { formatIDR, formatIDRTotal } from "@/lib/money";
 import {
   Card,
   CardContent,
@@ -13,6 +13,8 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { PageHeader } from "@/components/page-header";
+import { AkuntansiNav } from "../akuntansi-nav";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 
@@ -63,7 +65,7 @@ function ReportTable({
       </Table>
       <p className="flex justify-between border-t px-3 pt-2 text-sm font-medium tabular-nums">
         <span>{totalLabel}</span>
-        <span>{formatIDR(total)}</span>
+        <span>{formatIDRTotal(total)}</span>
       </p>
     </>
   );
@@ -116,7 +118,7 @@ async function Reports({
           </div>
           <p className="flex justify-between rounded-md bg-muted p-3 text-sm font-semibold tabular-nums">
             <span>Laba bersih</span>
-            <span>{formatIDR(income.netIncome)}</span>
+            <span>{formatIDRTotal(income.netIncome)}</span>
           </p>
         </CardContent>
       </Card>
@@ -182,8 +184,8 @@ async function Reports({
 function ReportsSkeleton() {
   return (
     <div className="grid gap-4 lg:grid-cols-2">
-      <Skeleton className="h-96 w-full" />
-      <Skeleton className="h-96 w-full" />
+      <Skeleton className="h-96 w-full rounded-2xl" />
+      <Skeleton className="h-96 w-full rounded-2xl" />
     </div>
   );
 }
@@ -203,6 +205,8 @@ const MONTHS = [
   "12",
 ];
 
+export const instant = false;
+
 export default async function LaporanPage({
   searchParams,
 }: {
@@ -219,34 +223,28 @@ export default async function LaporanPage({
   const thisMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   const thisYear = String(now.getFullYear());
 
+  const pill = (active: boolean) =>
+    active
+      ? "inline-flex min-h-9 items-center rounded-full border border-primary bg-primary px-3 py-1 text-xs font-medium text-primary-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background sm:min-h-0"
+      : "inline-flex min-h-9 items-center rounded-full border border-border bg-card px-3 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background sm:min-h-0";
+
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            Laporan Keuangan
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Laba rugi dan neraca dari jurnal posted.
-          </p>
-        </div>
-        <Link
-          href="/akuntansi"
-          className="text-sm text-muted-foreground underline-offset-4 hover:underline"
-        >
-          ← Akuntansi
-        </Link>
-      </div>
+      <PageHeader
+        eyebrow="Keuangan · Akuntansi"
+        title="Laporan Keuangan"
+        description="Laba rugi dan neraca otomatis dari jurnal posted."
+      />
+      <AkuntansiNav />
       {/* Filter periode Laba Rugi: bulan berjalan default, link kumulatif. */}
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span className="text-muted-foreground">Periode Laba Rugi:</span>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="mr-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+          Periode
+        </span>
         <Link
           href={`/akuntansi/laporan?period=${thisMonth}`}
-          className={
-            period === thisMonth
-              ? "font-semibold underline"
-              : "text-muted-foreground underline-offset-4 hover:underline"
-          }
+          aria-current={period === thisMonth ? "true" : undefined}
+          className={pill(period === thisMonth)}
         >
           Bulan ini ({thisMonth})
         </Link>
@@ -254,22 +252,20 @@ export default async function LaporanPage({
           <Link
             key={m}
             href={`/akuntansi/laporan?period=${thisYear}-${m}`}
-            className={
-              period === `${thisYear}-${m}`
-                ? "font-semibold underline"
-                : "text-muted-foreground underline-offset-4 hover:underline"
+            aria-current={
+              period === `${thisYear}-${m}` && period !== thisMonth
+                ? "true"
+                : undefined
             }
+            className={pill(period === `${thisYear}-${m}`)}
           >
             {m}
           </Link>
         ))}
         <Link
           href="/akuntansi/laporan"
-          className={
-            !period
-              ? "font-semibold underline"
-              : "text-muted-foreground underline-offset-4 hover:underline"
-          }
+          aria-current={!period ? "true" : undefined}
+          className={pill(!period)}
         >
           Semua (kumulatif)
         </Link>

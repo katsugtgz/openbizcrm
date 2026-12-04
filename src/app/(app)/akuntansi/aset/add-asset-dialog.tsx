@@ -15,7 +15,9 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { jakartaDateISO } from "@/lib/attendance/rules";
+import { useOpenTimeValue } from "@/hooks/use-open-time-value";
 import { addAssetAction } from "../actions";
 
 interface AccountOption {
@@ -40,14 +42,13 @@ function AccountSelect({
   return (
     <div className="space-y-2">
       <Label htmlFor={id}>{label}</Label>
-      <select
+      <NativeSelect
         id={id}
         name={id}
         required
         value={value}
         onChange={(e) => onChange(e.target.value)}
         aria-label={label}
-        className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
       >
         <option value="">Pilih akun…</option>
         {accounts.map((a) => (
@@ -55,7 +56,7 @@ function AccountSelect({
             {a.code} — {a.name}
           </option>
         ))}
-      </select>
+      </NativeSelect>
     </div>
   );
 }
@@ -64,19 +65,26 @@ export function AddAssetDialog({
   expenseAccounts,
   assetAccounts,
   isAdmin,
+  today,
 }: {
   expenseAccounts: AccountOption[];
   assetAccounts: AccountOption[];
   isAdmin: boolean;
+  /** Tanggal WIB dari server; nilai awal sama di server dan di klien. */
+  today: string;
 }) {
   const [open, setOpen] = useState(false);
   const [pending, startTransition] = useTransition();
   const [expenseAcc, setExpenseAcc] = useState("");
   const [accumAcc, setAccumAcc] = useState("");
+  const acquiredDate = useOpenTimeValue(today, () =>
+    jakartaDateISO(new Date()),
+  );
 
   // Tutup tanpa simpan tidak boleh membawa pilihan akun aset sebelumnya.
   function handleOpenChange(next: boolean) {
     setOpen(next);
+    acquiredDate.onOpen(next);
     if (!next) {
       setExpenseAcc("");
       setAccumAcc("");
@@ -168,7 +176,7 @@ export function AddAssetDialog({
                 name="acquiredDate"
                 type="date"
                 required
-                defaultValue={jakartaDateISO(new Date())}
+                defaultValue={acquiredDate.value}
                 aria-label="Tanggal perolehan (WIB)"
               />
             </div>
@@ -191,7 +199,7 @@ export function AddAssetDialog({
             <Button
               type="button"
               variant="outline"
-              onClick={() => setOpen(false)}
+              onClick={() => handleOpenChange(false)}
             >
               Batal
             </Button>

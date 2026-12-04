@@ -1,8 +1,11 @@
 import { redirect } from "next/navigation";
+import { Megaphone } from "lucide-react";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
 import { listAnnouncements } from "@/lib/review/service";
+import { EmptyState } from "@/components/empty-state";
+import { PageHeader } from "@/components/page-header";
 import {
   Card,
   CardContent,
@@ -19,6 +22,8 @@ function formatWIB(date: Date): string {
   return shifted.toISOString().replace("T", " ").slice(0, 16) + " WIB";
 }
 
+export const instant = false;
+
 export default async function PengumumanPage() {
   const user = await session.getSession();
   if (!user) redirect("/login");
@@ -28,32 +33,38 @@ export default async function PengumumanPage() {
   const items = await listAnnouncements(ids.orgId);
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold">Pengumuman</h1>
-          <p className="text-sm text-muted-foreground">
-            Kabar internal organisasi.
-          </p>
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        eyebrow="Ruang Kerja"
+        title="Pengumuman"
+        description="Kabar dan informasi internal organisasi untuk seluruh anggota."
+        actions={<NewAnnouncementDialog />}
+      />
+      {items.length === 0 ? (
+        <Card>
+          <CardContent className="pt-5">
+            <EmptyState
+              icon={Megaphone}
+              title="Belum ada pengumuman"
+              description="Publikasikan pengumuman pertama agar informasi penting cepat menjangkau seluruh tim."
+            />
+          </CardContent>
+        </Card>
+      ) : (
+        <div className="space-y-3">
+          {items.map((a) => (
+            <Card key={a.id}>
+              <CardHeader>
+                <CardTitle className="text-base">{a.title}</CardTitle>
+                <CardDescription>{formatWIB(a.createdAt)}</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <p className="whitespace-pre-wrap text-sm">{a.body}</p>
+              </CardContent>
+            </Card>
+          ))}
         </div>
-        <NewAnnouncementDialog />
-      </div>
-      <div className="space-y-3">
-        {items.length === 0 && (
-          <p className="text-sm text-muted-foreground">Belum ada pengumuman.</p>
-        )}
-        {items.map((a) => (
-          <Card key={a.id}>
-            <CardHeader>
-              <CardTitle className="text-base">{a.title}</CardTitle>
-              <CardDescription>{formatWIB(a.createdAt)}</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <p className="whitespace-pre-wrap text-sm">{a.body}</p>
-            </CardContent>
-          </Card>
-        ))}
-      </div>
+      )}
     </div>
   );
 }

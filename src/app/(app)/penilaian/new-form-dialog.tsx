@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
 import {
   createFormAction,
@@ -99,7 +100,9 @@ export function NewFormDialog() {
               required
               aria-label="Definisi field JSON"
               rows={8}
-              className="font-mono text-xs"
+              // Dasar Textarea: text-base md:text-sm (16px di ponsel). Pemanggil
+              // yang menimpa ukuran harus menimpa juga varian md-nya.
+              className="font-mono md:text-xs"
               defaultValue={DEFAULT_FIELDS}
             />
           </div>
@@ -170,19 +173,18 @@ export function NewPeriodDialog({
           </div>
           <div className="space-y-2">
             <Label htmlFor="period-form">Form</Label>
-            <select
+            <NativeSelect
               id="period-form"
               name="formId"
               required
               aria-label="Form penilaian"
-              className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
             >
               {forms.map((f) => (
                 <option key={f.id} value={f.id}>
                   {f.title}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-2">

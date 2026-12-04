@@ -1,0 +1,81 @@
+# React Doctor — finds security, performance, correctness, accessibility,
+# bundle-size, and architecture issues in React codebases.
+#
+# Docs: https://www.react.doctor/ci
+# Source: https://github.com/millionco/react-doctor
+#
+# Action commit verified with git ls-remote on 2026-12-02: v2.4.0 is an
+# annotated tag that peels to commit 695e46eee203a5d1855020191aa7e9c010a1250e,
+# the same commit the floating v2 tag pointed at.
+
+name: React Doctor
+
+on:
+  # Scans the PR's changed files and posts a sticky summary comment listing only the new issues introduced relative to the merge base of the target branch.
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  # Scans `main` on every push to track the health-score trend and catch regressions that slipped past PR review.
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: read
+  # The action only edits its own PR comment, inline review comments, and the
+  # commit status; it never files issues.
+  pull-requests: write
+  statuses: write
+
+# Cancels any in-flight scan for the same PR (or branch, on push) the moment a new commit arrives, so reviewers only ever see the latest run.
+concurrency:
+  group: react-doctor-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  react-doctor:
+    runs-on: ubuntu-latest
+    env:
+      # True when this run's GITHUB_TOKEN keeps the write grants above: on
+      # pushes, and on PRs from this repository that Dependabot did not open.
+      # Fork PRs and Dependabot PRs both get a read-only token, even though a
+      # Dependabot branch lives in this repository.
+      TOKEN_CAN_WRITE: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]' }}
+    steps:
+      # fetch-depth: 0 gives React Doctor the full git history it needs to find the merge base with the target branch. Without it a shallow checkout has no merge base, so PR runs can't compare against the base and fall back to reporting every issue in the changed files (pre-existing ones included) instead of only the ones the PR introduced.
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      # Pinned to the commit the v2.4.0 release tag peels to, not to the tag
+      # itself: an exact tag can be moved upstream just like a floating major
+      # tag, and the action then runs with the write permissions granted above.
+      - uses: millionco/react-doctor@695e46eee203a5d1855020191aa7e9c010a1250e # v2.4.0
+        with:
+          # Pin the CLI the action downloads too, instead of "latest".
+          version: "0.9.23"
+          # Publish only when this run's GITHUB_TOKEN can write. A fork PR's or
+          # Dependabot PR's pull_request run gets a read-only token, so GitHub
+          # downgrades the two write grants above and each publish call would
+          # fail with a warning. Those PRs still get the scan; the action
+          # mirrors the report into the run's job summary.
+          comment: ${{ env.TOKEN_CAN_WRITE }}
+          review-comments: ${{ env.TOKEN_CAN_WRITE }}
+          commit-status: ${{ env.TOKEN_CAN_WRITE }}
+        # Advisory by default: React Doctor reports findings on every PR, but
+        # never fails the check, so it won't red-X a teammate's PR on day one.
+        # When your team trusts the signal, graduate the gate: uncomment the
+        # block below and set blocking to "error" (fail on new error-severity
+        # findings) or "warning" (fail on any finding).
+        # Full reference: https://www.react.doctor/ci
+        #
+        # To upgrade: pick the new tags on https://github.com/millionco/react-doctor/tags
+        # and https://www.npmjs.com/package/react-doctor, confirm they line up,
+        # then resolve the action tag to its commit SHA with
+        #   git ls-remote https://github.com/millionco/react-doctor.git 'refs/tags/vX.Y.Z^{}'
+        # and update that SHA, its trailing tag comment, the CLI version, and
+        # the date in the header.
+        # with:
+        #   blocking: error          # Gate level: "none" (advisory, the default) | "warning" | "error"
+        #   scope: full              # On PRs, scan the whole project instead of just changed files
+        #   comment-on-clean: false # Skip new comments for clean scans
+        #   directory: apps/web      # Scan a sub-directory (default: ".")
+        #   project: "web,admin"     # In a monorepo, scan specific workspace project(s)

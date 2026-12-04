@@ -197,9 +197,7 @@ export async function deleteCompany(
     .where(and(eq(crmDeals.companyId, id), eq(crmDeals.orgId, orgId)))
     .limit(1);
   if (deal) {
-    throw new Error(
-      "Perusahaan masih memiliki deal; hapus deal-nya dahulu.",
-    );
+    throw new Error("Perusahaan masih memiliki deal; hapus deal-nya dahulu.");
   }
   const [inv] = await db
     .select({ id: invoices.id })
@@ -207,9 +205,7 @@ export async function deleteCompany(
     .where(and(eq(invoices.companyId, id), eq(invoices.orgId, orgId)))
     .limit(1);
   if (inv) {
-    throw new Error(
-      "Perusahaan masih memiliki invoice; tidak bisa dihapus.",
-    );
+    throw new Error("Perusahaan masih memiliki invoice; tidak bisa dihapus.");
   }
   // Null project links in-tx (projects FK is restrict — cubic pr10
   // schema:795), then delete. A deal/invoice inserted between the
@@ -221,10 +217,7 @@ export async function deleteCompany(
         .update(projects)
         .set({ clientCompanyId: null })
         .where(
-          and(
-            eq(projects.clientCompanyId, id),
-            eq(projects.orgId, orgId),
-          ),
+          and(eq(projects.clientCompanyId, id), eq(projects.orgId, orgId)),
         );
       await tx
         .delete(crmCompanies)
@@ -328,13 +321,13 @@ export async function createContact(
   try {
     [row] = await db
       .insert(crmContacts)
-    .values({
-      orgId,
-      companyId: input.companyId,
-      name: input.name,
-      email: input.email ?? null,
-      phone: input.phone ?? null,
-      position: input.position ?? null,
+      .values({
+        orgId,
+        companyId: input.companyId,
+        name: input.name,
+        email: input.email ?? null,
+        phone: input.phone ?? null,
+        position: input.position ?? null,
       })
       .returning();
   } catch (error) {
@@ -561,6 +554,61 @@ export async function listDeals(
     .limit(limit);
 }
 
+export interface DealStats {
+  /** Number of deals and their total value (rupiah) per status. */
+  open: { count: number; value: number };
+  won: { count: number; value: number };
+  lost: { count: number; value: number };
+}
+
+/**
+ * Number and total value of deals per status, ONE aggregate query with NO
+ * cap: the dashboard KPI derived from listDeals (cap 500) is wrong once
+ * there are > 500 deals. The sum becomes float8 (the getInvoiceStats
+ * pattern): an amount above the JS safe integer limit is handled by
+ * formatIDRTotal ("—"), not an error.
+ */
+export async function getDealStats(orgId: string): Promise<DealStats> {
+  const stats: DealStats = {
+    open: { count: 0, value: 0 },
+    won: { count: 0, value: 0 },
+    lost: { count: 0, value: 0 },
+  };
+  const rows = await db
+    .select({
+      status: crmDeals.status,
+      count: sql<number>`count(*)::int`,
+      value: sql<number>`coalesce(sum(${crmDeals.value}), 0)::float8`,
+    })
+    .from(crmDeals)
+    .where(eq(crmDeals.orgId, orgId))
+    .groupBy(crmDeals.status);
+  // A status with no deals does not appear in the GROUP BY result; it stays zero.
+  for (const row of rows) {
+    stats[row.status] = { count: row.count, value: row.value };
+  }
+  return stats;
+}
+
+/**
+ * Jumlah deal per perusahaan, SATU query agregat TANPA cap (pola
+ * countContactsByCompany): hitungan chip perusahaan yang diturunkan dari
+ * listDeals (cap 500) diam-diam salah saat deal > 500.
+ */
+export async function countDealsByCompany(
+  orgId: string,
+): Promise<Map<string, number>> {
+  const rows = await db
+    .select({
+      companyId: crmDeals.companyId,
+      n: sql<number>`count(*)::int`,
+    })
+    .from(crmDeals)
+    .where(eq(crmDeals.orgId, orgId))
+    .groupBy(crmDeals.companyId);
+  return new Map(rows.map((r) => [r.companyId, r.n]));
+}
+
 export async function getDeal(
   orgId: string,
   id: string,
@@ -763,9 +811,7 @@ export async function updateDeal(
   await requireOrgRole(userId, orgId, "member");
   const deal = await requireDeal(orgId, id);
   if (deal.status !== "open") {
-    throw new Error(
-      `Deal sudah ${deal.status}; tidak bisa diubah.`,
-    );
+    throw new Error(`Deal sudah ${deal.status}; tidak bisa diubah.`);
   }
   if (input.value !== undefined) assertSafeAmount(input.value, "Nilai deal");
   if (input.contactId) {

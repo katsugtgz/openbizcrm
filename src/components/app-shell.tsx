@@ -6,22 +6,35 @@ import { usePathname } from "next/navigation";
 import { useTransition } from "react";
 import { signOutAction } from "@/app/actions/sign-out";
 import {
-  BanknoteIcon,
+  Award,
+  BarChart3,
+  BookOpen,
   Building2,
-  CalendarDays,
+  CalendarDays as CalendarDaysIcon,
+  ChevronDown,
+  ChevronRight,
   CloudIcon,
+  FileSpreadsheet,
+  Fingerprint,
+  GraduationCap,
+  Handshake,
+  Kanban,
+  Landmark,
   LayoutDashboard,
   LogOut,
+  Megaphone,
+  Menu,
   MessageSquare,
+  Receipt,
   Settings,
-  Users,
-  ClipboardList,
-  Fingerprint,
-  FileText,
+  ShieldAlert,
   ShoppingCart,
+  Users,
+  Wallet,
 } from "lucide-react";
 import { cn } from "cn";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -42,74 +55,180 @@ import {
   CommandPalette,
   CommandPaletteTrigger,
 } from "@/components/palette/command-palette";
+import { BrandMark } from "@/components/brand-mark";
+import { ThemeToggle } from "@/components/theme-toggle";
 
 export interface ShellUser {
   name: string;
   email: string;
   organizationId: string | null;
+  organizationName?: string | null;
 }
 
-const NAV_ITEMS = [
-  { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
-  { label: "Karyawan", href: "/karyawan", icon: Users },
-  { label: "Presensi", href: "/presensi", icon: Fingerprint },
-  { label: "Cuti", href: "/cuti", icon: CalendarDays },
-  { label: "Penggajian", href: "/penggajian", icon: BanknoteIcon },
-  { label: "CRM", href: "/crm", icon: Building2 },
-  { label: "Proyek", href: "/proyek", icon: ClipboardList },
-  { label: "Akuntansi", href: "/akuntansi", icon: BanknoteIcon },
-  { label: "Faktur", href: "/faktur", icon: FileText },
-  { label: "POS", href: "/pos", icon: ShoppingCart },
-  { label: "Pelatihan", href: "/pelatihan", icon: ClipboardList },
-  { label: "LMS", href: "/lms", icon: ClipboardList },
-  { label: "Penilaian 360", href: "/penilaian", icon: ClipboardList },
-  { label: "Poin Penalti", href: "/penalti", icon: ClipboardList },
-  { label: "Formulir", href: "/formulir", icon: FileText },
-  { label: "Pengumuman", href: "/pengumuman", icon: MessageSquare },
-  { label: "Obrolan", href: "/obrolan", icon: MessageSquare },
-  { label: "Cloud", href: "/cloud", icon: CloudIcon },
-  { label: "Laporan", href: "/laporan", icon: FileText },
-  { label: "Pengaturan", href: "#", icon: Settings },
+interface NavItem {
+  label: string;
+  href: string;
+  icon: React.ComponentType<{ className?: string }>;
+  soon?: boolean;
+}
+
+interface NavGroup {
+  title: string;
+  items: readonly NavItem[];
+}
+
+const NAV_GROUPS: readonly NavGroup[] = [
+  {
+    title: "Utama",
+    items: [
+      { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
+      { label: "Laporan", href: "/laporan", icon: BarChart3 },
+    ],
+  },
+  {
+    title: "SDM & Tim",
+    items: [
+      { label: "Karyawan", href: "/karyawan", icon: Users },
+      { label: "Presensi", href: "/presensi", icon: Fingerprint },
+      { label: "Cuti", href: "/cuti", icon: CalendarDaysIcon },
+      { label: "Penggajian", href: "/penggajian", icon: Wallet },
+      { label: "Pelatihan", href: "/pelatihan", icon: GraduationCap },
+      { label: "LMS", href: "/lms", icon: BookOpen },
+      { label: "Penilaian 360", href: "/penilaian", icon: Award },
+      { label: "Poin Penalti", href: "/penalti", icon: ShieldAlert },
+    ],
+  },
+  {
+    title: "Operasi & Penjualan",
+    items: [
+      { label: "CRM", href: "/crm", icon: Handshake },
+      { label: "Proyek", href: "/proyek", icon: Kanban },
+      { label: "Faktur", href: "/faktur", icon: Receipt },
+      { label: "POS", href: "/pos", icon: ShoppingCart },
+    ],
+  },
+  {
+    title: "Keuangan",
+    items: [{ label: "Akuntansi", href: "/akuntansi", icon: Landmark }],
+  },
+  {
+    title: "Ruang Kerja",
+    items: [
+      { label: "Obrolan", href: "/obrolan", icon: MessageSquare },
+      { label: "Pengumuman", href: "/pengumuman", icon: Megaphone },
+      { label: "Formulir", href: "/formulir", icon: FileSpreadsheet },
+      { label: "Cloud", href: "/cloud", icon: CloudIcon },
+      { label: "Pengaturan", href: "#", icon: Settings, soon: true },
+    ],
+  },
 ] as const;
 
-function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
+const ALL_NAV_ITEMS: readonly NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
+
+function findActiveNav(pathname: string | null) {
+  if (!pathname) return null;
+  for (const group of NAV_GROUPS) {
+    for (const item of group.items) {
+      if (item.href !== "#" && pathname.startsWith(item.href)) {
+        return { group: group.title, item };
+      }
+    }
+  }
+  return null;
+}
+
+function NavLinks({
+  onNavigate,
+  mobile = false,
+}: {
+  onNavigate?: () => void;
+  mobile?: boolean;
+}) {
   const pathname = usePathname();
   return (
-    <nav aria-label="Menu utama" className="flex flex-col gap-1">
-      {NAV_ITEMS.map(({ label, href, icon: Icon }) => {
-        // Aktiv dari pathname, bukan hard-code Dashboard (cubic P3
-        // app-shell:51).
-        const active =
-          href !== "#" && pathname !== null && pathname.startsWith(href);
-        return (
-          <Link
-            key={label}
-            href={href}
-            onClick={onNavigate}
-            className={cn(
-              "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground transition-colors",
-              "hover:bg-accent hover:text-accent-foreground",
-              "focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none",
-              active && "bg-accent text-accent-foreground",
-            )}
-            aria-current={active ? "page" : undefined}
-          >
-            <Icon className="size-4 shrink-0" aria-hidden="true" />
-            {label}
-          </Link>
-        );
-      })}
+    <nav aria-label="Menu utama" className="flex flex-col gap-3.5 pb-6">
+      {NAV_GROUPS.map((group) => (
+        <div key={group.title} className="flex flex-col gap-0.5">
+          <p className="px-2.5 pb-0.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+            {group.title}
+          </p>
+          {group.items.map(({ label, href, icon: Icon, soon }) => {
+            if (soon) {
+              return (
+                <span
+                  key={label}
+                  aria-disabled="true"
+                  className={cn(
+                    "flex cursor-default items-center gap-2.5 rounded-lg px-2.5 font-medium text-muted-foreground select-none",
+                    mobile ? "min-h-11 py-2.5 text-sm" : "py-1.5 text-[13px]",
+                  )}
+                >
+                  <Icon
+                    className="size-4 shrink-0 text-muted-foreground/75"
+                    aria-hidden="true"
+                  />
+                  {label}
+                  <Badge
+                    variant="neutral"
+                    className="ml-auto h-5 px-1.5 text-[11px] font-medium"
+                  >
+                    Segera
+                  </Badge>
+                </span>
+              );
+            }
+
+            const active =
+              href !== "#" && pathname !== null && pathname.startsWith(href);
+            return (
+              <Link
+                key={label}
+                href={href}
+                onClick={onNavigate}
+                aria-current={active ? "page" : undefined}
+                className={cn(
+                  "group flex items-center gap-2.5 rounded-lg px-2.5 font-medium transition-colors duration-150",
+                  mobile ? "min-h-11 py-2.5 text-sm" : "py-1.5 text-[13px]",
+                  active
+                    ? "bg-sidebar-accent font-semibold text-sidebar-accent-foreground shadow-2xs"
+                    : "text-muted-foreground hover:bg-sidebar-accent/65 hover:text-foreground",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-sidebar",
+                )}
+              >
+                <Icon
+                  className={cn(
+                    "size-4 shrink-0 transition-colors",
+                    active
+                      ? "text-brand"
+                      : "text-muted-foreground/85 group-hover:text-foreground",
+                  )}
+                  aria-hidden="true"
+                />
+                {label}
+              </Link>
+            );
+          })}
+        </div>
+      ))}
     </nav>
   );
 }
 
 function Brand() {
   return (
-    <Link href="/dashboard" className="flex items-center gap-2">
-      <span className="flex size-8 items-center justify-center rounded-md bg-primary text-sm font-bold text-primary-foreground">
-        OB
-      </span>
-      <span className="text-sm font-semibold tracking-tight">OpenBizCRM</span>
+    <Link
+      href="/dashboard"
+      className="group flex items-center gap-2.5 rounded-xl px-1 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar"
+    >
+      <BrandMark size="md" />
+      <div className="flex min-w-0 flex-col">
+        <span className="font-heading text-[15px] leading-tight font-semibold tracking-tight text-foreground">
+          OpenBizCRM
+        </span>
+        <span className="text-[11px] leading-tight text-muted-foreground">
+          Business Suite
+        </span>
+      </div>
     </Link>
   );
 }
@@ -127,29 +246,35 @@ function UserMenu({ user }: { user: ShellUser }) {
       <DropdownMenuTrigger asChild>
         <Button
           variant="ghost"
-          className="size-8 rounded-full p-0"
+          className="size-10 rounded-full p-0 hover:bg-accent sm:h-9 sm:w-auto sm:gap-2 sm:px-1.5 sm:pr-2.5"
           aria-label={`Menu pengguna: ${user.name}`}
         >
-          <Avatar className="size-8">
-            <AvatarFallback className="text-xs font-semibold">
+          <Avatar className="size-8 border border-border sm:size-7">
+            <AvatarFallback className="bg-brand-muted text-xs font-semibold text-brand-muted-foreground sm:text-[11px]">
               {initials || "P"}
             </AvatarFallback>
           </Avatar>
+          <span className="hidden max-w-28 truncate text-[13px] font-medium text-foreground sm:inline">
+            {user.name}
+          </span>
+          <ChevronDown
+            className="hidden size-3.5 text-muted-foreground sm:inline"
+            aria-hidden="true"
+          />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-56">
-        <DropdownMenuLabel className="flex flex-col gap-0.5">
-          <span className="truncate text-sm font-medium">{user.name}</span>
+      <DropdownMenuContent align="end" className="w-60">
+        <DropdownMenuLabel className="flex flex-col gap-0.5 px-2 py-1.5">
+          <span className="truncate text-sm font-semibold text-foreground">
+            {user.name}
+          </span>
           <span className="truncate text-xs font-normal text-muted-foreground">
             {user.email}
           </span>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
-        {/* ponytail: role row removed — the session carries no membership
-            role (internal DB UUID contract, cubic app-shell.tsx:128); render
-            it again once ShellUser can receive a resolved role. */}
-        <DropdownMenuSeparator />
         <DropdownMenuItem
+          variant="destructive"
           disabled={pending}
           onSelect={(event) => {
             event.preventDefault();
@@ -167,20 +292,23 @@ function UserMenu({ user }: { user: ShellUser }) {
 }
 
 function OrgSwitcher({ user }: { user: ShellUser }) {
-  // ponytail: single-org static display — real switcher when multi-org lands.
+  const label =
+    user.organizationName?.trim() ||
+    (user.organizationId
+      ? `Org ${user.organizationId.slice(0, 8)}…`
+      : "Organisasi");
+
   return (
     <div
-      className="flex min-w-0 items-center gap-2 rounded-md border px-3 py-1.5"
-      title={user.organizationId ?? "Tanpa organisasi"}
+      className="flex max-w-[205px] min-w-0 items-center gap-2 rounded-full bg-muted/70 px-3 py-1.5 sm:max-w-[240px]"
+      title={user.organizationName ?? user.organizationId ?? "Tanpa organisasi"}
     >
       <Building2
-        className="size-4 shrink-0 text-muted-foreground"
+        className="size-3.5 shrink-0 text-brand-text"
         aria-hidden="true"
       />
-      <span className="truncate text-sm font-medium">
-        {user.organizationId
-          ? `Org ${user.organizationId.slice(0, 8)}…`
-          : "Organisasi"}
+      <span className="truncate text-xs font-semibold text-foreground">
+        {label}
       </span>
     </div>
   );
@@ -194,63 +322,114 @@ export function AppShell({
   children: React.ReactNode;
 }) {
   const [mobileOpen, setMobileOpen] = React.useState(false);
+  const pathname = usePathname();
+  const activeNav = findActiveNav(pathname);
 
   return (
-    <div className="flex min-h-dvh">
+    <div className="flex min-h-dvh bg-background">
+      {/* AstryX a11y pattern: skip link */}
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:rounded-lg focus:bg-primary focus:px-3.5 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground focus:shadow-elevation-med"
+      >
+        Langsung ke konten utama
+      </a>
+
       {/* Desktop sidebar */}
-      <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col gap-6 overflow-y-auto border-r bg-card p-4 lg:flex">
-        <Brand />
-        <NavLinks />
+      <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col border-r border-sidebar-border bg-sidebar lg:flex">
+        <div className="flex h-14 shrink-0 items-center border-b border-sidebar-border px-4">
+          <Brand />
+        </div>
+        <div className="relative flex-1 overflow-hidden">
+          <div className="h-full overflow-y-auto px-3 pt-3">
+            <NavLinks />
+          </div>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-sidebar to-transparent"
+          />
+        </div>
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="app-shell-header sticky top-0 z-40 flex h-14 items-center gap-3 border-b bg-background/95 px-4 backdrop-blur supports-backdrop-filter:bg-background/75">
+        <header className="app-shell-header sticky top-0 z-40 flex h-14 items-center gap-1.5 border-b border-border bg-background/85 px-3 backdrop-blur-md supports-backdrop-filter:bg-background/75 sm:gap-2.5 sm:px-6">
           {/* Mobile nav */}
           <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
             <SheetTrigger asChild>
               <Button
                 variant="ghost"
                 size="icon"
-                className="lg:hidden"
+                className="rounded-full lg:hidden"
                 aria-label="Buka menu navigasi"
               >
-                <svg
-                  className="size-5"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  aria-hidden="true"
-                >
-                  <path d="M4 6h16M4 12h16M4 18h16" />
-                </svg>
+                <Menu className="size-5" aria-hidden="true" />
               </Button>
             </SheetTrigger>
-            <SheetContent side="left" className="w-64 overflow-y-auto">
-              <SheetHeader>
+            <SheetContent
+              side="left"
+              aria-describedby={undefined}
+              className="flex w-72 flex-col gap-0 bg-sidebar p-0"
+            >
+              <SheetHeader className="shrink-0 border-b border-sidebar-border px-4 py-3.5">
                 <SheetTitle asChild>
                   <div>
                     <Brand />
                   </div>
                 </SheetTitle>
               </SheetHeader>
-              <NavLinks onNavigate={() => setMobileOpen(false)} />
+              <div className="relative flex-1 overflow-hidden">
+                <div className="h-full overflow-y-auto px-3 pt-3">
+                  <NavLinks mobile onNavigate={() => setMobileOpen(false)} />
+                </div>
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-sidebar to-transparent"
+                />
+              </div>
             </SheetContent>
           </Sheet>
 
           <OrgSwitcher user={user} />
-          <CommandPaletteTrigger />
-          <div className="ml-auto">
+
+          {activeNav && (
+            <nav
+              aria-label="Breadcrumb"
+              className="hidden items-center gap-1.5 text-xs text-muted-foreground xl:flex"
+            >
+              <ChevronRight
+                className="size-3.5 text-muted-foreground/60"
+                aria-hidden="true"
+              />
+              <span>{activeNav.group}</span>
+              <ChevronRight
+                className="size-3.5 text-muted-foreground/60"
+                aria-hidden="true"
+              />
+              <span className="font-medium text-foreground" aria-current="page">
+                {activeNav.item.label}
+              </span>
+            </nav>
+          )}
+
+          <div className="ml-auto flex items-center gap-1 sm:gap-2">
+            <CommandPaletteTrigger />
+            <ThemeToggle />
             <UserMenu user={user} />
           </div>
         </header>
 
-        <main className="flex-1 p-4 md:p-6">
-          <div className="mx-auto w-full max-w-6xl">{children}</div>
+        <main
+          id="main-content"
+          tabIndex={-1}
+          // scroll-mt-16: target skip link tidak tertutup header sticky (56px).
+          className="flex-1 scroll-mt-16 px-4 py-5 outline-none sm:px-6 sm:py-6 lg:px-8"
+        >
+          <div className="mx-auto w-full max-w-7xl">{children}</div>
         </main>
       </div>
       <CommandPalette />
     </div>
   );
 }
+
+export { ALL_NAV_ITEMS };

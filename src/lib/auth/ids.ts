@@ -31,6 +31,7 @@
  * callers redirect (pages) or throw (actions).
  */
 import { randomUUID } from "crypto";
+import { cache } from "react";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { organizations, orgMemberships, users } from "@/db/schema";
@@ -166,7 +167,9 @@ async function provision(
   }
 }
 
-export async function resolveSessionIds(
+// Kunci cache-nya objek user dari session.getSession(), yang juga dicache,
+// jadi layout dan halaman (yang masing-masing membaca sesi) berbagi hasil.
+async function resolveSessionIdsOnce(
   user: SessionUser,
 ): Promise<ResolvedIds | null> {
   const dbUser = await getUserByWorkosId(user.id);
@@ -220,4 +223,42 @@ export async function resolveSessionIds(
   if (!membership) return null;
 
   return { userId: dbUser.id, orgId };
+}
+
+// Memo per render; the key is the session user object (see resolveSessionIds).
+const sessionReads = cache(
+  () => new Map<SessionUser, Promise<ResolvedIds | null>>(),
+);
+
+/**
+ * One render = one read: the (app) layout and the page both call this, and
+ * each caller reads the user, the org, then the membership. Outside a render
+ * (server action, worker) the React cache is off: each call gets a new Map,
+ * so the result and its safety are the same as for a plain function.
+ *
+ * Only in-flight reads and successful results are remembered. Null (e.g. the
+ * user is not provisioned yet) and a transient DB error are removed from the
+ * memo, so the next caller in the same render reads again. If they were
+ * remembered too, one transient failure would make the whole render (layout
+ * and page) swallow an error or null that could actually have recovered.
+ */
+export async function resolveSessionIds(
+  user: SessionUser,
+): Promise<ResolvedIds | null> {
+  const reads = sessionReads();
+  let read = reads.get(user);
+  if (!read) {
+    read = resolveSessionIdsOnce(user).then(
+      (ids) => {
+        if (!ids) reads.delete(user);
+        return ids;
+      },
+      (error: unknown) => {
+        reads.delete(user);
+        throw error;
+      },
+    );
+    reads.set(user, read);
+  }
+  return read;
 }

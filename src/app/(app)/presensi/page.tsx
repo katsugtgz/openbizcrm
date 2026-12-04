@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { getEmployeeByUser } from "@/lib/leave/repo";
+import { PageHeader } from "@/components/page-header";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PresensiForm } from "./presensi-form";
@@ -42,6 +43,8 @@ function CalendarSkeleton() {
   );
 }
 
+export const instant = false;
+
 export default async function PresensiPage({
   searchParams,
 }: {
@@ -60,12 +63,11 @@ export default async function PresensiPage({
 
   return (
     <div className="flex flex-col gap-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Presensi</h1>
-        <p className="text-sm text-muted-foreground">
-          Catat kehadiran dengan lokasi kantor atau Wi-Fi kantor.
-        </p>
-      </div>
+      <PageHeader
+        eyebrow="SDM & Tim"
+        title="Presensi"
+        description="Catat kehadiran harian dengan verifikasi lokasi kantor atau Wi-Fi kantor."
+      />
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Card>
           <CardHeader>

@@ -17,8 +17,7 @@ export async function GET(
   request: Request,
   { params }: { params: Promise<{ runId: string }> },
 ) {
-  const { runId } = await params;
-  const user = await session.getSession();
+  const [{ runId }, user] = await Promise.all([params, session.getSession()]);
   if (!user) {
     return Response.redirect(new URL("/login", request.url), 302);
   }

@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { PiggyBank } from "lucide-react";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { hasRole, requireOrgRole } from "@/lib/org-scope";
@@ -22,6 +23,9 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { EmptyState } from "@/components/empty-state";
+import { PageHeader } from "@/components/page-header";
+import { AkuntansiNav } from "../akuntansi-nav";
 import { SetBudgetDialog } from "./set-budget-dialog";
 
 export const metadata = { title: "Anggaran" };
@@ -80,9 +84,11 @@ async function BudgetTable({
       </CardHeader>
       <CardContent>
         {rows.length === 0 ? (
-          <p className="py-6 text-center text-sm text-muted-foreground">
-            Belum ada akun beban.
-          </p>
+          <EmptyState
+            icon={PiggyBank}
+            title="Belum ada akun beban"
+            description="Tambahkan akun beban di Daftar Akun untuk menetapkan target anggaran bulanan."
+          />
         ) : (
           <Table>
             <TableHeader>
@@ -141,7 +147,7 @@ async function BudgetTable({
 }
 
 function TableSkeleton() {
-  return <Skeleton className="h-72 w-full" />;
+  return <Skeleton className="h-72 w-full rounded-2xl" />;
 }
 
 const MONTHS = [
@@ -158,6 +164,8 @@ const MONTHS = [
   "11",
   "12",
 ];
+
+export const instant = false;
 
 export default async function AnggaranPage({
   searchParams,
@@ -177,30 +185,25 @@ export default async function AnggaranPage({
   // Anggaran selalu per bulan — tidak ada mode kumulatif seperti laporan.
   const linkClass = (active: boolean) =>
     active
-      ? "font-semibold underline"
-      : "text-muted-foreground underline-offset-4 hover:underline";
+      ? "inline-flex min-h-9 items-center rounded-full border border-primary bg-primary px-3 py-1 text-xs font-medium text-primary-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background sm:min-h-0"
+      : "inline-flex min-h-9 items-center rounded-full border border-border bg-card px-3 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background sm:min-h-0";
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Anggaran</h1>
-          <p className="text-sm text-muted-foreground">
-            Anggaran vs aktual per akun beban, satu bulan kalender.
-          </p>
-        </div>
-        <Link
-          href="/akuntansi"
-          className="text-sm text-muted-foreground underline-offset-4 hover:underline"
-        >
-          ← Akuntansi
-        </Link>
-      </div>
+      <PageHeader
+        eyebrow="Keuangan · Akuntansi"
+        title="Anggaran"
+        description="Anggaran vs aktual per akun beban, satu bulan kalender."
+      />
+      <AkuntansiNav />
       {/* Filter bulan: pola yang sama dengan /akuntansi/laporan. */}
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span className="text-muted-foreground">Periode:</span>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="mr-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+          Periode
+        </span>
         <Link
           href={`/akuntansi/anggaran?period=${thisMonth}`}
+          aria-current={period === thisMonth ? "true" : undefined}
           className={linkClass(period === thisMonth)}
         >
           Bulan ini ({thisMonth})
@@ -209,6 +212,11 @@ export default async function AnggaranPage({
           <Link
             key={m}
             href={`/akuntansi/anggaran?period=${thisYear}-${m}`}
+            aria-current={
+              period === `${thisYear}-${m}` && period !== thisMonth
+                ? "true"
+                : undefined
+            }
             className={linkClass(period === `${thisYear}-${m}`)}
           >
             {m}

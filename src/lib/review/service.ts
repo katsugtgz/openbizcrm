@@ -842,12 +842,17 @@ export async function createAnnouncement(
   return row;
 }
 
-export async function listAnnouncements(orgId: string) {
-  return db
+export async function listAnnouncements(
+  orgId: string,
+  opts?: { limit?: number },
+) {
+  const query = db
     .select()
     .from(announcements)
     .where(eq(announcements.orgId, orgId))
     .orderBy(desc(announcements.createdAt));
+  // Without a limit: the whole history, as before this option existed.
+  return opts?.limit === undefined ? query : query.limit(opts.limit);
 }
 
 export async function listResponsesForPeriod(orgId: string, periodId: string) {

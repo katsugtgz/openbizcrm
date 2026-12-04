@@ -1,5 +1,22 @@
 import { describe, it, expect } from "vitest";
-import { formatIDR, parseIDRInput } from "./money";
+import { formatIDR, formatIDRTotal, parseIDRInput } from "./money";
+
+describe("formatIDRTotal", () => {
+  it("1500000 => Rp1.500.000 (same text as formatIDR inside the safe range)", () => {
+    expect(formatIDRTotal(1500000)).toBe("Rp1.500.000");
+    expect(formatIDRTotal(-5000000)).toBe("-Rp5.000.000");
+  });
+
+  it("two valid amounts whose sum leaves the safe range => — , not a throw", () => {
+    expect(formatIDR(5_000_000_000_000_000)).toBe("Rp5.000.000.000.000.000");
+    expect(formatIDRTotal(10_000_000_000_000_000)).toBe("—");
+  });
+
+  it("a total that is not a whole number => —", () => {
+    expect(formatIDRTotal(Number.NaN)).toBe("—");
+    expect(formatIDRTotal(1.5)).toBe("—");
+  });
+});
 
 describe("formatIDR", () => {
   it("0 => Rp0", () => {

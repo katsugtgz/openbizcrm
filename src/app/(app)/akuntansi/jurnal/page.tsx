@@ -26,6 +26,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { PageHeader } from "@/components/page-header";
+import { AkuntansiNav } from "../akuntansi-nav";
 import { NewEntryDialog } from "../new-entry-dialog";
 import { PostEntryButton } from "./post-entry-button";
 import { ClosePeriodDialog } from "./close-period-dialog";
@@ -91,9 +93,10 @@ async function Entries({ orgId, userId }: { orgId: string; userId: string }) {
               </div>
               <div className="flex items-center gap-2">
                 <Badge
-                  variant={e.status === "posted" ? "default" : "secondary"}
+                  variant={e.status === "posted" ? "success" : "neutral"}
+                  dot
                 >
-                  {e.status}
+                  {e.status === "posted" ? "Diposting" : "Draf"}
                 </Badge>
                 {e.status === "draft" && <PostEntryButton entryId={e.id} />}
               </div>
@@ -104,7 +107,7 @@ async function Entries({ orgId, userId }: { orgId: string; userId: string }) {
                   <TableRow>
                     <TableHead>Akun</TableHead>
                     <TableHead className="text-right">Debit</TableHead>
-                    <TableHead className="text-right">Credit</TableHead>
+                    <TableHead className="text-right">Kredit</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -132,8 +135,10 @@ async function Entries({ orgId, userId }: { orgId: string; userId: string }) {
 }
 
 function EntriesSkeleton() {
-  return <Skeleton className="h-72 w-full" />;
+  return <Skeleton className="h-72 w-full rounded-2xl" />;
 }
+
+export const instant = false;
 
 export default async function JurnalPage() {
   const user = await session.getSession();
@@ -144,22 +149,22 @@ export default async function JurnalPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Jurnal</h1>
-          <p className="text-sm text-muted-foreground">
-            Entri double-entry: draft dulu, posting untuk efek saldo.
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Suspense fallback={null}>
-            <ClosePeriodGate orgId={orgId} userId={userId} />
-          </Suspense>
-          <Suspense fallback={null}>
-            <NewEntryGate orgId={orgId} userId={userId} />
-          </Suspense>
-        </div>
-      </div>
+      <PageHeader
+        eyebrow="Keuangan · Akuntansi"
+        title="Jurnal"
+        description="Entri double-entry: draf dulu, posting untuk efek saldo."
+        actions={
+          <>
+            <Suspense fallback={null}>
+              <ClosePeriodGate orgId={orgId} userId={userId} />
+            </Suspense>
+            <Suspense fallback={null}>
+              <NewEntryGate orgId={orgId} userId={userId} />
+            </Suspense>
+          </>
+        }
+      />
+      <AkuntansiNav />
       <Suspense fallback={<EntriesSkeleton />}>
         <Entries orgId={orgId} userId={userId} />
       </Suspense>
@@ -190,6 +195,7 @@ async function NewEntryGate({
 }) {
   await requireOrgRole(userId, orgId, "member");
   const accounts = await listAccounts(orgId);
+  const today = jakartaDateISO(new Date());
   return (
     <NewEntryDialog
       accounts={accounts.map((a) => ({
@@ -197,7 +203,7 @@ async function NewEntryGate({
         code: a.code,
         name: a.name,
       }))}
-      defaultDate={jakartaDateISO(new Date())}
+      defaultDate={today}
     />
   );
 }

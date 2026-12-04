@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import {
   createCompanyAction,
   createContactAction,
@@ -335,6 +336,7 @@ export function NewContactDialog({
       const result = await createContactAction(formData);
       if (result.ok) {
         setOpen(false);
+        setCompanyId("");
         toast.success("Kontak ditambahkan.");
       } else {
         toast.error(result.error ?? "Gagal.");
@@ -342,8 +344,18 @@ export function NewContactDialog({
     });
   }
 
+  // Perusahaan dipilih lewat state React, jadi tidak ikut terhapus saat isi
+  // dialog dilepas tutup. Batal, X, Escape dan klik luar lewat jalur yang sama
+  // supaya pilihan lama tidak muncul lagi saat dialog dibuka ulang; selama
+  // penyimpanan masih berjalan pilihan dipertahankan, supaya draf tetap ada
+  // kalau gagal.
+  function handleOpenChange(next: boolean) {
+    setOpen(next);
+    if (!next && !pending) setCompanyId("");
+  }
+
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
         <Button variant="outline">Kontak Baru</Button>
       </DialogTrigger>
@@ -353,9 +365,9 @@ export function NewContactDialog({
             <DialogTitle>Kontak Baru</DialogTitle>
           </DialogHeader>
           <div className="space-y-2">
-            <Label>Perusahaan</Label>
-            <select
-              className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm"
+            <Label htmlFor="contact-company">Perusahaan</Label>
+            <NativeSelect
+              id="contact-company"
               value={companyId}
               onChange={(e) => setCompanyId(e.target.value)}
               aria-label="Perusahaan kontak"
@@ -366,7 +378,7 @@ export function NewContactDialog({
                   {c.name}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </div>
           <div className="space-y-2">
             <Label htmlFor="contact-name">Nama</Label>
@@ -404,7 +416,7 @@ export function NewContactDialog({
             <Button
               type="button"
               variant="outline"
-              onClick={() => setOpen(false)}
+              onClick={() => handleOpenChange(false)}
             >
               Batal
             </Button>

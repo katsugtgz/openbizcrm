@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { useTransition } from "react";
+import { useState, useTransition } from "react";
+import { Plus } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,7 +17,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { addProductAction } from "./actions";
 
-export function AddProductDialog() {
+export function AddProductDialog({
+  label = "Produk Baru",
+  variant = "default",
+}: {
+  label?: string;
+  variant?: "default" | "outline";
+} = {}) {
   const [open, setOpen] = useState(false);
   const [pending, startTransition] = useTransition();
 
@@ -38,7 +44,10 @@ export function AddProductDialog() {
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button size="sm">Produk Baru</Button>
+        <Button size="sm" variant={variant}>
+          <Plus className="size-3.5" aria-hidden="true" />
+          {label}
+        </Button>
       </DialogTrigger>
       <DialogContent>
         <form onSubmit={submit} className="space-y-4">

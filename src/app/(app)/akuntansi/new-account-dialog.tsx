@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { useTransition } from "react";
+import { useState, useTransition } from "react";
+import { Plus } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { createAccountAction } from "./actions";
 
 const TYPES = [
@@ -49,6 +50,7 @@ export function NewAccountDialog() {
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <Button variant="outline" size="sm">
+          <Plus className="size-3.5" aria-hidden="true" />
           Akun Baru
         </Button>
       </DialogTrigger>
@@ -73,20 +75,19 @@ export function NewAccountDialog() {
             </div>
             <div className="space-y-2">
               <Label htmlFor="account-type">Tipe</Label>
-              <select
+              <NativeSelect
                 id="account-type"
                 name="type"
                 required
                 aria-label="Tipe akun"
                 defaultValue="asset"
-                className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
               >
                 {TYPES.map((t) => (
                   <option key={t.value} value={t.value}>
                     {t.label}
                   </option>
                 ))}
-              </select>
+              </NativeSelect>
             </div>
           </div>
           <div className="space-y-2">

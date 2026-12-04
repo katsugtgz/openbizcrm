@@ -4,6 +4,8 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   closeDealAction,
   deleteDealAction,
@@ -78,7 +80,8 @@ export function DealActions({
         <>
           <Button
             size="sm"
-            className="bg-green-600 hover:bg-green-700"
+            variant="outline"
+            className="border-status-success-border bg-status-success-bg text-status-success-fg hover:bg-status-success-bg hover:text-status-success-fg hover:brightness-95 dark:hover:brightness-110"
             disabled={pending}
             onClick={() => close("won")}
           >
@@ -118,43 +121,45 @@ export function EditDealForm({
       }}
     >
       <input type="hidden" name="id" value={deal.id} />
-      <div className="min-w-40 flex-1">
-        <label
+      <div className="min-w-40 flex-1 space-y-1">
+        <Label
           htmlFor="edit-deal-title"
           className="text-xs text-muted-foreground"
         >
           Judul
-        </label>
-        <input
+        </Label>
+        <Input
           id="edit-deal-title"
           name="title"
           required
           defaultValue={deal.title}
-          className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm"
         />
       </div>
-      <div className="w-36">
-        <label
+      <div className="w-36 space-y-1">
+        <Label
           htmlFor="edit-deal-value"
           className="text-xs text-muted-foreground"
         >
           Nilai (Rp)
-        </label>
-        <input
+        </Label>
+        <Input
           id="edit-deal-value"
           name="value"
           inputMode="numeric"
           required
           defaultValue={String(deal.value)}
-          className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm"
+          className="tabular-nums"
         />
       </div>
-      <div className="w-44">
-        <label htmlFor="edit-deal-contact" className="text-xs text-muted-foreground">
+      <div className="w-44 space-y-1">
+        <Label
+          htmlFor="edit-deal-contact"
+          className="text-xs text-muted-foreground"
+        >
           Kontak
-        </label>
+        </Label>
         <Select name="contactId" defaultValue={deal.contactId ?? ""}>
-          <SelectTrigger id="edit-deal-contact">
+          <SelectTrigger id="edit-deal-contact" className="w-full">
             <SelectValue placeholder="Tanpa kontak" />
           </SelectTrigger>
           <SelectContent>
@@ -166,7 +171,7 @@ export function EditDealForm({
           </SelectContent>
         </Select>
       </div>
-      <Button type="submit" size="sm" disabled={pending}>
+      <Button type="submit" disabled={pending}>
         {pending ? "Menyimpan..." : "Simpan"}
       </Button>
     </form>
@@ -239,7 +244,7 @@ export function ActivityForm({ dealId }: { dealId: string }) {
       <input type="hidden" name="dealId" value={dealId} />
       <div className="w-32">
         <Select name="type" defaultValue="note">
-          <SelectTrigger aria-label="Jenis aktivitas">
+          <SelectTrigger aria-label="Jenis aktivitas" className="w-full">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -250,13 +255,14 @@ export function ActivityForm({ dealId }: { dealId: string }) {
           </SelectContent>
         </Select>
       </div>
-      <input
+      <Input
         name="content"
         required
+        aria-label="Isi aktivitas"
         placeholder="Tulis aktivitas..."
-        className="flex-1 rounded-md border border-input bg-transparent px-3 py-2 text-sm"
+        className="flex-1"
       />
-      <Button type="submit" size="sm" disabled={pending}>
+      <Button type="submit" disabled={pending}>
         {pending ? "Menyimpan..." : "Tambah"}
       </Button>
     </form>

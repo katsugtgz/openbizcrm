@@ -4,8 +4,10 @@ import { useState } from "react";
 import { useTransition } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
 import { submitPublicResponseAction } from "@/app/(app)/penilaian/actions";
 import type { ReviewFormField } from "@/db/schema";
@@ -56,7 +58,7 @@ export function PublicSubmit({
 
   if (done) {
     return (
-      <p className="rounded-md border border-green-200 bg-green-50 p-4 text-sm text-green-800">
+      <p className="rounded-xl border border-status-success-border bg-status-success-bg p-4 text-sm text-status-success-fg">
         Terima kasih, penilaian Anda sudah diterima.
       </p>
     );
@@ -67,22 +69,20 @@ export function PublicSubmit({
       {fields.map((f) => (
         <div key={f.key} className="space-y-2">
           {f.type === "checkbox" ? (
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
+            <label className="flex cursor-pointer items-center gap-2.5 text-sm">
+              <Checkbox
                 name={f.key}
                 required={f.required}
                 aria-label={f.label}
-                className="h-4 w-4"
               />
               {f.label}
-              {f.required && <span className="text-red-600">*</span>}
+              {f.required && <span className="text-destructive">*</span>}
             </label>
           ) : (
             <>
               <Label htmlFor={`pub-${f.key}`}>
                 {f.label}
-                {f.required && <span className="text-red-600"> *</span>}
+                {f.required && <span className="text-destructive"> *</span>}
               </Label>
               {f.type === "textarea" && (
                 <Textarea
@@ -114,12 +114,11 @@ export function PublicSubmit({
                 />
               )}
               {f.type === "select" && (
-                <select
+                <NativeSelect
                   id={`pub-${f.key}`}
                   name={f.key}
                   required={f.required}
                   aria-label={f.label}
-                  className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
                 >
                   <option value="">— Pilih —</option>
                   {(f.options ?? []).map((o) => (
@@ -127,7 +126,7 @@ export function PublicSubmit({
                       {o}
                     </option>
                   ))}
-                </select>
+                </NativeSelect>
               )}
             </>
           )}

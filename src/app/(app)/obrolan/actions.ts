@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { chatMessages, chatVoiceNotes } from "@/db/schema";
+import { chatMessages, chatVoiceNotes, type DriveFile } from "@/db/schema";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import {
@@ -23,7 +23,7 @@ import {
   confirmUpload,
   presignUpload,
 } from "@/lib/drive/service";
-import { requireOrgRole } from "@/lib/org-scope";
+import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
 import {
   VoiceValidationError,
@@ -37,6 +37,11 @@ export interface ActionResult {
   ok: boolean;
   error?: string;
   message?: string;
+  /**
+   * true when the voice note upload no longer exists on the server: the
+   * fileId the client holds is dead, the next Kirim must presign + re-upload.
+   */
+  reupload?: boolean;
   /** Presigned PUT voice note saat presign berhasil (pola cloud). */
   uploadUrl?: string;
   fileId?: string;
@@ -178,7 +183,21 @@ export async function sendVoiceNoteAction(
     await requireMember(conversationId, userId);
 
     // Verifikasi objek + flip confirmed (gagal = DriveError/ConfigError).
-    const file = await confirmUpload(userId, orgId, fileId);
+    let file: DriveFile;
+    try {
+      file = await confirmUpload(userId, orgId, fileId);
+    } catch (error) {
+      // The reservation is gone (cleaned up because it expired, or because
+      // the object size differs): the reupload signal makes the client
+      // presign + upload again on the next Kirim. Without this the client
+      // uses a dead fileId on every Kirim. Failing here happens before the
+      // message transaction, so this attempt has stored nothing for its
+      // client key.
+      if (error instanceof NotFoundError || error instanceof DriveError) {
+        return { ok: false, error: error.message, reupload: true };
+      }
+      throw error;
+    }
     // Lampirkan hanya berkas milik pengirim (cegah comot fileId orang).
     if (file.uploadedBy !== userId) {
       throw new VoiceValidationError("Berkas audio tidak valid.");

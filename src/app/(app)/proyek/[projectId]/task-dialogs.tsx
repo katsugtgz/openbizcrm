@@ -32,12 +32,18 @@ export function NewTaskDialog({ projectId }: { projectId: string }) {
   const [priority, setPriority] = useState("medium");
   const [pending, startTransition] = useTransition();
 
-  function submit(formData: FormData) {
-    if (priority) formData.set("priority", priority);
+  // onSubmit + preventDefault (bukan form action): React 19 me-reset input
+  // tak terkontrol setelah action selesai, termasuk saat gagal — Judul dan
+  // Tenggat yang diketik pengguna akan hilang. Sama dengan NewProjectDialog.
+  function submit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const formData = new FormData(e.currentTarget);
+    formData.set("priority", priority);
     startTransition(async () => {
       const result = await createTaskAction(formData);
       if (result.ok) {
         setOpen(false);
+        setPriority("medium");
         toast.success("Task dibuat.");
       } else {
         toast.error(result.error ?? "Gagal.");
@@ -45,13 +51,23 @@ export function NewTaskDialog({ projectId }: { projectId: string }) {
     });
   }
 
+  // Prioritas dipilih lewat state React, jadi tidak ikut terhapus saat isi
+  // dialog dilepas tutup. Batal, X, Escape dan klik luar lewat jalur yang sama
+  // supaya pilihan lama tidak muncul lagi saat dialog dibuka ulang; selama
+  // penyimpanan masih berjalan pilihan dipertahankan, supaya draf tetap ada
+  // kalau gagal.
+  function handleOpenChange(next: boolean) {
+    setOpen(next);
+    if (!next && !pending) setPriority("medium");
+  }
+
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
         <Button size="sm">Task Baru</Button>
       </DialogTrigger>
       <DialogContent>
-        <form action={submit} className="space-y-4">
+        <form onSubmit={submit} className="space-y-4">
           <DialogHeader>
             <DialogTitle>Task Baru</DialogTitle>
           </DialogHeader>
@@ -67,16 +83,16 @@ export function NewTaskDialog({ projectId }: { projectId: string }) {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-2">
-              <Label>Prioritas</Label>
+              <Label htmlFor="task-priority">Prioritas</Label>
               <Select value={priority} onValueChange={setPriority}>
-                <SelectTrigger className="w-full">
+                <SelectTrigger id="task-priority" className="w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="low">Rendah</SelectItem>
                   <SelectItem value="medium">Sedang</SelectItem>
                   <SelectItem value="high">Tinggi</SelectItem>
-                  <SelectItem value="urgent">Urgent</SelectItem>
+                  <SelectItem value="urgent">Mendesak</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -89,7 +105,7 @@ export function NewTaskDialog({ projectId }: { projectId: string }) {
             <Button
               type="button"
               variant="outline"
-              onClick={() => setOpen(false)}
+              onClick={() => handleOpenChange(false)}
             >
               Batal
             </Button>
@@ -132,7 +148,10 @@ export function GenerateTodayButton({
       <div className="flex items-end gap-2">
         <div className="w-56">
           <Select value={target} onValueChange={setTarget}>
-            <SelectTrigger aria-label="Proyek tujuan generate">
+            <SelectTrigger
+              aria-label="Proyek tujuan generate"
+              className="w-full"
+            >
               <SelectValue placeholder="Pilih proyek" />
             </SelectTrigger>
             <SelectContent>
@@ -184,16 +203,16 @@ export function TemplateForm() {
         />
       </div>
       <div className="w-36">
-        <Label>Prioritas</Label>
+        <Label htmlFor="template-priority">Prioritas</Label>
         <Select value={priority} onValueChange={setPriority}>
-          <SelectTrigger className="mt-1 w-full">
+          <SelectTrigger id="template-priority" className="mt-1 w-full">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="low">Rendah</SelectItem>
             <SelectItem value="medium">Sedang</SelectItem>
             <SelectItem value="high">Tinggi</SelectItem>
-            <SelectItem value="urgent">Urgent</SelectItem>
+            <SelectItem value="urgent">Mendesak</SelectItem>
           </SelectContent>
         </Select>
       </div>
@@ -217,7 +236,7 @@ export function DeleteTemplateButton({ templateId }: { templateId: string }) {
     <Button
       variant="ghost"
       size="sm"
-      className="text-red-600"
+      className="text-destructive hover:text-destructive"
       onClick={remove}
       disabled={pending}
     >

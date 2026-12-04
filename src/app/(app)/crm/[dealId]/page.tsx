@@ -31,16 +31,16 @@ const TYPE_LABEL: Record<string, string> = {
   note: "Catatan",
 };
 
-const STATUS_BADGE: Record<string, string> = {
-  open: "bg-yellow-100 text-yellow-800",
-  won: "bg-green-100 text-green-800",
-  lost: "bg-red-100 text-red-800",
+const STATUS_VARIANT: Record<string, "warning" | "success" | "destructive"> = {
+  open: "warning",
+  won: "success",
+  lost: "destructive",
 };
 
 const STATUS_LABEL: Record<string, string> = {
   open: "Terbuka",
-  won: "Won",
-  lost: "Lost",
+  won: "Menang",
+  lost: "Kalah",
 };
 
 const HISTORY_LABEL: Record<string, string> = {
@@ -52,13 +52,14 @@ const HISTORY_LABEL: Record<string, string> = {
   "crm.deal.quotation_status": "Quotation",
 };
 
+export const instant = false;
+
 export default async function DealDetailPage({
   params,
 }: {
   params: Promise<{ dealId: string }>;
 }) {
-  const { dealId } = await params;
-  const user = await session.getSession();
+  const [{ dealId }, user] = await Promise.all([params, session.getSession()]);
   if (!user) redirect("/login");
   // WorkOS session IDs -> internal UUIDs before the org-scoped reads.
   const ids = await resolveSessionIds(user);
@@ -84,7 +85,7 @@ export default async function DealDetailPage({
             <h1 className="text-2xl font-semibold tracking-tight">
               {deal.title}
             </h1>
-            <Badge className={STATUS_BADGE[deal.status] ?? ""}>
+            <Badge variant={STATUS_VARIANT[deal.status] ?? "neutral"} dot>
               {STATUS_LABEL[deal.status] ?? deal.status}
             </Badge>
           </div>
@@ -113,7 +114,7 @@ export default async function DealDetailPage({
             status={deal.status}
           />
           <p className="text-xs text-muted-foreground">
-            Transisi quotation: Draft → Terkirim → Diterima/Ditolak.
+            Transisi quotation: Draf → Terkirim → Diterima/Ditolak.
           </p>
           {deal.status === "open" && (
             <>

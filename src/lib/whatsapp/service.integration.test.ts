@@ -1,6 +1,6 @@
 import "dotenv/config";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 // DB-touching modules load ONLY when RUN_DB_TESTS=1 (lazy-import pattern).
 type WaSvc = typeof import("@/lib/whatsapp/service");
@@ -57,6 +57,23 @@ describe("whatsapp service integration", () => {
     return { userId: owner.id, orgId: org.id };
   }
 
+  async function connectSession(o: { userId: string; orgId: string }) {
+    await wa.transitionWhatsappSession(o.userId, o.orgId, "qr");
+    await wa.transitionWhatsappSession(o.userId, o.orgId, "connecting");
+    await wa.transitionWhatsappSession(o.userId, o.orgId, "connected");
+  }
+
+  /** Number of distinct created_at values in the org's queue. */
+  async function distinctCreatedAt(orgId: string): Promise<number> {
+    const [row] = await db
+      .select({
+        n: sql<number>`count(distinct ${schema.whatsappOutbox.createdAt})`,
+      })
+      .from(schema.whatsappOutbox)
+      .where(eq(schema.whatsappOutbox.orgId, orgId));
+    return Number(row?.n ?? 0);
+  }
+
   itDb(
     "transisi sesi sah; lompatan invalid ditolak; enqueue butuh connected; FIFO; resolve idempoten; org isolation",
     async () => {
@@ -72,7 +89,7 @@ describe("whatsapp service integration", () => {
       // lompatan qr -> connected invalid
       await expect(
         wa.transitionWhatsappSession(o.userId, o.orgId, "connected"),
-      ).rejects.toThrow();
+      ).rejects.toThrow(wa.InvalidWhatsappTransitionError);
 
       // qr -> connecting -> connected
       await wa.transitionWhatsappSession(o.userId, o.orgId, "connecting");
@@ -185,4 +202,106 @@ describe("whatsapp service integration", () => {
       }),
     ).rejects.toThrow("belum tersambung");
   });
+
+  itDb(
+    "enqueueWhatsappBatch: FIFO utuh (single, batch, single), createdAt berbeda tiap baris, satu audit",
+    async () => {
+      const o = await makeOrg();
+      await connectSession(o);
+      await wa.enqueueWhatsappMessage(o.userId, o.orgId, {
+        phone: "+6289000",
+        message: "sebelum batch",
+      });
+      // 500 = BLAST_MAX_RECIPIENTS: the largest batch that can get in.
+      const phones = Array.from(
+        { length: 500 },
+        (_, i) => `+628${String(i).padStart(4, "0")}`,
+      );
+      const batch = await wa.enqueueWhatsappBatch(
+        o.userId,
+        o.orgId,
+        phones.map((phone, i) => ({ phone, message: `blast ${i}` })),
+        { action: "whatsapp.batch.test", metadata: { count: 500 } },
+      );
+      await wa.enqueueWhatsappMessage(o.userId, o.orgId, {
+        phone: "+6289999",
+        message: "sesudah batch",
+      });
+
+      // The result follows the order of items and all are queued.
+      expect(batch.map((r) => r.phone)).toEqual(phones);
+      expect(batch.every((r) => r.status === "queued")).toBe(true);
+
+      // Worker send order (listQueuedOutbox: ORDER BY created_at). Single
+      // entries that came in before/after the batch do not slip into the
+      // middle of the batch: the batch timestamps must not stretch far into
+      // the future.
+      const queued = await wa.listQueuedOutbox(o.orgId, 502);
+      expect(queued.map((q) => q.message)).toEqual([
+        "sebelum batch",
+        ...batch.map((r) => r.message),
+        "sesudah batch",
+      ]);
+      // With equal timestamps ORDER BY created_at is undetermined, so the
+      // batch order must be guaranteed by a distinct created_at value per
+      // row.
+      expect(await distinctCreatedAt(o.orgId)).toBe(502);
+
+      // One audit row for the whole batch.
+      const auditRepo = await import("@/lib/repos/audit-repo");
+      const logs = await auditRepo.listAuditLogs(o.userId, o.orgId);
+      expect(
+        logs
+          .filter((l) => l.action === "whatsapp.batch.test")
+          .map((l) => [l.entity, l.entityId, l.metadata]),
+      ).toEqual([["whatsapp_outbox", null, { count: 500 }]]);
+    },
+  );
+
+  itDb(
+    "enqueueWhatsappBatch atomik: item tidak valid / sesi belum connected / audit gagal => tidak ada baris masuk",
+    async () => {
+      const o = await makeOrg();
+      const items = [
+        { phone: "+6280001", message: "blast 1" },
+        { phone: "+6280002", message: "blast 2" },
+      ];
+      const audit = { action: "whatsapp.batch.test", metadata: {} };
+
+      // An empty batch is rejected.
+      await expect(
+        wa.enqueueWhatsappBatch(o.userId, o.orgId, [], audit),
+      ).rejects.toThrow("kosong");
+
+      // Session not connected yet: the whole batch is rejected.
+      await expect(
+        wa.enqueueWhatsappBatch(o.userId, o.orgId, items, audit),
+      ).rejects.toThrow("belum tersambung");
+      expect(await wa.listQueuedOutbox(o.orgId)).toHaveLength(0);
+
+      await connectSession(o);
+
+      // One invalid item: the valid items before it do not get in either.
+      await expect(
+        wa.enqueueWhatsappBatch(
+          o.userId,
+          o.orgId,
+          [items[0]!, { phone: "  ", message: "blast 2" }],
+          audit,
+        ),
+      ).rejects.toThrow("wajib diisi (kiriman ke-2)");
+      expect(await wa.listQueuedOutbox(o.orgId)).toHaveLength(0);
+
+      // Audit fails AFTER the outbox insert: the insert is rolled back too.
+      const unserializable: Record<string, unknown> = {};
+      unserializable.self = unserializable;
+      await expect(
+        wa.enqueueWhatsappBatch(o.userId, o.orgId, items, {
+          action: "whatsapp.batch.test",
+          metadata: unserializable,
+        }),
+      ).rejects.toThrow(/circular/i);
+      expect(await wa.listQueuedOutbox(o.orgId)).toHaveLength(0);
+    },
+  );
 });

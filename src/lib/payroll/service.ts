@@ -66,7 +66,10 @@ async function unpaidLeaveDaysByEmployee(
     .from(leaveRequests)
     .innerJoin(
       approvalRequests,
-      eq(approvalRequests.id, leaveRequests.approvalId),
+      and(
+        eq(approvalRequests.id, leaveRequests.approvalId),
+        eq(approvalRequests.organizationId, orgId),
+      ),
     )
     .where(
       and(
@@ -209,6 +212,14 @@ export function throwIfPayrollRace(
   throw error;
 }
 
+// A statement binds a limited number of parameters: Postgres takes at most
+// 65,535 and postgres.js, the local driver, refuses 65,534 or more. One slip
+// binds five (org_id, run_id, employee_id, breakdown, net_amount), so one
+// statement for 13,108 employees is refused and the whole run rolls back.
+// 1,000 slips bind 5,000 parameters, with room for new columns; same size as
+// the audit batch in recordAuditBatch.
+const SLIPS_PER_INSERT = 1000;
+
 export async function runPayroll(
   userId: string,
   orgId: string,
@@ -249,8 +260,11 @@ export async function runPayroll(
   // Sumber staff bersama preview (cubic pr10 hrm:184): TANPA cap —
   // run membayar semua, preview harus menghitung semua.
   const staff = await listEmployeesForPayroll(orgId);
-  const selected = period.employeeIds
-    ? staff.filter((e) => period.employeeIds!.includes(e.id))
+  // Set sekali di luar filter: employeeIds stabil selama loop dan has =
+  // includes (SameValueZero); urutan hasil tetap urutan roster.
+  const selectedIds = period.employeeIds && new Set(period.employeeIds);
+  const selected = selectedIds
+    ? staff.filter((e) => selectedIds.has(e.id))
     : staff.filter((e) => e.status === "active");
   if (selected.length === 0) {
     throw new PayrollError(
@@ -261,9 +275,9 @@ export async function runPayroll(
 
   const unpaid = await unpaidLeaveDaysByEmployee(orgId, year, month);
 
-  // Atomik: insert run + seluruh slip + audit dalam satu transaksi —
-  // crash di tengah loop me-rollback semuanya sehingga retry tidak
-  // terblokir DUPLICATE_PERIOD oleh run parsial.
+  // Atomic: insert run + every slip + audit in one transaction. A crash
+  // mid-transaction rolls everything back, so a retry is not blocked by
+  // DUPLICATE_PERIOD from a partial run.
   const result = await db.transaction(async (tx) => {
     let run!: PayrollRun;
     try {
@@ -277,22 +291,30 @@ export async function runPayroll(
     // TS: run pasti terisi (insert gagal selalu melempar).
     const payrollRun: PayrollRun = run;
 
-    const rows: RunPayrollResult["payslips"] = [];
-    for (const emp of selected) {
+    // Compute every slip in memory first, then insert multiple rows per
+    // SLIPS_PER_INSERT slips instead of one INSERT ... RETURNING per employee
+    // (N round trips) inside the tx.
+    // net_amount = breakdown.net (integer rupiah), so the stored value does
+    // not need to be read back.
+    const rows: RunPayrollResult["payslips"] = selected.map((emp) => {
       const breakdown = computePayslip(
         buildPayslipInput(emp, unpaid.get(emp.id) ?? 0, year, month),
       );
-      const [slip] = await tx
-        .insert(payslips)
-        .values({
-          orgId,
-          runId: payrollRun.id,
-          employeeId: emp.id,
-          breakdown,
-          netAmount: breakdown.net,
-        })
-        .returning();
-      rows.push({ employeeId: emp.id, breakdown, net: slip.netAmount });
+      return { employeeId: emp.id, breakdown, net: breakdown.net };
+    });
+    for (let at = 0; at < rows.length; at += SLIPS_PER_INSERT) {
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- one transaction, one connection: the batches run one after another
+      await tx.insert(payslips).values(
+        rows
+          .slice(at, at + SLIPS_PER_INSERT)
+          .map(({ employeeId, breakdown }) => ({
+            orgId,
+            runId: payrollRun.id,
+            employeeId,
+            breakdown,
+            netAmount: breakdown.net,
+          })),
+      );
     }
 
     await recordAudit(
@@ -381,13 +403,16 @@ export async function exportBankTransfer(
   runId: string,
 ): Promise<string> {
   await requireOrgRole(userId, orgId, "admin");
-  const rows = await db
-    .select({ slip: payslips, emp: employees })
-    .from(payslips)
-    .innerJoin(employees, eq(employees.id, payslips.employeeId))
-    .where(and(eq(payslips.orgId, orgId), eq(payslips.runId, runId)))
-    .orderBy(employees.name);
-  const run = await getRun(userId, orgId, runId);
+  // Dua baca bebas di pool (bukan tx): slip run ini dan run-nya sendiri.
+  const [rows, run] = await Promise.all([
+    db
+      .select({ slip: payslips, emp: employees })
+      .from(payslips)
+      .innerJoin(employees, eq(employees.id, payslips.employeeId))
+      .where(and(eq(payslips.orgId, orgId), eq(payslips.runId, runId)))
+      .orderBy(employees.name),
+    getRun(userId, orgId, runId),
+  ]);
   const ym = `${run.year}${String(run.month).padStart(2, "0")}`;
   const lines = ["bank,rekening,nama,jumlah,berita"];
   for (const { slip, emp } of rows) {

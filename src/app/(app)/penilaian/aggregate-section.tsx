@@ -27,8 +27,10 @@ export async function AggregateSection({
 }) {
   // Agregat penilaian sensitif (rating antar-orang): admin+ saja.
   await requireOrgRole(userId, orgId, "admin");
-  const periods = await listPeriods(orgId);
-  const members = await listMembers(userId, orgId);
+  const [periods, members] = await Promise.all([
+    listPeriods(orgId),
+    listMembers(userId, orgId),
+  ]);
   const nameById = new Map(
     members.map((m) => [m.user.id, m.user.name ?? m.user.email]),
   );
@@ -40,6 +42,10 @@ export async function AggregateSection({
   );
 
   const active = periods.filter((p) => p.status !== "draft");
+  // Respons tiap periode dibaca sekaligus (bacaan independen) sebelum render.
+  const responses = await Promise.all(
+    active.map((p) => listResponsesForPeriod(orgId, p.id)),
+  );
   return (
     <Card>
       <CardHeader>
@@ -54,8 +60,8 @@ export async function AggregateSection({
             Belum ada periode penilaian.
           </p>
         )}
-        {active.map(async (p) => {
-          const rows = await listResponsesForPeriod(orgId, p.id);
+        {active.map((p, i) => {
+          const rows = responses[i];
           const agg: Map<string, Agg360Entry> = aggregate360(
             rows.map((r) => ({
               revieweeUserId: r.assignment.revieweeUserId,

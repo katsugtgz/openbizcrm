@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useFormStatus } from "react-dom";
 import { formatIDR, parseIDRInput } from "@/lib/money";
+import { formatTaxStatus } from "@/lib/hrm/tax-status";
 import type { Employee } from "@/lib/repos/hrm-repo";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,8 +13,10 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 
 const TAX_STATUSES = ["TK0", "TK1", "TK2", "TK3", "KI0", "KI1", "KI2", "KI3"];
 
@@ -24,6 +27,57 @@ function SubmitButton({ label }: { label: string }) {
       {pending ? "Menyimpan…" : label}
     </Button>
   );
+}
+
+/**
+ * Opsi tautan akun user (cubic pr10 payslip:73). Tautan lama ke user yang
+ * sudah keluar org tetap ditawarkan agar tak terlepas diam-diam.
+ */
+function LinkedUserField({
+  employee,
+  members,
+}: {
+  employee?: Employee;
+  members: { id: string; name: string | null; email: string }[];
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      <Label htmlFor="linkedUserId">Akun User Tertaut</Label>
+      <NativeSelect
+        id="linkedUserId"
+        name="linkedUserId"
+        defaultValue={employee?.userId ?? ""}
+      >
+        <option value="">— Tanpa tautan —</option>
+        {employee?.userId && !members.some((m) => m.id === employee.userId) && (
+          <option value={employee.userId}>
+            Tautan lama (user keluar org) — dipertahankan bila tak diubah
+          </option>
+        )}
+        {members.map((m) => (
+          <option key={m.id} value={m.id}>
+            {m.name ?? m.email} ({m.email})
+          </option>
+        ))}
+      </NativeSelect>
+      <p className="text-xs text-muted-foreground">
+        Tautkan ke akun login karyawan agar ia bisa melihat slip gajinya
+        sendiri.
+      </p>
+    </div>
+  );
+}
+
+/**
+ * Nilai gaji dari ketikan: digit saja. Parse gagal (mis. di atas
+ * Number.MAX_SAFE_INTEGER) mengosongkan input, bukan mengirim angka tak aman.
+ */
+function parseSalaryInput(value: string): string {
+  try {
+    return String(parseIDRInput(value.replace(/\D/g, "") || "0"));
+  } catch {
+    return "";
+  }
 }
 
 /**
@@ -43,14 +97,6 @@ export function EmployeeForm({
     employee ? String(employee.baseSalary) : "",
   );
   const salaryDisplay = salary ? formatIDR(Number(salary)) : "";
-
-  function onSalaryChange(value: string) {
-    try {
-      setSalary(String(parseIDRInput(value.replace(/\D/g, "") || "0")));
-    } catch {
-      setSalary("");
-    }
-  }
 
   return (
     <Card>
@@ -88,31 +134,29 @@ export function EmployeeForm({
             </div>
             <div className="flex flex-col gap-2">
               <Label htmlFor="status">Status</Label>
-              <select
+              <NativeSelect
                 id="status"
                 name="status"
                 defaultValue={employee?.status ?? "active"}
-                className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs"
               >
                 <option value="active">Aktif</option>
                 <option value="resigned">Resign</option>
-                <option value="suspended">Suspended</option>
-              </select>
+                <option value="suspended">Ditangguhkan</option>
+              </NativeSelect>
             </div>
             <div className="flex flex-col gap-2">
               <Label htmlFor="taxStatus">Status Pajak (TER)</Label>
-              <select
+              <NativeSelect
                 id="taxStatus"
                 name="taxStatus"
                 defaultValue={employee?.taxStatus ?? "TK0"}
-                className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs"
               >
                 {TAX_STATUSES.map((t) => (
                   <option key={t} value={t}>
-                    {t}
+                    {formatTaxStatus(t)}
                   </option>
                 ))}
-              </select>
+              </NativeSelect>
             </div>
             <div className="flex flex-col gap-2">
               <Label htmlFor="baseSalary">Gaji Pokok (Rp/bulan)</Label>
@@ -122,7 +166,7 @@ export function EmployeeForm({
                 required
                 inputMode="numeric"
                 value={salary}
-                onChange={(e) => onSalaryChange(e.target.value)}
+                onChange={(e) => setSalary(parseSalaryInput(e.target.value))}
               />
               {salaryDisplay && (
                 <p className="text-xs text-muted-foreground">{salaryDisplay}</p>
@@ -170,14 +214,12 @@ export function EmployeeForm({
               {/* Checkbox: dikirim "on" bila dicentang, tidak dikirim bila kosong. */}
               <label
                 htmlFor="waNotifyOptIn"
-                className="flex items-center gap-2 text-sm"
+                className="flex items-center gap-2.5 text-sm font-medium text-foreground"
               >
-                <input
+                <Checkbox
                   id="waNotifyOptIn"
                   name="waNotifyOptIn"
-                  type="checkbox"
                   defaultChecked={employee?.waNotifyOptIn ?? false}
-                  className="h-4 w-4"
                 />
                 Terima notifikasi WhatsApp
               </label>
@@ -186,33 +228,7 @@ export function EmployeeForm({
                 WhatsApp di atas.
               </p>
             </div>
-            <div className="flex flex-col gap-2">
-              <Label htmlFor="linkedUserId">Akun User Tertaut</Label>
-              <select
-                id="linkedUserId"
-                name="linkedUserId"
-                defaultValue={employee?.userId ?? ""}
-                className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs"
-              >
-                <option value="">— Tanpa tautan —</option>
-                {employee?.userId &&
-                  !members.some((m) => m.id === employee.userId) && (
-                    <option value={employee.userId}>
-                      Tautan lama (user keluar org) — dipertahankan bila tak
-                      diubah
-                    </option>
-                  )}
-                {members.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name ?? m.email} ({m.email})
-                  </option>
-                ))}
-              </select>
-              <p className="text-xs text-muted-foreground">
-                Tautkan ke akun login karyawan agar ia bisa melihat slip
-                gajinya sendiri.
-              </p>
-            </div>
+            <LinkedUserField employee={employee} members={members} />
           </div>
           <div>
             <SubmitButton label={employee ? "Simpan" : "Tambah"} />

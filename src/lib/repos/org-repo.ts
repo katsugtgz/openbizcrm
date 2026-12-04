@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { organizations, orgMemberships } from "@/db/schema";
@@ -6,7 +7,7 @@ import { recordAudit } from "@/lib/repos/audit-repo";
 
 export type Organization = typeof organizations.$inferSelect;
 
-export async function getOrg(id: string): Promise<Organization | null> {
+async function getOrgOnce(id: string): Promise<Organization | null> {
   const [org] = await db
     .select()
     .from(organizations)
@@ -14,6 +15,13 @@ export async function getOrg(id: string): Promise<Organization | null> {
     .limit(1);
   return org ?? null;
 }
+
+/**
+ * Satu render = satu bacaan: layout (app) dan halaman sama-sama mengambil org
+ * yang sama. Di luar render (server action, worker) cache React tidak aktif,
+ * jadi perilakunya sama seperti fungsi biasa.
+ */
+export const getOrg = cache(getOrgOnce);
 
 export async function getOrgBySlug(slug: string): Promise<Organization | null> {
   const [org] = await db

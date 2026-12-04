@@ -14,8 +14,10 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { createGroupAction, openDirectAction } from "./actions";
 
 export interface MemberOption {
@@ -64,32 +66,31 @@ function DirectDialog({ members }: { members: MemberOption[] }) {
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <Button size="sm" variant="outline">
-          Chat Langsung
+          Pesan Langsung
         </Button>
       </DialogTrigger>
       <DialogContent>
         <form onSubmit={submit} className="space-y-4">
           <DialogHeader>
-            <DialogTitle>Percakapan Langsung</DialogTitle>
+            <DialogTitle>Pesan Langsung</DialogTitle>
             <DialogDescription>
               Pilih satu anggota; percakapan dibuat sekali per pasangan.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2">
             <Label htmlFor="chat-direct-user">Anggota</Label>
-            <select
+            <NativeSelect
               id="chat-direct-user"
               name="otherUserId"
               required
               aria-label="Pilih anggota"
-              className="w-full rounded-md border bg-background px-3 py-2 text-sm"
             >
               {members.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.label}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </div>
           <DialogFooter>
             <Button
@@ -100,7 +101,7 @@ function DirectDialog({ members }: { members: MemberOption[] }) {
               Batal
             </Button>
             <Button type="submit" disabled={pending || members.length === 0}>
-              {pending ? "Memproses…" : "Buka Chat"}
+              {pending ? "Memproses…" : "Buka Percakapan"}
             </Button>
           </DialogFooter>
         </form>
@@ -159,17 +160,15 @@ function GroupDialog({
           </div>
           <fieldset className="space-y-2">
             <legend className="text-sm font-medium">Anggota</legend>
-            <div className="max-h-48 space-y-1 overflow-y-auto rounded-md border p-2">
+            <div className="max-h-48 space-y-1 overflow-y-auto rounded-lg border border-border p-2">
               {members.map((m) => (
                 <label
                   key={m.id}
-                  className="flex items-center gap-2 rounded px-1 py-0.5 text-sm hover:bg-accent"
+                  className="flex cursor-pointer items-center gap-2.5 rounded-md px-1.5 py-1 text-sm hover:bg-accent"
                 >
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     name="member"
                     value={m.id}
-                    className="size-4"
                     aria-label={`Tambahkan ${m.label}`}
                   />
                   {m.label}

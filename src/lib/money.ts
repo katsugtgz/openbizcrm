@@ -23,6 +23,16 @@ export function formatIDR(amount: number): string {
 }
 
 /**
+ * Format jumlah hasil penjumlahan (total deal, total faktur, laba). Tiap
+ * angka yang dijumlahkan masih tervalidasi, tapi jumlahnya bisa melewati
+ * Number.MAX_SAFE_INTEGER; satu angka tak wajar tidak boleh menjatuhkan
+ * seluruh halaman, jadi di atas batas itu tampil "—" bukan MoneyError.
+ */
+export function formatIDRTotal(amount: number): string {
+  return Number.isSafeInteger(amount) ? formatIDR(amount) : "—";
+}
+
+/**
  * Parse input IDR: hanya digit (pemisah/desimal/mata uang ditolak).
  * parseIDRInput("1500000") => 1500000; input lain => MoneyError.
  */

@@ -9,6 +9,8 @@ import { createEmployeeAction } from "../actions";
 import { EmployeeForm } from "../employee-form";
 import { Button } from "@/components/ui/button";
 
+export const instant = false;
+
 export default async function KaryawanBaruPage({
   searchParams,
 }: {
@@ -21,10 +23,10 @@ export default async function KaryawanBaruPage({
   if (!ids) redirect("/dashboard");
   const { userId, orgId } = ids;
   await requireOrgRole(userId, orgId, "admin");
-  const sp = await searchParams;
   // Sembunyikan user yang sudah tertaut (cubic pr10 r2:2232): memilihnya
   // pasti gagal validasi — jangan tawarkan.
-  const [linkedIds, allMembers] = await Promise.all([
+  const [sp, linkedIds, allMembers] = await Promise.all([
+    searchParams,
     listLinkedUserIds(orgId),
     listMembers(userId, orgId),
   ]);

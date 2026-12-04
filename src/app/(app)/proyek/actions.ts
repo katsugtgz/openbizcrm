@@ -15,7 +15,7 @@ import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
 import { jakartaDateISO } from "@/lib/attendance/rules";
 import { assertProjectInOrg, TASK_TITLE_MAX } from "@/lib/tasks/service";
-import { recordAudit } from "@/lib/repos/audit-repo";
+import { recordAuditBatch } from "@/lib/repos/audit-repo";
 import {
   createProject,
   updateProject,
@@ -322,6 +322,7 @@ export async function generateTodayAction(
       nextPos = (maxPos ?? -1) + 1;
       for (const t of templates) {
         if (existingTitles.has(t.name)) continue;
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi; nextPos bergantung pada hasil sisipan sebelumnya (onConflictDoNothing)
         const [row] = await tx
           .insert(tasksTable)
           .values({
@@ -345,17 +346,21 @@ export async function generateTodayAction(
           createdRows.push({ id: row.id, title: row.title });
         }
       }
+      // One audit row per new task, written INSIDE the transaction: if the
+      // audit fails, the newly created daily tasks roll back too, so no
+      // task is stored without an audit.
+      await recordAuditBatch(
+        createdRows.map((row) => ({
+          orgId,
+          userId,
+          action: "task.create",
+          entity: "task",
+          entityId: row.id,
+          metadata: { projectId, title: row.title, daily: true },
+        })),
+        tx,
+      );
     });
-    for (const row of createdRows) {
-      await recordAudit({
-        orgId,
-        userId,
-        action: "task.create",
-        entity: "task",
-        entityId: row.id,
-        metadata: { projectId, title: row.title, daily: true },
-      });
-    }
     revalidatePath(`/proyek/${projectId}`);
     return { ok: true, created };
   } catch (error) {

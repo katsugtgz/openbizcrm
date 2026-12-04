@@ -35,9 +35,8 @@ export async function computeThisMonthSummary(
   orgId: string,
   periodStart: string,
 ): Promise<MonthSummary> {
-  const { db } = await import("@/db");
-  const { crmDeals, crmContacts, invoices, posSales } =
-    await import("@/db/schema");
+  const [{ db }, { crmDeals, crmContacts, invoices, posSales }] =
+    await Promise.all([import("@/db"), import("@/db/schema")]);
   // Boundary WIB: 00:00 +07:00 (bukan Z, yang telat 7 jam) — cubic pr9 :68.
   const since = new Date(`${periodStart}T00:00:00.000+07:00`);
   const until = new Date(`${nextMonthStart(periodStart)}T00:00:00.000+07:00`);
@@ -99,14 +98,16 @@ export async function computeThisMonthSummary(
   };
 }
 
+/** Format angka rupiah tanpa simbol (simbol "Rp" ditulis manual di teks). */
+const RUPIAH_FMT = new Intl.NumberFormat("id-ID");
+
 /** Format ringkasan jadi teks konteks LLM. */
 export function formatMonthSummary(s: MonthSummary): string {
-  const rupiah = new Intl.NumberFormat("id-ID");
   return [
     `Ringkasan bulan berjalan (sejak ${s.period}, WIB):`,
     `- Deal baru: ${s.deals}`,
     `- Kontak baru: ${s.contacts}`,
     `- Faktur lunas: ${s.invoicesPaid}, belum lunas: ${s.invoicesUnpaid}`,
-    `- Total penjualan POS: Rp ${rupiah.format(s.posSalesTotal)}`,
+    `- Total penjualan POS: Rp ${RUPIAH_FMT.format(s.posSalesTotal)}`,
   ].join("\n");
 }

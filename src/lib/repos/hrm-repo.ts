@@ -4,6 +4,7 @@ import {
   desc,
   eq,
   gte,
+  inArray,
   isNotNull,
   lte,
   ne,
@@ -232,6 +233,31 @@ export async function listEmployees(
     .where(eq(employees.orgId, orgId))
     .orderBy(employees.employeeNo)
     .limit(limit);
+}
+
+export interface EmployeeStats {
+  total: number;
+  active: number;
+  /** Resigned or suspended. */
+  inactive: number;
+}
+
+/**
+ * Employee count for the whole org, ONE aggregate query with NO cap: the
+ * stats card derived from listEmployees (cap 500) is wrong once there are
+ * > 500 employees.
+ */
+export async function getEmployeeStats(orgId: string): Promise<EmployeeStats> {
+  const [row] = await db
+    .select({
+      total: sql<number>`count(*)::int`,
+      active: sql<number>`count(*) filter (where ${employees.status} = 'active')::int`,
+    })
+    .from(employees)
+    .where(eq(employees.orgId, orgId));
+  const total = row?.total ?? 0;
+  const active = row?.active ?? 0;
+  return { total, active, inactive: total - active };
 }
 
 export interface PayrollStaffRow {
@@ -567,6 +593,31 @@ export async function listAttendances(
     .where(and(...conds))
     .orderBy(asc(attendances.date), asc(attendances.employeeId))
     .limit(MAX_ATTENDANCE_ROWS);
+}
+
+/** Attendance statuses counted as present: on time, late, or WFH. */
+const PRESENT_STATUSES = ["ontime", "late", "wfh"] as const;
+
+/**
+ * Number of employees present on one date ("YYYY-MM-DD"), an aggregate query
+ * with NO cap: the attendance list is limited to MAX_ATTENDANCE_ROWS, so
+ * counting from that list is wrong once the daily rows exceed the limit.
+ */
+export async function countPresentToday(
+  orgId: string,
+  today: string,
+): Promise<number> {
+  const [row] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(attendances)
+    .where(
+      and(
+        eq(attendances.orgId, orgId),
+        eq(attendances.date, today),
+        inArray(attendances.status, [...PRESENT_STATUSES]),
+      ),
+    );
+  return row?.n ?? 0;
 }
 
 export async function markAttendance(

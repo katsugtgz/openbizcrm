@@ -4,8 +4,10 @@ import { notFound, redirect } from "next/navigation";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
+import { invoiceStatusMeta } from "@/lib/invoicing/labels";
 import { getInvoice, listInvoicePayments } from "@/lib/invoicing/service";
-import { listCompanies, listContacts } from "@/lib/repos/crm-repo";
+import { listCompanies } from "@/lib/repos/crm-repo";
+import { jakartaDateISO } from "@/lib/attendance/rules";
 import { formatIDR } from "@/lib/money";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -35,20 +37,6 @@ import { PrintButton } from "./print-button";
 
 export const metadata = { title: "Detail Faktur" };
 
-const STATUS_LABEL: Record<
-  string,
-  {
-    label: string;
-    variant: "default" | "secondary" | "destructive" | "outline";
-  }
-> = {
-  draft: { label: "draft", variant: "secondary" },
-  sent: { label: "terkirim", variant: "default" },
-  paid: { label: "lunas", variant: "default" },
-  overdue: { label: "jatuh tempo", variant: "destructive" },
-  cancelled: { label: "batal", variant: "outline" },
-};
-
 async function InvoiceDetail({
   orgId,
   userId,
@@ -62,19 +50,18 @@ async function InvoiceDetail({
   const data = await getInvoice(orgId, invoiceId);
   if (!data) notFound();
   const { invoice, items } = data;
-  const [company] = await Promise.all([
+  const [company, payments] = await Promise.all([
     listCompanies(orgId).then((cs) =>
       cs.find((c) => c.id === invoice.companyId),
     ),
-    listContacts(orgId),
+    listInvoicePayments(orgId, invoiceId),
   ]);
-  const payments = await listInvoicePayments(orgId, invoiceId);
   const remaining = invoice.total - invoice.paidAmount;
-  const s = STATUS_LABEL[invoice.status] ?? {
-    label: invoice.status,
-    variant: "outline" as const,
-  };
+  const s = invoiceStatusMeta(invoice.status);
   const payable = invoice.status === "sent" || invoice.status === "overdue";
+  // Tanggal default dihitung server lalu dikirim sebagai string — klien tidak
+  // memanggil new Date() saat render (hindari hydration mismatch).
+  const today = jakartaDateISO(new Date());
 
   return (
     <div className="flex flex-col gap-6">
@@ -86,7 +73,9 @@ async function InvoiceDetail({
           >
             ← Faktur
           </Link>
-          <Badge variant={s.variant}>{s.label}</Badge>
+          <Badge variant={s.variant} dot>
+            {s.label}
+          </Badge>
         </div>
         <div className="flex flex-wrap gap-2">
           <PrintButton />
@@ -100,7 +89,11 @@ async function InvoiceDetail({
             <MarkOverdueButton invoiceId={invoice.id} />
           )}
           {payable && (
-            <PaymentDialog invoiceId={invoice.id} remaining={remaining} />
+            <PaymentDialog
+              invoiceId={invoice.id}
+              remaining={remaining}
+              today={today}
+            />
           )}
         </div>
       </div>
@@ -201,8 +194,10 @@ async function InvoiceDetail({
 }
 
 function DetailSkeleton() {
-  return <Skeleton className="h-96 w-full" />;
+  return <Skeleton className="h-96 w-full rounded-2xl" />;
 }
+
+export const instant = false;
 
 export default async function InvoiceDetailPage({
   params,

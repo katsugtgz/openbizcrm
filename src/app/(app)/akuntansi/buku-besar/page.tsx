@@ -1,5 +1,4 @@
 import { Suspense } from "react";
-import Link from "next/link";
 import { redirect } from "next/navigation";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
@@ -13,6 +12,8 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { PageHeader } from "@/components/page-header";
+import { AkuntansiNav } from "../akuntansi-nav";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -104,7 +105,7 @@ async function Ledger({
                 <TableHead>Tanggal</TableHead>
                 <TableHead>Keterangan</TableHead>
                 <TableHead className="text-right">Debit</TableHead>
-                <TableHead className="text-right">Credit</TableHead>
+                <TableHead className="text-right">Kredit</TableHead>
                 <TableHead className="text-right">Saldo</TableHead>
               </TableRow>
             </TableHeader>
@@ -137,8 +138,10 @@ async function Ledger({
 }
 
 function LedgerSkeleton() {
-  return <Skeleton className="h-72 w-full" />;
+  return <Skeleton className="h-72 w-full rounded-2xl" />;
 }
+
+export const instant = false;
 
 export default async function BukuBesarPage({
   searchParams,
@@ -154,20 +157,12 @@ export default async function BukuBesarPage({
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Buku Besar</h1>
-          <p className="text-sm text-muted-foreground">
-            Riwayat posted per akun dengan saldo berjalan.
-          </p>
-        </div>
-        <Link
-          href="/akuntansi/jurnal"
-          className="text-sm text-muted-foreground underline-offset-4 hover:underline"
-        >
-          ← Jurnal
-        </Link>
-      </div>
+      <PageHeader
+        eyebrow="Keuangan · Akuntansi"
+        title="Buku Besar"
+        description="Riwayat transaksi posted per akun dengan saldo berjalan."
+      />
+      <AkuntansiNav />
       <Suspense fallback={<LedgerSkeleton />}>
         <Ledger orgId={orgId} userId={userId} accountId={sp.account} />
       </Suspense>

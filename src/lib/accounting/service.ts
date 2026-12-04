@@ -353,23 +353,23 @@ export async function trialBalanceService(
   if (period !== undefined && !/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) {
     throw new NotFoundError("Periode harus format YYYY-MM (bulan 01-12).");
   }
-  const accountRows = await db
-    .select()
-    .from(accounts)
-    .where(eq(accounts.orgId, orgId));
-  const rows = await db
-    .select({ line: journalLines })
-    .from(journalLines)
-    .innerJoin(journalEntries, eq(journalLines.entryId, journalEntries.id))
-    .where(
-      and(
-        eq(journalLines.orgId, orgId),
-        eq(journalEntries.status, "posted"),
-        period
-          ? sql`to_char(${journalEntries.date}::text::date, 'YYYY-MM') = ${period}`
-          : undefined,
+  // Dua bacaan independen (pool db, bukan tx; tanpa gate) — jalur bersamaan.
+  const [accountRows, rows] = await Promise.all([
+    db.select().from(accounts).where(eq(accounts.orgId, orgId)),
+    db
+      .select({ line: journalLines })
+      .from(journalLines)
+      .innerJoin(journalEntries, eq(journalLines.entryId, journalEntries.id))
+      .where(
+        and(
+          eq(journalLines.orgId, orgId),
+          eq(journalEntries.status, "posted"),
+          period
+            ? sql`to_char(${journalEntries.date}::text::date, 'YYYY-MM') = ${period}`
+            : undefined,
+        ),
       ),
-    );
+  ]);
   const types: Record<string, AccountType> = {};
   const accountById = new Map<string, Account>();
   for (const a of accountRows) {

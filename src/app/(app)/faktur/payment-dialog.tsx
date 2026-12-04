@@ -4,7 +4,6 @@ import { useState } from "react";
 import { useTransition } from "react";
 import { toast } from "sonner";
 import { formatIDR } from "@/lib/money";
-import { jakartaDateISO } from "@/lib/attendance/rules";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -17,18 +16,35 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { jakartaDateISO } from "@/lib/attendance/rules";
+import { useOpenTimeValue } from "@/hooks/use-open-time-value";
 import { recordPaymentAction } from "./actions";
 
 export function PaymentDialog({
   invoiceId,
   remaining,
+  today,
 }: {
   invoiceId: string;
   remaining: number;
+  /** Tanggal WIB dari server; nilai awal sama di server dan di klien. */
+  today: string;
 }) {
   const [open, setOpen] = useState(false);
   const [amount, setAmount] = useState(String(remaining));
+  const paidDate = useOpenTimeValue(today, () => jakartaDateISO(new Date()));
   const [pending, startTransition] = useTransition();
+
+  function handleOpenChange(next: boolean) {
+    setOpen(next);
+    paidDate.onOpen(next);
+    if (next) {
+      // Sisa tagihan dibaca ulang setiap kali dibuka, bukan membawa nominal
+      // dari pembayaran sebelumnya.
+      setAmount(String(remaining));
+    }
+  }
 
   function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -46,7 +62,7 @@ export function PaymentDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
         <Button size="sm">Catat Pembayaran</Button>
       </DialogTrigger>
@@ -74,17 +90,16 @@ export function PaymentDialog({
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-2">
               <Label htmlFor="pay-method">Metode</Label>
-              <select
+              <NativeSelect
                 id="pay-method"
                 name="method"
                 defaultValue="transfer"
                 aria-label="Metode pembayaran"
-                className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
               >
                 <option value="transfer">Transfer</option>
                 <option value="cash">Kas</option>
                 <option value="qris">QRIS</option>
-              </select>
+              </NativeSelect>
             </div>
             <div className="space-y-2">
               <Label htmlFor="pay-date">Tanggal bayar</Label>
@@ -93,7 +108,7 @@ export function PaymentDialog({
                 name="paidAt"
                 type="date"
                 required
-                defaultValue={jakartaDateISO(new Date())}
+                defaultValue={paidDate.value}
                 aria-label="Tanggal bayar (WIB)"
               />
             </div>
@@ -102,7 +117,7 @@ export function PaymentDialog({
             <Button
               type="button"
               variant="outline"
-              onClick={() => setOpen(false)}
+              onClick={() => handleOpenChange(false)}
             >
               Batal
             </Button>

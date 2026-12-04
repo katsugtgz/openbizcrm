@@ -217,16 +217,19 @@ export async function runWorker(
   } = {},
 ): Promise<void> {
   const orgIds = Array.isArray(orgId) ? orgId : [orgId];
-  // Pemulihan crash sekali saat start: baris `sending` yatim piatu.
-  for (const id of orgIds) {
-    try {
-      const n = await reclaimStuckOutbox(id);
-      if (n > 0)
-        console.log(`[wa-worker] reclaim ${n} baris sending org=${id}`);
-    } catch (e) {
-      console.error("[wa-worker] reclaim gagal:", e);
-    }
-  }
+  // Pemulihan crash sekali saat start: baris `sending` yatim piatu. Tiap org
+  // memakai transaksi + advisory lock sendiri, jadi bisa dijalankan bersamaan.
+  await Promise.all(
+    orgIds.map(async (id) => {
+      try {
+        const n = await reclaimStuckOutbox(id);
+        if (n > 0)
+          console.log(`[wa-worker] reclaim ${n} baris sending org=${id}`);
+      } catch (e) {
+        console.error("[wa-worker] reclaim gagal:", e);
+      }
+    }),
+  );
   const intervalMs = opts.intervalMs ?? 5_000;
   while (!opts.signal?.aborted) {
     for (const id of orgIds) {
@@ -359,6 +362,7 @@ async function main(): Promise<void> {
     await import("./baileys");
   const sessions = new Map<string, import("./baileys").BaileysSession>();
   for (const orgId of orgIds) {
+    // react-doctor-disable-next-line react-doctor/async-await-in-loop -- sambungan socket WhatsApp satu per satu: login paralel berisiko dibatasi WhatsApp
     sessions.set(orgId, await createBaileysSession({ orgId, userId, authDir }));
   }
   const minIntervalMs = resolveMinIntervalMs(process.env);

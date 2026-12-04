@@ -26,18 +26,21 @@ import {
 
 export const metadata = { title: "Tugas Harian" };
 
-const PRIORITY_BADGE: Record<string, string> = {
-  low: "bg-gray-100 text-gray-700",
-  medium: "bg-blue-100 text-blue-800",
-  high: "bg-orange-100 text-orange-800",
-  urgent: "bg-red-100 text-red-800",
+const PRIORITY_VARIANT: Record<
+  string,
+  "neutral" | "info" | "orange" | "destructive"
+> = {
+  low: "neutral",
+  medium: "info",
+  high: "orange",
+  urgent: "destructive",
 };
 
 const PRIORITY_LABEL: Record<string, string> = {
   low: "Rendah",
   medium: "Sedang",
   high: "Tinggi",
-  urgent: "Urgent",
+  urgent: "Mendesak",
 };
 
 async function TemplateSection({ orgId }: { orgId: string; userId: string }) {
@@ -93,7 +96,7 @@ async function TemplateSection({ orgId }: { orgId: string; userId: string }) {
                   <TableRow key={t.id}>
                     <TableCell className="font-medium">{t.name}</TableCell>
                     <TableCell>
-                      <Badge className={PRIORITY_BADGE[t.priority] ?? ""}>
+                      <Badge variant={PRIORITY_VARIANT[t.priority] ?? "neutral"} dot>
                         {PRIORITY_LABEL[t.priority] ?? t.priority}
                       </Badge>
                     </TableCell>
@@ -125,6 +128,8 @@ function SectionSkeleton() {
     </Card>
   );
 }
+
+export const instant = false;
 
 export default async function TugasHarianPage() {
   const user = await session.getSession();

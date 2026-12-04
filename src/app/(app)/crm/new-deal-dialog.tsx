@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import { Plus } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -91,10 +92,12 @@ export function NewDealDialog({
 
   // Reset saat ditutup dengan cara mana pun (Cancel, X, klik luar), bukan
   // hanya setelah submit sukses — data deal yang terbengkalai tidak boleh
-  // muncul lagi saat dialog dibuka ulang.
+  // muncul lagi saat dialog dibuka ulang. Selama penyimpanan masih berjalan
+  // draf dipertahankan (pola dialog faktur dan jurnal): isinya tidak boleh
+  // hilang kalau penyimpanan gagal.
   function handleOpenChange(next: boolean) {
     setOpen(next);
-    if (!next) {
+    if (!next && !pending) {
       setCompanyId("");
       setTitle("");
       setValue("");
@@ -106,7 +109,10 @@ export function NewDealDialog({
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
-        <Button>Deal Baru</Button>
+        <Button size="sm">
+          <Plus className="size-3.5" aria-hidden="true" />
+          Deal Baru
+        </Button>
       </DialogTrigger>
       <DialogContent>
         <form action={submit} className="space-y-4">
@@ -189,7 +195,7 @@ export function NewDealDialog({
             <Button
               type="button"
               variant="outline"
-              onClick={() => setOpen(false)}
+              onClick={() => handleOpenChange(false)}
             >
               Batal
             </Button>

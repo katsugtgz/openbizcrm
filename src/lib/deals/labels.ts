@@ -4,7 +4,7 @@
  * dari modul "use client".
  */
 export const QUOT_LABEL: Record<string, string> = {
-  draft: "Draft",
+  draft: "Draf",
   sent: "Terkirim",
   accepted: "Diterima",
   rejected: "Ditolak",

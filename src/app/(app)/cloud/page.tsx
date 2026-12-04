@@ -6,6 +6,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { driveFolders } from "@/db/schema";
 import { driveUsageBytes, listFolder } from "@/lib/drive/service";
+import { PageHeader } from "@/components/page-header";
 import { CloudBrowser } from "./cloud-browser";
 
 export const metadata = { title: "Cloud" };
@@ -22,6 +23,8 @@ function formatBytes(n: number): string {
   if (n >= 1024) return `${(n / 1024).toFixed(0)} KiB`;
   return `${n} B`;
 }
+
+export const instant = false;
 
 export default async function CloudPage({
   searchParams,
@@ -57,20 +60,18 @@ export default async function CloudPage({
   ]);
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        eyebrow="Ruang Kerja"
+        title="Cloud"
+        description={`Penyimpanan berkas organisasi (${formatBytes(used)} / 10 GiB). Unggahan presigned langsung ke R2.`}
+      />
       {entry.truncated && (
         <p className="text-xs text-muted-foreground">
           Menampilkan 200 folder/berkas pertama (batas baca) — paginasi
           menyusul.
         </p>
       )}
-      <div>
-        <h1 className="text-2xl font-semibold">Cloud</h1>
-        <p className="text-sm text-muted-foreground">
-          Penyimpanan berkas organisasi ({formatBytes(used)} / 10 GiB). Unggahan
-          presigned langsung ke R2.
-        </p>
-      </div>
       <CloudBrowser
         folderId={folderId ?? null}
         parentFolderId={parent}

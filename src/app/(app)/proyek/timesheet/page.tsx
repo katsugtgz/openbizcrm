@@ -201,6 +201,8 @@ function ViewSkeleton() {
   );
 }
 
+export const instant = false;
+
 export default async function TimesheetPage({
   searchParams,
 }: {

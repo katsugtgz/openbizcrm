@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { setBudgetAction } from "../actions";
 
 interface AccountOption {
@@ -68,12 +69,11 @@ export function SetBudgetDialog({
           </DialogHeader>
           <div className="space-y-2">
             <Label htmlFor="budget-account">Akun beban</Label>
-            <select
+            <NativeSelect
               id="budget-account"
               name="accountId"
               required
               aria-label="Akun beban"
-              className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
             >
               <option value="">Pilih akun…</option>
               {expenseAccounts.map((a) => (
@@ -81,7 +81,7 @@ export function SetBudgetDialog({
                   {a.code} — {a.name}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-2">

@@ -15,7 +15,9 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { jakartaDateISO } from "@/lib/attendance/rules";
+import { useOpenTimeValue } from "@/hooks/use-open-time-value";
 import { disposeAssetAction } from "../actions";
 
 interface AccountOption {
@@ -28,18 +30,25 @@ export function DisposeAssetButton({
   assetId,
   assetAccounts,
   expenseAccounts,
+  today,
 }: {
   assetId: string;
   assetAccounts: AccountOption[];
   expenseAccounts: AccountOption[];
+  /** Tanggal WIB dari server; nilai awal sama di server dan di klien. */
+  today: string;
 }) {
   const [open, setOpen] = useState(false);
   const [pending, startTransition] = useTransition();
   const [assetAcc, setAssetAcc] = useState("");
   const [lossAcc, setLossAcc] = useState("");
+  const disposalDate = useOpenTimeValue(today, () =>
+    jakartaDateISO(new Date()),
+  );
 
   function handleOpenChange(next: boolean) {
     setOpen(next);
+    disposalDate.onOpen(next);
     if (!next) {
       setAssetAcc("");
       setLossAcc("");
@@ -90,19 +99,18 @@ export function DisposeAssetButton({
               name="disposalDate"
               type="date"
               required
-              defaultValue={jakartaDateISO(new Date())}
+              defaultValue={disposalDate.value}
               aria-label="Tanggal disposal (WIB)"
             />
           </div>
           <div className="space-y-2">
             <Label htmlFor="dispose-asset-acc">Akun aset tetap</Label>
-            <select
+            <NativeSelect
               id="dispose-asset-acc"
               required
               value={assetAcc}
               onChange={(e) => setAssetAcc(e.target.value)}
               aria-label="Akun aset tetap"
-              className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
             >
               <option value="">Pilih akun…</option>
               {assetAccounts.map((a) => (
@@ -110,17 +118,16 @@ export function DisposeAssetButton({
                   {a.code} — {a.name}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </div>
           <div className="space-y-2">
             <Label htmlFor="dispose-loss-acc">Akun rugi disposal</Label>
-            <select
+            <NativeSelect
               id="dispose-loss-acc"
               required
               value={lossAcc}
               onChange={(e) => setLossAcc(e.target.value)}
               aria-label="Akun rugi disposal"
-              className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
             >
               <option value="">Pilih akun…</option>
               {expenseAccounts.map((a) => (
@@ -128,7 +135,7 @@ export function DisposeAssetButton({
                   {a.code} — {a.name}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </div>
           <DialogFooter>
             <Button

@@ -165,6 +165,50 @@ export interface EnqueueOutboxInput {
   message: string;
 }
 
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * Lock the org queue (advisory lock), then read its session FOR UPDATE.
+ * Every queue writer goes through here, so a concurrent disconnect
+ * transition cannot commit between the `connected` check and the insert
+ * (P1). The session is created lazily in the same tx.
+ */
+async function lockConnectedSession(tx: Tx, orgId: string): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtext(${`wa:${orgId}`}))`,
+  );
+  let [session] = await tx
+    .select()
+    .from(whatsappSessions)
+    .where(eq(whatsappSessions.orgId, orgId))
+    .limit(1)
+    .for("update");
+  if (!session) {
+    // Lazy-create in the same tx; on a concurrent conflict, re-read (P2).
+    const [created] = await tx
+      .insert(whatsappSessions)
+      .values({ orgId })
+      .onConflictDoNothing({ target: whatsappSessions.orgId })
+      .returning();
+    if (created) {
+      session = created;
+    } else {
+      const [raced] = await tx
+        .select()
+        .from(whatsappSessions)
+        .where(eq(whatsappSessions.orgId, orgId))
+        .limit(1);
+      if (!raced) throw new NotFoundError("Sesi WhatsApp tidak ditemukan.");
+      session = raced;
+    }
+  }
+  if (session.status !== "connected") {
+    throw new Error(
+      "Sesi WhatsApp belum tersambung — hubungkan dulu sebelum mengirim.",
+    );
+  }
+}
+
 /** Antrekan kiriman WA; hanya saat sesi connected. */
 export async function enqueueWhatsappMessage(
   userId: string,
@@ -176,41 +220,7 @@ export async function enqueueWhatsappMessage(
     throw new Error("Nomor dan isi pesan wajib diisi.");
   }
   return db.transaction(async (tx) => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`wa:${orgId}`}))`,
-    );
-    // Validasi sesi DI DALAM tx ber-lock (P1): transisi disconnect konkuren
-    // tidak bisa commit di antara cek dan insert.
-    let [session] = await tx
-      .select()
-      .from(whatsappSessions)
-      .where(eq(whatsappSessions.orgId, orgId))
-      .limit(1)
-      .for("update");
-    if (!session) {
-      // Lazy-create di tx yang sama; konflik konkuren -> re-read (P2).
-      const [created] = await tx
-        .insert(whatsappSessions)
-        .values({ orgId })
-        .onConflictDoNothing({ target: whatsappSessions.orgId })
-        .returning();
-      if (created) {
-        session = created;
-      } else {
-        const [raced] = await tx
-          .select()
-          .from(whatsappSessions)
-          .where(eq(whatsappSessions.orgId, orgId))
-          .limit(1);
-        if (!raced) throw new NotFoundError("Sesi WhatsApp tidak ditemukan.");
-        session = raced;
-      }
-    }
-    if (session.status !== "connected") {
-      throw new Error(
-        "Sesi WhatsApp belum tersambung — hubungkan dulu sebelum mengirim.",
-      );
-    }
+    await lockConnectedSession(tx, orgId);
     const [row] = await tx
       .insert(whatsappOutbox)
       .values({
@@ -218,6 +228,9 @@ export async function enqueueWhatsappMessage(
         phone: input.phone.trim(),
         message: input.message,
         status: "queued",
+        // Same post-lock clock as enqueueWhatsappBatch: the column default
+        // now() is the transaction start time, taken before the lock.
+        createdAt: sql`clock_timestamp()`,
       })
       .returning();
     await recordAudit(
@@ -232,6 +245,76 @@ export async function enqueueWhatsappMessage(
       tx,
     );
     return row;
+  });
+}
+
+/** Audit for one batch: one audit row for the whole batch. */
+export interface WhatsappBatchAudit {
+  action: string;
+  metadata: Record<string, unknown>;
+}
+
+/**
+ * Enqueue many messages at once in ONE transaction (blast): one advisory
+ * lock, one session check, one multi-row INSERT, one audit row. All rows
+ * go in or none at all: a failure at any step (invalid item, session not
+ * yet connected, audit failed) leaves no half-built queue.
+ *
+ * FIFO: each row's `createdAt` goes up by 1 microsecond following the order
+ * of `items`, computed from the DB clock like the single-row path. The
+ * worker drains ORDER BY created_at, so the batch is sent in list order and
+ * other entries that came in before or after it stay in position. The
+ * result rows follow the order of `items`.
+ *
+ * The clock is read with clock_timestamp() at INSERT time, after the queue
+ * lock, on this path and on the single-row path. now() returns the
+ * transaction start time, which is taken before the lock, so two enqueues
+ * contending for one org could sort opposite to the order the lock
+ * serialized them in.
+ */
+export async function enqueueWhatsappBatch(
+  userId: string,
+  orgId: string,
+  items: readonly EnqueueOutboxInput[],
+  audit: WhatsappBatchAudit,
+): Promise<WhatsappOutboxRow[]> {
+  await requireOrgRole(userId, orgId, "member");
+  if (items.length === 0) throw new Error("Daftar kiriman batch kosong.");
+  items.forEach(({ phone, message }, idx) => {
+    if (!phone.trim() || !message.trim()) {
+      throw new Error(
+        `Nomor dan isi pesan wajib diisi (kiriman ke-${idx + 1}).`,
+      );
+    }
+  });
+  return db.transaction(async (tx) => {
+    await lockConnectedSession(tx, orgId);
+    const rows = await tx
+      .insert(whatsappOutbox)
+      .values(
+        items.map(({ phone, message }, idx) => ({
+          orgId,
+          phone: phone.trim(),
+          message,
+          status: "queued" as const,
+          // Offset per row pins the list order: the raw clock reading is not
+          // guaranteed to rise from one row to the next.
+          createdAt: sql`clock_timestamp() + ${idx} * interval '1 microsecond'`,
+        })),
+      )
+      .returning();
+    await recordAudit(
+      {
+        orgId,
+        userId,
+        action: audit.action,
+        entity: "whatsapp_outbox",
+        entityId: null,
+        metadata: audit.metadata,
+      },
+      tx,
+    );
+    return rows;
   });
 }
 
@@ -390,6 +473,7 @@ export async function reclaimStuckOutbox(
         ),
       );
     for (const row of stuck) {
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- pembaruan antrean di satu transaksi, di balik advisory lock per org
       await tx
         .update(whatsappOutbox)
         .set(

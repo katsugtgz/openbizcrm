@@ -45,8 +45,9 @@ export function RestockButton({
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button size="sm" variant="outline">
-          {productName}
+        {/* Nama produk panjang dipotong (…), bukan melebarkan kartu di ponsel. */}
+        <Button size="sm" variant="outline" className="max-w-full">
+          <span className="truncate">{productName}</span>
         </Button>
       </DialogTrigger>
       <DialogContent>

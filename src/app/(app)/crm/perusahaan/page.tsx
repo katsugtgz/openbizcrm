@@ -11,6 +11,7 @@ import {
 } from "@/lib/repos/crm-repo";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { TableHeaderRow } from "@/components/table-header-row";
 import {
   Table,
   TableBody,
@@ -60,8 +61,8 @@ async function Tables({ orgId, userId }: { orgId: string; userId: string }) {
         <CardContent>
           {companiesTruncated && (
             <p className="pb-2 text-xs text-muted-foreground">
-              Menampilkan 500 perusahaan pertama (batas baca) — paginasi
-              menyusul.
+              Menampilkan {CRM_LIST_DEFAULT_LIMIT} perusahaan pertama (batas
+              baca) — paginasi menyusul.
             </p>
           )}
           {companies.length === 0 ? (
@@ -115,7 +116,8 @@ async function Tables({ orgId, userId }: { orgId: string; userId: string }) {
         <CardContent>
           {contactsTruncated && (
             <p className="pb-2 text-xs text-muted-foreground">
-              Menampilkan 500 kontak pertama (batas baca) — paginasi menyusul.
+              Menampilkan {CRM_LIST_DEFAULT_LIMIT} kontak pertama (batas baca) —
+              paginasi menyusul.
             </p>
           )}
           {contacts.length === 0 ? (
@@ -124,16 +126,9 @@ async function Tables({ orgId, userId }: { orgId: string; userId: string }) {
             </p>
           ) : (
             <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Nama</TableHead>
-                  <TableHead>Perusahaan</TableHead>
-                  <TableHead>Jabatan</TableHead>
-                  <TableHead>Email</TableHead>
-                  <TableHead>Telepon</TableHead>
-                  <TableHead className="text-right">Aksi</TableHead>
-                </TableRow>
-              </TableHeader>
+              <TableHeaderRow
+                labels={["Nama", "Perusahaan", "Jabatan", "Email", "Telepon"]}
+              />
               <TableBody>
                 {contacts.map((k) => (
                   <TableRow key={k.id}>
@@ -181,6 +176,8 @@ function TablesSkeleton() {
     </Card>
   );
 }
+
+export const instant = false;
 
 export default async function PerusahaanPage() {
   const user = await session.getSession();

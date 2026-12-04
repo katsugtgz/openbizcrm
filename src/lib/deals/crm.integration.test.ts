@@ -411,14 +411,14 @@ describe("crm integration", () => {
     const company = await crm.createCompany(owner.id, org.id, {
       name: `PT CRUD ${suffix}`,
     });
-    // Owner default = pembuat.
+    // Default owner = creator.
     expect(company.ownerUserId).toBe(owner.id);
     const renamed = await crm.updateCompany(owner.id, org.id, company.id, {
       name: `PT CRUD Baru ${suffix}`,
     });
     expect(renamed.name).toBe(`PT CRUD Baru ${suffix}`);
 
-    // Email/telepon tak valid ditolak; valid lolos.
+    // Invalid email/phone is rejected; a valid one passes.
     await expect(
       crm.createContact(owner.id, org.id, {
         companyId: company.id,
@@ -457,7 +457,7 @@ describe("crm integration", () => {
       company.id,
       { userId: owner.id },
     );
-    // Pembuatan pipeline diaudit.
+    // Pipeline creation is audited.
     const { auditLogs } = await import("@/db/schema");
     const pipeAudits = await db
       .select()
@@ -480,12 +480,13 @@ describe("crm integration", () => {
     expect(updDeal.title).toBe("Deal CRUD Revisi");
     expect(updDeal.value).toBe(2_000_000);
 
-    // Perusahaan ber-deal tak bisa dihapus.
+    // A company with deals cannot be deleted.
     await expect(
       crm.deleteCompany(owner.id, org.id, company.id),
     ).rejects.toThrow(/masih memiliki deal/);
 
-    // Close (lost bebas quotation) lalu deal membeku: update/delete ditolak.
+    // Close (lost is exempt from quotation), then the deal freezes:
+    // update/delete are rejected.
     await deals.setQuotationStatus(owner.id, org.id, deal.id, "sent");
     await deals.closeDeal(owner.id, org.id, deal.id, "lost");
     await expect(
@@ -495,8 +496,9 @@ describe("crm integration", () => {
       crm.deleteDeal(owner.id, org.id, deal.id),
     ).rejects.toThrow(/tidak bisa dihapus/);
 
-    // Deal open lain bisa dihapus; lalu perusahaan kosong bisa dihapus.
-    // (Deal lost di atas masih menghalangi — pin guard-nya, lalu selesai.)
+    // Another open deal can be deleted; then an empty company can be
+    // deleted. (The lost deal above still blocks it: pin its guard, then
+    // done.)
     const dealOpen = await crm.createDeal(owner.id, org.id, {
       pipelineId: pipeline.id,
       stageId: stages[0].id,
@@ -550,5 +552,66 @@ describe("crm integration", () => {
         value: 1,
       }),
     ).rejects.toThrow(/Kontak tidak ditemukan/);
+  });
+
+  itDb("countDealsByCompany: hitungan seluruh org, tanpa cap 500 baris listDeals", async () => {
+    const owner = await (
+      await import("@/lib/repos/user-repo")
+    ).createUser({
+      workosUserId: `it-crm-count-${suffix}`,
+      email: `it-crm-count-${suffix}@test.id`,
+    });
+    createdUserIds.push(owner.id);
+    const org = await (
+      await import("@/lib/repos/org-repo")
+    ).createOrg(
+      { name: "CRM Hitung", slug: `it-crm-count-${suffix}` },
+      owner.id,
+    );
+    createdOrgIds.push(org.id);
+    const companyA = await crm.createCompany(owner.id, org.id, {
+      name: `PT Banyak ${suffix}`,
+    });
+    const companyB = await crm.createCompany(owner.id, org.id, {
+      name: `PT Sedikit ${suffix}`,
+    });
+    // Each company has its own pipeline: a company B deal in company A's
+    // pipeline is a relation that createDeal rejects.
+    const flowA = await crm.getOrCreateDefaultPipeline(org.id, companyA.id);
+    const flowB = await crm.getOrCreateDefaultPipeline(org.id, companyB.id);
+    const row = (
+      flow: Awaited<ReturnType<typeof crm.getOrCreateDefaultPipeline>>,
+      companyId: string,
+      title: string,
+    ) => ({
+      orgId: org.id,
+      pipelineId: flow.pipeline.id,
+      stageId: flow.stages[0].id,
+      companyId,
+      title,
+      value: 1,
+    });
+    await db.insert(dealsTable).values([
+      ...Array.from({ length: 501 }, (_, i) =>
+        row(flowA, companyA.id, `Deal ${i}`),
+      ),
+      row(flowB, companyB.id, "Deal B"),
+    ]);
+
+    // The list is cut at 500; the count is not.
+    expect(await crm.listDeals(org.id)).toHaveLength(500);
+    expect(await crm.countDealsByCompany(org.id)).toEqual(
+      new Map([
+        [companyA.id, 501],
+        [companyB.id, 1],
+      ]),
+    );
+    // Pipeline value also comes from the aggregate: 502 deals x Rp1, not
+    // 500 from the list.
+    expect(await crm.getDealStats(org.id)).toEqual({
+      open: { count: 502, value: 502 },
+      won: { count: 0, value: 0 },
+      lost: { count: 0, value: 0 },
+    });
   });
 });

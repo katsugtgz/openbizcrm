@@ -51,7 +51,7 @@ export function IssuePenaltyForm({
       <div className="grid gap-1.5">
         <Label htmlFor="penalty-employee">Karyawan</Label>
         <Select name="employeeId" required>
-          <SelectTrigger id="penalty-employee">
+          <SelectTrigger id="penalty-employee" className="w-full">
             <SelectValue placeholder="Pilih karyawan" />
           </SelectTrigger>
           <SelectContent>
@@ -66,7 +66,7 @@ export function IssuePenaltyForm({
       <div className="grid gap-1.5">
         <Label htmlFor="penalty-severity">Tingkat</Label>
         <Select name="severity" defaultValue="ringan" required>
-          <SelectTrigger id="penalty-severity">
+          <SelectTrigger id="penalty-severity" className="w-full">
             <SelectValue placeholder="Pilih tingkat" />
           </SelectTrigger>
           <SelectContent>

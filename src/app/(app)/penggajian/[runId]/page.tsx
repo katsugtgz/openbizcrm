@@ -32,13 +32,14 @@ const MONTHS = [
   "Desember",
 ];
 
+export const instant = false;
+
 export default async function RunDetailPage({
   params,
 }: {
   params: Promise<{ runId: string }>;
 }) {
-  const { runId } = await params;
-  const user = await session.getSession();
+  const [{ runId }, user] = await Promise.all([params, session.getSession()]);
   if (!user) redirect("/login");
   // WorkOS session IDs -> internal UUIDs; null juga berarti user belum
   // terprovision, jadi redirect sesuai kontrak pages di ids.ts.

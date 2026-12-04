@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState, useTransition } from "react";
+import { Play, X } from "lucide-react";
 import { toast } from "sonner";
 import {
   DndContext,
@@ -31,10 +32,17 @@ const COLUMNS = [
 ] as const;
 
 const PRIORITY_BADGE: Record<string, string> = {
-  low: "bg-gray-100 text-gray-700",
-  medium: "bg-blue-100 text-blue-800",
-  high: "bg-orange-100 text-orange-800",
-  urgent: "bg-red-100 text-red-800",
+  low: "border border-status-neutral-border/75 bg-status-neutral-bg text-status-neutral-fg",
+  medium: "border border-status-info-border/75 bg-status-info-bg text-status-info-fg",
+  high: "border border-status-orange-border/75 bg-status-orange-bg text-status-orange-fg",
+  urgent: "border border-status-error-border/75 bg-status-error-bg text-status-error-fg",
+};
+
+const PRIORITY_LABEL: Record<string, string> = {
+  low: "Rendah",
+  medium: "Sedang",
+  high: "Tinggi",
+  urgent: "Mendesak",
 };
 
 interface TaskView extends Task {
@@ -66,29 +74,31 @@ function TaskCard({
       {...listeners}
       {...attributes}
       className={cn(
-        "cursor-grab touch-none rounded-lg border bg-card p-2.5 shadow-sm hover:shadow-md active:cursor-grabbing",
+        "cursor-grab touch-none rounded-xl border border-border bg-card p-3 shadow-elevation-low transition-all duration-150 hover:border-border-strong hover:shadow-elevation-med active:cursor-grabbing dark:bg-secondary/80",
         isDragging && "opacity-40",
-        isOver && "ring-2 ring-primary/40",
+        isOver && "ring-2 ring-brand/45",
       )}
       aria-roledescription="Kartu dapat diseret"
     >
-      <p className="text-sm font-medium">{task.title}</p>
-      <div className="mt-1.5 flex items-center gap-1.5">
+      <p className="text-[13px] leading-snug font-semibold text-foreground">
+        {task.title}
+      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
         <span
           className={cn(
-            "rounded px-1.5 py-0.5 text-[10px] font-medium",
+            "rounded-full px-2 py-0.5 text-[11px] font-medium",
             PRIORITY_BADGE[task.priority] ?? "",
           )}
         >
-          {task.priority}
+          {PRIORITY_LABEL[task.priority] ?? task.priority}
         </span>
         {task.dueDate && (
-          <span className="text-[10px] text-muted-foreground tabular-nums">
+          <span className="text-[11px] text-muted-foreground tabular-nums">
             {task.dueDate}
           </span>
         )}
         {task.assigneeName && (
-          <span className="text-[10px] text-muted-foreground">
+          <span className="text-[11px] text-muted-foreground">
             {task.assigneeName}
           </span>
         )}
@@ -129,20 +139,22 @@ function Column({
 
   return (
     <div
-      className="flex min-w-[220px] flex-1 flex-col gap-2 rounded-lg bg-muted/50 p-2"
+      className="flex min-w-[230px] flex-1 flex-col gap-2 rounded-2xl border border-border bg-muted/45 p-2.5 dark:bg-card/85"
       style={{ contentVisibility: "auto" }}
     >
       <div className="flex items-center justify-between px-1">
-        <h3 className="text-sm font-semibold">{label}</h3>
-        <span className="rounded bg-secondary px-1.5 py-0.5 text-xs tabular-nums text-secondary-foreground">
+        <h3 className="font-heading text-xs font-semibold tracking-wide text-foreground uppercase">
+          {label}
+        </h3>
+        <span className="rounded-full border border-border bg-card px-2 py-0.5 text-[11px] font-medium tabular-nums text-foreground dark:bg-secondary">
           {tasks.length}
         </span>
       </div>
       <div
         ref={setNodeRef}
         className={cn(
-          "flex min-h-[100px] flex-1 flex-col gap-2 rounded-md p-1 transition-colors",
-          isOver && "bg-accent/60 ring-2 ring-primary/40",
+          "flex min-h-[120px] flex-1 flex-col gap-2 rounded-xl p-1 transition-colors",
+          isOver && "bg-brand-muted/50 ring-2 ring-brand/45",
         )}
       >
         {tasks.map((task) => (
@@ -153,7 +165,9 @@ function Column({
                 task-board:134). */}
             {/* pointer-events-none default: opacity-0 saja masih menangkap
                 klik kartu (cubic P3 task-board:154). */}
-            <div className="pointer-events-none absolute right-1 top-1 flex gap-1 opacity-0 transition-opacity group-hover/card:pointer-events-auto group-hover/card:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
+            {/* Di layar sentuh tombol selalu tampil: ditaruh di bawah kartu
+                (static), bukan menimpa baris judul. */}
+            <div className="pointer-events-none absolute top-1.5 right-1.5 flex gap-1 opacity-0 transition-opacity group-hover/card:pointer-events-auto group-hover/card:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:static [@media(hover:none)]:mt-1 [@media(hover:none)]:justify-end [@media(hover:none)]:gap-1.5">
               <button
                 type="button"
                 onClick={(e) => {
@@ -161,10 +175,11 @@ function Column({
                   startTimer(task.id);
                 }}
                 disabled={pending}
-                className="rounded bg-card px-1.5 py-0.5 text-[10px] shadow ring-1 ring-border hover:bg-accent"
+                className="inline-flex min-h-6 items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-foreground shadow-elevation-low hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-8"
                 aria-label={`Mulai timer untuk ${task.title}`}
               >
-                ▶ Timer
+                <Play className="size-3" aria-hidden="true" />
+                Timer
               </button>
               <button
                 type="button"
@@ -173,17 +188,17 @@ function Column({
                   removeTask(task.id);
                 }}
                 disabled={pending}
-                className="rounded bg-card px-1.5 py-0.5 text-[10px] text-red-600 shadow ring-1 ring-border hover:bg-accent"
+                className="inline-flex size-6 items-center justify-center rounded-md border border-border bg-card text-destructive shadow-elevation-low hover:bg-status-error-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-8"
                 aria-label={`Hapus ${task.title}`}
               >
-                ✕
+                <X className="size-3.5" aria-hidden="true" />
               </button>
             </div>
           </div>
         ))}
         {tasks.length === 0 && (
-          <p className="py-5 text-center text-xs text-muted-foreground">
-            Kosong
+          <p className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-border/80 py-6 text-center text-xs text-muted-foreground">
+            Belum ada tugas
           </p>
         )}
       </div>
@@ -278,6 +293,7 @@ export function TaskBoard({
 
   return (
     <DndContext
+      id={`project-task-board-${projectId}`}
       sensors={sensors}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
@@ -300,8 +316,10 @@ export function TaskBoard({
       </div>
       <DragOverlay>
         {activeTask ? (
-          <div className="rounded-lg border bg-card p-2.5 shadow-lg">
-            <p className="text-sm font-medium">{activeTask.title}</p>
+          <div className="rounded-xl border border-border bg-card p-3 shadow-elevation-high">
+            <p className="text-[13px] font-semibold text-foreground">
+              {activeTask.title}
+            </p>
           </div>
         ) : null}
       </DragOverlay>

@@ -303,6 +303,7 @@ export async function deleteTask(
       // Kunci baris snapshot (cubic pr10 r3:9124): stopTimer konkuren tak
       // boleh mengubah state timer setelah snapshot dibaca.
       .for("update");
+    // react-doctor-disable-next-line react-doctor/server-sequential-independent-await -- both reads run on the same transaction connection, and the FOR UPDATE snapshot above must come first
     const [{ total }] = await tx
       .select({ total: sql<number>`count(*)::int` })
       .from(timesheets)

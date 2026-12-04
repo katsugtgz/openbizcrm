@@ -1,23 +1,22 @@
 /**
- * Blast WhatsApp ke daftar kontak (story 83): sumber kontak CRM, cap
- * penerima, audit bernomor samar.
+ * WhatsApp blast to a contact list (story 83): CRM contact source, recipient
+ * cap, audit with masked numbers.
  *
- * Kebijakan rate limit (2 lapis, jujur soal batasnya):
- * 1. sendBlast mengantre FIFO ke outbox yang sama (cap BLAST_MAX_RECIPIENTS
- *    per panggilan) — cepat, tanpa sleep.
- * 2. Penegakan laju kirim ada di WORKER drain (drainOutbox opts
- *    minIntervalMs/maxMessagesPerDrain, ./worker.ts) — gunakan
- *    blastIntervalMs(BLAST_DEFAULT_RATE_PER_MINUTE) agar blast tidak
- *    menembak ratusan pesan sekaligus (pemicu ban — lihat peringatan di
- *    ./service.ts). Estimasi durasi: planBlast().
+ * Rate limit policy (2 layers, honest about its limits):
+ * 1. sendBlast enqueues FIFO to the same outbox in one atomic transaction
+ *    (cap BLAST_MAX_RECIPIENTS per call) — fast, no sleep.
+ * 2. The send rate is enforced in the WORKER drain (drainOutbox opts
+ *    minIntervalMs/maxMessagesPerDrain, ./worker.ts) — use
+ *    blastIntervalMs(BLAST_DEFAULT_RATE_PER_MINUTE) so a blast does not fire
+ *    hundreds of messages at once (a ban trigger — see the warning in
+ *    ./service.ts). Duration estimate: planBlast().
  *
- * Peran: admin (kirim massal + baca PII kontak).
+ * Role: admin (bulk send + reading contact PII).
  */
 import { and, eq, isNotNull } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { requireOrgRole } from "@/lib/org-scope";
-import { recordAudit } from "@/lib/repos/audit-repo";
-import { enqueueWhatsappMessage, maskPhone } from "./service";
+import { enqueueWhatsappBatch, maskPhone } from "./service";
 
 /** Batas penerima per panggilan sendBlast. */
 export const BLAST_MAX_RECIPIENTS = 500;
@@ -123,13 +122,15 @@ export interface BlastResult {
 }
 
 /**
- * Kirim blast: antrekan `message` yang sama ke semua penerima via outbox
- * (FIFO, idempotent resolve, cek connected dari enqueue — panggilan
- * pertama melempar bila sesi belum connected sebelum ada yang antre).
- * Audit ringkas `whatsapp.blast.send` dicatat dengan sampel nomor samar.
+ * Send blast: enqueue the same `message` to all recipients through the
+ * outbox in ONE transaction (enqueueWhatsappBatch): connected check,
+ * multi-row INSERT, and blast audit. All recipients are enqueued or none
+ * at all; a session that is not connected yet throws before anything is
+ * enqueued. The brief `whatsapp.blast.send` audit includes a sample of
+ * masked numbers.
  *
- * Penerima dilewatkan SUDAH ter-resolve (lihat listBlastContacts) agar
- * fungsi ini murni orkestrasi antre + audit dan mudah diuji.
+ * Recipients arrive ALREADY resolved (see listBlastContacts), so this
+ * function is pure enqueue + audit orchestration and easy to test.
  */
 export async function sendBlast(
   userId: string,
@@ -153,26 +154,20 @@ export async function sendBlast(
   }
   const ratePerMinute = input.ratePerMinute ?? BLAST_DEFAULT_RATE_PER_MINUTE;
   const { intervalMs } = planBlast(input.recipients.length, ratePerMinute);
-  const enqueuedIds: string[] = [];
-  for (const r of input.recipients) {
-    const row = await enqueueWhatsappMessage(userId, orgId, {
-      phone: r.phone,
-      message,
-    });
-    enqueuedIds.push(row.id);
-  }
-  await recordAudit({
-    orgId,
+  const rows = await enqueueWhatsappBatch(
     userId,
-    action: "whatsapp.blast.send",
-    entity: "whatsapp_outbox",
-    entityId: null,
-    metadata: {
-      count: enqueuedIds.length,
-      ratePerMinute,
-      intervalMs,
-      phones: maskedPhoneSample(input.recipients.map((r) => r.phone)),
+    orgId,
+    input.recipients.map((r) => ({ phone: r.phone, message })),
+    {
+      action: "whatsapp.blast.send",
+      metadata: {
+        count: input.recipients.length,
+        ratePerMinute,
+        intervalMs,
+        phones: maskedPhoneSample(input.recipients.map((r) => r.phone)),
+      },
     },
-  });
+  );
+  const enqueuedIds = rows.map((r) => r.id);
   return { enqueuedIds, count: enqueuedIds.length, ratePerMinute, intervalMs };
 }

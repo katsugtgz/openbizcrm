@@ -55,6 +55,7 @@ export function NewProjectDialog({
       const result = await createProjectAction(formData);
       if (result.ok) {
         setOpen(false);
+        setClientCompanyId("");
         toast.success("Proyek dibuat.");
         router.refresh();
       } else {
@@ -63,8 +64,18 @@ export function NewProjectDialog({
     });
   }
 
+  // Perusahaan klien dipilih lewat state React, jadi tidak ikut terhapus saat
+  // isi dialog dilepas tutup. Batal, X, Escape dan klik luar lewat jalur yang
+  // sama supaya klien lama tidak menempel ke proyek berikutnya; selama
+  // penyimpanan masih berjalan pilihan dipertahankan, supaya draf tetap ada
+  // kalau gagal.
+  function handleOpenChange(next: boolean) {
+    setOpen(next);
+    if (!next && !pending) setClientCompanyId("");
+  }
+
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
         <Button>Proyek Baru</Button>
       </DialogTrigger>
@@ -101,7 +112,7 @@ export function NewProjectDialog({
             <Button
               type="button"
               variant="outline"
-              onClick={() => setOpen(false)}
+              onClick={() => handleOpenChange(false)}
             >
               Batal
             </Button>
@@ -134,7 +145,11 @@ export function ProjectStatusSelect({
 
   return (
     <Select value={status} onValueChange={change} disabled={pending}>
-      <SelectTrigger className="h-8 w-36 text-xs" aria-label="Status proyek">
+      <SelectTrigger
+        size="sm"
+        className="w-36 text-xs"
+        aria-label="Status proyek"
+      >
         <SelectValue />
       </SelectTrigger>
       <SelectContent>

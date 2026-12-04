@@ -4,16 +4,58 @@ import * as React from "react";
 import { cn } from "cn";
 
 function Table({ className, ...props }: React.ComponentProps<"table">) {
+  const scrollRef = React.useRef<HTMLDivElement>(null);
+  const [scrollEdges, setScrollEdges] = React.useState({
+    left: false,
+    right: false,
+  });
+
+  const updateScroll = React.useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    // Fade hanya kalau bagian tersembunyi melewati lebar pita fadenya
+    // (1.75rem kiri, 2rem kanan); dengan ambang 2px kolom yang masih terlihat
+    // utuh ikut memudar.
+    const left = el.scrollLeft > 28;
+    const right = el.scrollWidth - el.scrollLeft - el.clientWidth > 32;
+    setScrollEdges((prev) =>
+      prev.left === left && prev.right === right ? prev : { left, right },
+    );
+  }, []);
+
+  React.useEffect(() => {
+    updateScroll();
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(updateScroll);
+    ro.observe(el);
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
+    return () => ro.disconnect();
+  }, [updateScroll]);
+
+  const maskClass =
+    scrollEdges.left && scrollEdges.right
+      ? "[mask-image:linear-gradient(to_right,transparent,black_1.75rem,black_calc(100%-2rem),transparent)]"
+      : scrollEdges.right
+        ? "[mask-image:linear-gradient(to_right,black_calc(100%-2rem),transparent)]"
+        : scrollEdges.left
+          ? "[mask-image:linear-gradient(to_right,transparent,black_1.75rem,black)]"
+          : undefined;
+
   return (
-    <div
-      data-slot="table-container"
-      className="relative w-full overflow-x-auto"
-    >
-      <table
-        data-slot="table"
-        className={cn("w-full caption-bottom text-sm", className)}
-        {...props}
-      />
+    <div className="relative w-full overflow-hidden rounded-xl border border-border">
+      <div
+        ref={scrollRef}
+        data-slot="table-container"
+        onScroll={updateScroll}
+        className={cn("w-full overflow-x-auto", maskClass)}
+      >
+        <table
+          data-slot="table"
+          className={cn("w-full caption-bottom text-sm", className)}
+          {...props}
+        />
+      </div>
     </div>
   );
 }
@@ -22,7 +64,10 @@ function TableHeader({ className, ...props }: React.ComponentProps<"thead">) {
   return (
     <thead
       data-slot="table-header"
-      className={cn("[&_tr]:border-b", className)}
+      className={cn(
+        "bg-muted/50 dark:bg-white/[0.04] [&_tr]:border-b [&_tr]:border-border",
+        className,
+      )}
       {...props}
     />
   );
@@ -32,7 +77,10 @@ function TableBody({ className, ...props }: React.ComponentProps<"tbody">) {
   return (
     <tbody
       data-slot="table-body"
-      className={cn("[&_tr:last-child]:border-0", className)}
+      className={cn(
+        "bg-card [&_tr:last-child]:border-0",
+        className,
+      )}
       {...props}
     />
   );
@@ -43,7 +91,7 @@ function TableFooter({ className, ...props }: React.ComponentProps<"tfoot">) {
     <tfoot
       data-slot="table-footer"
       className={cn(
-        "border-t bg-muted/50 font-medium [&>tr]:last:border-b-0",
+        "border-t border-border bg-muted/45 font-medium [&>tr]:last:border-b-0",
         className,
       )}
       {...props}
@@ -56,7 +104,7 @@ function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
     <tr
       data-slot="table-row"
       className={cn(
-        "border-b transition-colors hover:bg-muted/50 has-aria-expanded:bg-muted/50 data-[state=selected]:bg-muted",
+        "border-b border-border transition-colors duration-100 hover:bg-accent/45 has-aria-expanded:bg-accent/45 data-[state=selected]:bg-brand-muted/50",
         className,
       )}
       {...props}
@@ -69,7 +117,7 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
     <th
       data-slot="table-head"
       className={cn(
-        "h-10 px-2 text-left align-middle font-medium whitespace-nowrap text-foreground [&:has([role=checkbox])]:pr-0",
+        "h-10 px-3.5 text-left align-middle text-xs font-semibold tracking-wide text-muted-foreground whitespace-nowrap [&:has([role=checkbox])]:pr-0",
         className,
       )}
       {...props}
@@ -82,7 +130,7 @@ function TableCell({ className, ...props }: React.ComponentProps<"td">) {
     <td
       data-slot="table-cell"
       className={cn(
-        "p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0",
+        "px-3.5 py-2.5 align-middle text-[13.5px] whitespace-nowrap [&:has([role=checkbox])]:pr-0",
         className,
       )}
       {...props}
@@ -97,7 +145,7 @@ function TableCaption({
   return (
     <caption
       data-slot="table-caption"
-      className={cn("mt-4 text-sm text-muted-foreground", className)}
+      className={cn("mt-3 px-3 pb-2 text-xs text-muted-foreground", className)}
       {...props}
     />
   );

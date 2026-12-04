@@ -2,10 +2,26 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
-import { useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
+import {
+  ArrowLeft,
+  FileText,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { toast } from "sonner";
+import { EmptyState } from "@/components/empty-state";
 import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -71,8 +87,6 @@ export function CloudBrowser({
         toast.error(result.error ?? "Gagal menyiapkan unggahan.");
         return;
       }
-      // Content-Type WAJIB MIME bertanda dari presign (cubic pr10
-      // drive:221): file.type asli bisa dinormalisasi server.
       const put = await fetch(result.uploadUrl, {
         method: "PUT",
         body: file,
@@ -128,85 +142,156 @@ export function CloudBrowser({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       <div className="grid gap-4 md:grid-cols-2">
-        <form onSubmit={upload} className="space-y-2 rounded-md border p-4">
-          <Label htmlFor="cloud-file">Unggah Berkas</Label>
-          <Input
-            id="cloud-file"
-            ref={fileInputRef}
-            type="file"
-            required
-            aria-label="Pilih berkas untuk diunggah"
-          />
-          <Button type="submit" size="sm" disabled={uploading}>
-            {uploading ? "Mengunggah…" : "Unggah"}
-          </Button>
-        </form>
-        <form
-          onSubmit={createFolder}
-          className="space-y-2 rounded-md border p-4"
-        >
-          <Label htmlFor="cloud-folder">Folder Baru</Label>
-          <Input
-            id="cloud-folder"
-            name="name"
-            placeholder="Nama folder"
-            required
-          />
-          <Button type="submit" size="sm" variant="outline" disabled={pending}>
-            {pending ? "Menyimpan…" : "Buat Folder"}
-          </Button>
-        </form>
+        <Card>
+          <CardHeader>
+            <CardTitle>Unggah Berkas</CardTitle>
+            <CardDescription>
+              Unggah dokumen langsung ke penyimpanan R2 organisasi.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={upload} className="space-y-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="cloud-file">Berkas</Label>
+                <Input
+                  id="cloud-file"
+                  ref={fileInputRef}
+                  type="file"
+                  required
+                  aria-label="Pilih berkas untuk diunggah"
+                />
+              </div>
+              <Button type="submit" size="sm" disabled={uploading}>
+                <Upload className="size-3.5" aria-hidden="true" />
+                {uploading ? "Mengunggah…" : "Unggah"}
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Folder Baru</CardTitle>
+            <CardDescription>
+              Kelompokkan dokumen proyek atau departemen dalam folder.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={createFolder} className="space-y-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="cloud-folder">Nama Folder</Label>
+                <Input
+                  id="cloud-folder"
+                  name="name"
+                  placeholder="Dokumen HR, Kontrak Klien…"
+                  required
+                />
+              </div>
+              <Button
+                type="submit"
+                size="sm"
+                variant="outline"
+                disabled={pending}
+              >
+                <FolderPlus className="size-3.5" aria-hidden="true" />
+                {pending ? "Menyimpan…" : "Buat Folder"}
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
       </div>
-      <div className="space-y-1" role="list" aria-label="Isi folder">
-        {folderId && (
-          // Naik satu tingkat ke induk (cubic cloud-browser.tsx:155),
-          // bukan langsung root.
-          <Link
-            href={parentFolderId ? `/cloud?f=${parentFolderId}` : "/cloud"}
-            className="block rounded-md px-3 py-2 text-sm text-muted-foreground hover:bg-accent"
-          >
-            ← Folder induk
-          </Link>
-        )}
-        {folders.map((d) => (
-          <Link
-            key={d.id}
-            role="listitem"
-            href={`/cloud?f=${d.id}`}
-            className="block rounded-md border px-3 py-2 text-sm font-medium hover:bg-accent"
-          >
-            📁 {d.name}
-          </Link>
-        ))}
-        {files.map((f) => (
-          <div
-            key={f.id}
-            role="listitem"
-            className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm"
-          >
-            <div className="min-w-0">
-              <p className="truncate font-medium">{f.fileName}</p>
-              <p className="text-xs text-muted-foreground">
-                {f.mimeType} · {f.size} · {f.uploadedAt}
-              </p>
-            </div>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={pending}
-              onClick={() => remove(f.id)}
-              aria-label={`Hapus ${f.fileName}`}
-            >
-              Hapus
-            </Button>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Isi Folder</CardTitle>
+          <CardDescription>
+            {folders.length} folder · {files.length} berkas
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {/* Daftar hanya dirender bila berisi link induk, folder, atau berkas
+              (<ul> kosong tetap dibacakan "list"). role="list" dipasang karena
+              WebKit baca <ul> tanpa marker sebagai group. */}
+          <div className="space-y-2">
+            {(folderId || folders.length > 0 || files.length > 0) && (
+              <ul role="list" className="space-y-2" aria-label="Isi folder">
+                {folderId && (
+                  <li>
+                    <Link
+                      href={
+                        parentFolderId ? `/cloud?f=${parentFolderId}` : "/cloud"
+                      }
+                      className="inline-flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <ArrowLeft className="size-4" aria-hidden="true" />
+                      Folder induk
+                    </Link>
+                  </li>
+                )}
+                {folders.map((d) => (
+                  <li key={d.id}>
+                    <Link
+                      href={`/cloud?f=${d.id}`}
+                      className="flex items-center gap-3 rounded-xl border border-border bg-muted/35 px-3.5 py-2.5 text-sm font-medium text-foreground transition-colors hover:border-border-strong hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-background/60"
+                    >
+                      <span
+                        className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-brand-muted text-brand-muted-foreground"
+                        aria-hidden="true"
+                      >
+                        <Folder className="size-4" />
+                      </span>
+                      <span className="truncate">{d.name}</span>
+                    </Link>
+                  </li>
+                ))}
+                {files.map((f) => (
+                  <li
+                    key={f.id}
+                    className="flex items-center justify-between gap-3 rounded-xl border border-border bg-muted/35 px-3.5 py-2.5 text-sm dark:bg-background/60"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span
+                        className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-status-neutral-bg text-status-neutral-fg"
+                        aria-hidden="true"
+                      >
+                        <FileText className="size-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="truncate font-medium text-foreground">
+                          {f.fileName}
+                        </p>
+                        <p className="truncate text-xs text-muted-foreground">
+                          {f.mimeType} · {f.size} · {f.uploadedAt}
+                        </p>
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={pending}
+                      onClick={() => remove(f.id)}
+                      aria-label={`Hapus ${f.fileName}`}
+                      className="text-muted-foreground hover:text-status-error-fg"
+                    >
+                      <Trash2 className="size-3.5" aria-hidden="true" />
+                      Hapus
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {folders.length === 0 && files.length === 0 && (
+              <EmptyState
+                icon={FolderOpen}
+                title="Folder kosong"
+                description="Unggah berkas pertama atau buat folder baru di atas untuk mulai menyimpan dokumen."
+              />
+            )}
           </div>
-        ))}
-        {folders.length === 0 && files.length === 0 && (
-          <p className="text-sm text-muted-foreground">Folder kosong.</p>
-        )}
-      </div>
+        </CardContent>
+      </Card>
     </div>
   );
 }

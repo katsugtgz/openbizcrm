@@ -7,13 +7,13 @@ import { cn } from "@/lib/utils";
 
 const DAY_LABELS = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
 
-/** Titik status: hijau ontime/wfh, kuning late, merah absent. */
+/** Titik status semantik AstryX: hijau ontime/wfh, kuning late, merah absent, biru leave. */
 const DOT: Record<string, string> = {
-  ontime: "bg-green-500",
-  wfh: "bg-green-400",
-  late: "bg-yellow-500",
-  absent: "bg-red-500",
-  leave: "bg-blue-400",
+  ontime: "bg-status-success-dot",
+  wfh: "bg-status-success-dot/70",
+  late: "bg-status-warning-dot",
+  absent: "bg-status-error-dot",
+  leave: "bg-status-info-dot",
 };
 
 /**
@@ -60,8 +60,7 @@ export async function MiniCalendar({
           <Button
             asChild
             variant="outline"
-            size="icon"
-            className="size-7"
+            size="icon-xs"
             aria-label="Bulan sebelumnya"
           >
             <Link href={`/presensi?m=${prev}`} aria-label="Bulan sebelumnya">
@@ -71,8 +70,7 @@ export async function MiniCalendar({
           <Button
             asChild
             variant="outline"
-            size="icon"
-            className="size-7"
+            size="icon-xs"
             aria-label="Bulan berikutnya"
           >
             <Link href={`/presensi?m=${next}`} aria-label="Bulan berikutnya">
