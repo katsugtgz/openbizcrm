@@ -1,13 +1,11 @@
 import { Suspense } from "react";
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
+import { notFound } from "next/navigation";
+import { jakartaDateISO } from "@/lib/date";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { invoiceStatusMeta } from "@/lib/invoicing/labels";
 import { getInvoice, listInvoicePayments } from "@/lib/invoicing/service";
 import { getCompany } from "@/lib/repos/crm-repo";
-import { jakartaDateISO } from "@/lib/attendance/rules";
 import { formatIDR } from "@/lib/money";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -39,14 +37,11 @@ export const metadata = { title: "Detail Faktur" };
 
 async function InvoiceDetail({
   orgId,
-  userId,
   invoiceId,
 }: {
   orgId: string;
-  userId: string;
   invoiceId: string;
 }) {
-  await requireOrgRole(userId, orgId, "member");
   const data = await getInvoice(orgId, invoiceId);
   if (!data) notFound();
   const { invoice, items } = data;
@@ -202,16 +197,14 @@ export default async function InvoiceDetailPage({
 }: {
   params: Promise<{ invoiceId: string }>;
 }) {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids!;
-  const { invoiceId } = await params;
+  const [{ invoiceId }, { orgId }] = await Promise.all([
+    params,
+    requireWorkspaceSession("member"),
+  ]);
 
   return (
     <Suspense fallback={<DetailSkeleton />}>
-      <InvoiceDetail orgId={orgId} userId={userId} invoiceId={invoiceId} />
+      <InvoiceDetail orgId={orgId} invoiceId={invoiceId} />
     </Suspense>
   );
 }

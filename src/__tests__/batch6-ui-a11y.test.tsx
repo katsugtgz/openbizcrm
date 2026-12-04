@@ -21,8 +21,7 @@ const wire = vi.hoisted(() => ({
   requireOrgRole: vi.fn(),
   listProjects: vi.fn(),
   listCompanies: vi.fn(),
-  listCourses: vi.fn(),
-  listMaterials: vi.fn(),
+  listCoursesWithMaterials: vi.fn(),
   listCompletions: vi.fn(),
 }));
 
@@ -48,9 +47,8 @@ vi.mock("@/lib/repos/project-repo", () => ({
 vi.mock("@/lib/repos/crm-repo", () => ({
   listCompanies: wire.listCompanies,
 }));
-vi.mock("@/lib/review/service", () => ({
-  listCourses: wire.listCourses,
-  listMaterials: wire.listMaterials,
+vi.mock("@/lib/lms/service", () => ({
+  listCoursesWithMaterials: wire.listCoursesWithMaterials,
   listCompletions: wire.listCompletions,
 }));
 vi.mock("@/app/(app)/proyek/project-dialogs", () => ({
@@ -115,7 +113,11 @@ async function awaitServerComponents(node: ReactNode): Promise<unknown> {
 beforeEach(() => {
   vi.clearAllMocks();
   wire.getSession.mockResolvedValue(USER);
-  wire.resolveSessionIds.mockResolvedValue({ userId: SELF, orgId: ORG });
+  wire.resolveSessionIds.mockResolvedValue({
+    userId: SELF,
+    orgId: ORG,
+    role: "member",
+  });
   wire.requireOrgRole.mockResolvedValue({ role: "member" });
   wire.listProjects.mockResolvedValue([]);
   wire.listCompanies.mockResolvedValue([]);
@@ -219,7 +221,7 @@ describe("proyek page, empty list", () => {
     screen.getByText("Belum ada proyek").nextElementSibling;
 
   async function renderAs(role: "member" | "admin" | "owner") {
-    wire.requireOrgRole.mockResolvedValue({ role });
+    wire.resolveSessionIds.mockResolvedValue({ userId: SELF, orgId: ORG, role });
     render((await awaitServerComponents(await ProyekPage())) as ReactElement);
   }
 
@@ -249,7 +251,7 @@ describe("course pages", () => {
     screen.getByText(title).closest('[data-slot="card"]') as HTMLElement;
 
   beforeEach(() => {
-    wire.listCourses.mockResolvedValue([
+    wire.listCoursesWithMaterials.mockResolvedValue([
       {
         id: "c-1",
         orgId: ORG,
@@ -257,6 +259,16 @@ describe("course pages", () => {
         description: "Untuk tim sales",
         createdBy: null,
         createdAt: new Date("2026-01-01T00:00:00Z"),
+        materials: [
+          {
+            id: "m-1",
+            orgId: ORG,
+            courseId: "c-1",
+            title: "Bab 1",
+            content: "Baris satu",
+            createdAt: new Date(),
+          },
+        ],
       },
       {
         id: "c-2",
@@ -265,22 +277,9 @@ describe("course pages", () => {
         description: null,
         createdBy: null,
         createdAt: new Date("2026-01-01T00:00:00Z"),
+        materials: [],
       },
     ]);
-    wire.listMaterials.mockImplementation(async (_orgId: string, courseId) =>
-      courseId === "c-1"
-        ? [
-            {
-              id: "m-1",
-              orgId: ORG,
-              courseId,
-              title: "Bab 1",
-              content: "Baris satu",
-              createdAt: new Date(),
-            },
-          ]
-        : [],
-    );
     wire.listCompletions.mockResolvedValue([{ courseId: "c-2" }]);
   });
 

@@ -4,6 +4,7 @@ import {
   UUIDContractError,
   assertInternalId,
   hasRole,
+  isUuid,
   requireOrgRole,
   requireRole,
   type DbExecutor,
@@ -115,6 +116,24 @@ describe("internal-UUID contract", () => {
       expect(err).toBeInstanceOf(UUIDContractError);
       expect((err as UUIDContractError).parameter).toBe("orgId");
     }
+  });
+});
+
+describe("isUuid", () => {
+  it("accepts canonical PostgreSQL hex UUIDs case-insensitively", () => {
+    expect(isUuid("550e8400-e29b-41d4-a716-446655440000")).toBe(true);
+    expect(isUuid("00000000-0000-0000-0000-000000000000")).toBe(true);
+    expect(isUuid("6F9619FF-8B86-D011-B42D-00C04FC964FF")).toBe(true);
+    expect(isUuid("11111111-1111-1111-1111-111111111111")).toBe(true);
+  });
+
+  it("rejects WorkOS IDs, empty, truncated, and injection strings", () => {
+    expect(isUuid("")).toBe(false);
+    expect(isUuid("user_01H5Z3")).toBe(false);
+    expect(isUuid("org_01H5Z3")).toBe(false);
+    expect(isUuid("550e8400-e29b-41d4-a716")).toBe(false);
+    expect(isUuid('x";\r\nFoo: bar')).toBe(false);
+    expect(isUuid("1' OR '1'='1")).toBe(false);
   });
 });
 

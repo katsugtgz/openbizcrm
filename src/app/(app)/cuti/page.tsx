@@ -1,7 +1,6 @@
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { redirect } from "next/navigation";
 import { CalendarCheck, CalendarClock, CalendarOff } from "lucide-react";
+import { jakartaDateISO } from "@/lib/date";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import {
   computeDuration,
   getEmployeeLeaveBalance,
@@ -9,9 +8,8 @@ import {
   type LeaveBalanceSummary,
 } from "@/lib/leave/service";
 import { getEmployeeByUser } from "@/lib/repos/hrm-repo";
-import { jakartaDateISO } from "@/lib/attendance/rules";
 import { submitLeaveAction, actLeaveAction } from "./actions";
-import { LeaveToasts } from "./toasts";
+import { SearchParamToasts } from "@/components/search-param-toasts";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
@@ -255,13 +253,10 @@ export default async function CutiPage({
 }: {
   searchParams: Promise<{ ok?: string; error?: string }>;
 }) {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  // WorkOS session IDs -> internal UUIDs (cubic P1 cuti-page:102).
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids;
-  const sp = await searchParams;
+  const [sp, { userId, orgId }] = await Promise.all([
+    searchParams,
+    requireWorkspaceSession("member"),
+  ]);
 
   return (
     <div className="flex flex-col gap-6">
@@ -274,7 +269,7 @@ export default async function CutiPage({
         <LeaveSection userId={userId} orgId={orgId} />
       </Suspense>
       {/* hasil server action via searchParams -> toast klien */}
-      <LeaveToasts ok={sp.ok} error={sp.error} />
+      <SearchParamToasts ok={sp.ok} error={sp.error} />
     </div>
   );
 }

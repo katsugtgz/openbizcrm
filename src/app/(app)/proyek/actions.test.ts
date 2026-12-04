@@ -67,7 +67,11 @@ beforeEach(() => {
     email: "owner@contoh.co.id",
     sessionId: "fake-session",
   });
-  wire.resolveSessionIds.mockResolvedValue({ userId: USER, orgId: ORG });
+  wire.resolveSessionIds.mockResolvedValue({
+    userId: USER,
+    orgId: ORG,
+    role: "owner",
+  });
 });
 
 describe("proyek server actions", () => {
@@ -124,7 +128,11 @@ describe("proyek server actions", () => {
 
     vi.clearAllMocks();
     wire.getSession.mockResolvedValue({ id: "seed-owner-1" });
-    wire.resolveSessionIds.mockResolvedValue({ userId: USER, orgId: ORG });
+    wire.resolveSessionIds.mockResolvedValue({
+    userId: USER,
+    orgId: ORG,
+    role: "owner",
+  });
     wire.createTaskTemplate.mockRejectedValue(
       new ValidationError("Nama template wajib diisi."),
     );
@@ -145,7 +153,11 @@ describe("proyek server actions", () => {
 
     vi.clearAllMocks();
     wire.getSession.mockResolvedValue({ id: "seed-owner-1" });
-    wire.resolveSessionIds.mockResolvedValue({ userId: USER, orgId: ORG });
+    wire.resolveSessionIds.mockResolvedValue({
+    userId: USER,
+    orgId: ORG,
+    role: "owner",
+  });
     wire.deleteTaskTemplate.mockRejectedValue(
       new NotFoundError("Template tugas tidak ditemukan."),
     );

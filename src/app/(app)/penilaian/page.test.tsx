@@ -89,7 +89,11 @@ async function awaitServerComponents(node: ReactNode): Promise<unknown> {
 beforeEach(() => {
   vi.clearAllMocks();
   wire.getSession.mockResolvedValue(USER);
-  wire.resolveSessionIds.mockResolvedValue({ userId: SELF, orgId: ORG });
+  wire.resolveSessionIds.mockResolvedValue({
+    userId: SELF,
+    orgId: ORG,
+    role: "member",
+  });
   wire.requireOrgRole.mockResolvedValue({ role: "member" });
   wire.listForms.mockResolvedValue([
     {
@@ -173,6 +177,11 @@ describe("PenilaianPage & AggregateSection", () => {
   });
 
   it("admin renders AggregateSection and fetches forms, periods, and members once each", async () => {
+    wire.resolveSessionIds.mockResolvedValue({
+      userId: SELF,
+      orgId: ORG,
+      role: "admin",
+    });
     wire.requireOrgRole.mockResolvedValue({ role: "admin" });
 
     const tree = await awaitServerComponents(await PenilaianPage());

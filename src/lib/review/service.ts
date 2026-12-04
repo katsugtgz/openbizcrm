@@ -13,7 +13,7 @@ import {
   type ReviewPeriod,
   type ReviewResponse,
 } from "@/db/schema";
-import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
+import { isUuid, NotFoundError, requireOrgRole } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
 import { aggregate360 } from "./aggregate";
 import { validateAnswers, validateFieldDefs } from "./validate";
@@ -25,10 +25,14 @@ export { validateFieldDefs } from "./validate";
  * read-modify-write dalam satu transaksi (pola accounting/service.ts).
  */
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export class ReviewError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ReviewError";
+  }
+}
 
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 function slugify(title: string): string {
   return title
@@ -49,7 +53,7 @@ export async function createForm(
 ): Promise<ReviewForm> {
   await requireOrgRole(userId, orgId, "member");
   const invalid = validateFieldDefs(input.fields);
-  if (invalid) throw new Error(invalid);
+  if (invalid) throw new ReviewError(invalid);
   const [row] = await db
     .insert(reviewForms)
     .values({
@@ -90,10 +94,10 @@ export async function updateForm(
       .for("update");
     if (!form) throw new NotFoundError("Form tidak ditemukan.");
     if (form.status !== "draft")
-      throw new Error("Hanya form draft yang bisa diubah.");
+      throw new ReviewError("Hanya form draft yang bisa diubah.");
     if (input.fields) {
       const invalid = validateFieldDefs(input.fields);
-      if (invalid) throw new Error(invalid);
+      if (invalid) throw new ReviewError(invalid);
     }
     const [row] = await tx
       .update(reviewForms)
@@ -140,7 +144,7 @@ export async function publishForm(
     if (!form) throw new NotFoundError("Form tidak ditemukan.");
     if (form.status === "active") return form; // idempoten
     if (form.status === "closed")
-      throw new Error("Form sudah ditutup, tidak bisa dipublish ulang.");
+      throw new ReviewError("Form sudah ditutup, tidak bisa dipublish ulang.");
 
     const base = slugify(form.title) || "form";
     let slug = base;
@@ -237,7 +241,7 @@ export async function verifyAssignmentToken(
   formId: string,
   orgId: string,
 ): Promise<boolean> {
-  if (!UUID_RE.test(assignmentId)) return false;
+  if (!isUuid(assignmentId)) return false;
   const [row] = await db
     .select({ id: reviewAssignments.id })
     .from(reviewAssignments)
@@ -276,7 +280,7 @@ function normalizeReviewDate(
     !Number.isNaN(dt.getTime()) &&
     dt.toISOString().slice(0, 10) === v;
   if (!real) {
-    throw new Error(`Tanggal ${label} tidak valid (pakai YYYY-MM-DD).`);
+    throw new ReviewError(`Tanggal ${label} tidak valid (pakai YYYY-MM-DD).`);
   }
   return v;
 }
@@ -295,11 +299,11 @@ export async function createPeriod(
 ): Promise<ReviewPeriod> {
   await requireOrgRole(userId, orgId, "member");
   const title = input.title.trim();
-  if (!title) throw new Error("Judul periode wajib diisi.");
+  if (!title) throw new ReviewError("Judul periode wajib diisi.");
   const startDate = normalizeReviewDate(input.startDate, "mulai");
   const endDate = normalizeReviewDate(input.endDate, "selesai");
   if (startDate && endDate && startDate > endDate) {
-    throw new Error("Tanggal selesai harus sama atau setelah tanggal mulai.");
+    throw new ReviewError("Tanggal selesai harus sama atau setelah tanggal mulai.");
   }
   // Atomik: cek form aktif + insert dalam satu transaksi (lock org lalu
   // lock row form — urutan sama di seluruh mutasi review untuk cegah AB-BA
@@ -318,7 +322,7 @@ export async function createPeriod(
       .for("update");
     if (!form) throw new NotFoundError("Form tidak ditemukan.");
     if (form.status !== "active")
-      throw new Error("Periode hanya bisa memakai form aktif.");
+      throw new ReviewError("Periode hanya bisa memakai form aktif.");
     const [row] = await tx
       .insert(reviewPeriods)
       .values({
@@ -370,7 +374,7 @@ export async function assignReviewers(
   pairs: AutoAssignInput["pairs"],
 ): Promise<ReviewAssignment[]> {
   await requireOrgRole(userId, orgId, "member");
-  if (pairs.length === 0) throw new Error("Daftar penilai kosong.");
+  if (pairs.length === 0) throw new ReviewError("Daftar penilai kosong.");
 
   return db.transaction(async (tx) => {
     await tx.execute(
@@ -388,7 +392,7 @@ export async function assignReviewers(
       .for("update");
     if (!period) throw new NotFoundError("Periode tidak ditemukan.");
     if (period.status !== "open")
-      throw new Error("Periode sudah ditutup, tidak bisa menambah assignment.");
+      throw new ReviewError("Periode sudah ditutup, tidak bisa menambah assignment.");
 
     // Semua penilai + yang dinilai wajib anggota organisasi ini — cegah
     // assignment lintas organisasi.
@@ -520,7 +524,7 @@ async function submitAssignmentInTx(
     throw new NotFoundError("Assignment tidak ditemukan.");
   }
   if (assignment.status === "submitted") {
-    throw new Error(
+    throw new ReviewError(
       isPublic
         ? "Penilaian untuk tautan ini sudah pernah dikirim."
         : "Anda sudah mengirim penilaian untuk orang ini.",
@@ -534,7 +538,7 @@ async function submitAssignmentInTx(
     .limit(1)
     .for("update");
   if (!period || period.status !== "open") {
-    throw new Error("Periode penilaian sudah ditutup.");
+    throw new ReviewError("Periode penilaian sudah ditutup.");
   }
   // Assignment wajib milik periode form ini — cegah tautan publik form A
   // mengisi assignment periode form B di organisasi yang sama.
@@ -555,7 +559,7 @@ async function submitAssignmentInTx(
 
   const errors = validateAnswers(form.fields, answers);
   if (Object.keys(errors).length > 0) {
-    throw new Error(Object.values(errors).join(" "));
+    throw new ReviewError(Object.values(errors).join(" "));
   }
 
   const [response] = await tx
@@ -752,11 +756,3 @@ export async function listResponsesForPeriod(orgId: string, periodId: string) {
     )
     .orderBy(desc(reviewResponses.submittedAt));
 }
-
-// Compatibility re-exports until Wave 2 migrates dashboard/laporan/lms/pelatihan + test mocks.
-export { listAnnouncements } from "@/lib/announcements/service";
-export {
-  listCompletions,
-  listCourses,
-  listMaterials,
-} from "@/lib/lms/service";

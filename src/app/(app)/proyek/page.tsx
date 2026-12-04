@@ -1,10 +1,8 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { redirect } from "next/navigation";
 import { Clock, FolderKanban } from "lucide-react";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { hasRole, requireOrgRole } from "@/lib/org-scope";
+import { hasRole } from "@/lib/org-scope";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { listProjects } from "@/lib/repos/project-repo";
 import { listCompanies } from "@/lib/repos/crm-repo";
 import { projectStatusMeta } from "@/lib/tasks/labels";
@@ -34,13 +32,11 @@ export const metadata = { title: "Proyek" };
 
 async function ProjectTable({
   orgId,
-  userId,
+  isAdmin,
 }: {
   orgId: string;
-  userId: string;
+  isAdmin: boolean;
 }) {
-  const { role } = await requireOrgRole(userId, orgId, "member");
-  const isAdmin = hasRole(role, "admin");
   const [projects, companies] = await Promise.all([
     listProjects(orgId),
     listCompanies(orgId),
@@ -143,11 +139,8 @@ function TableSkeleton() {
 export const instant = false;
 
 export default async function ProyekPage() {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids!;
+  const { orgId, role } = await requireWorkspaceSession("member");
+  const isAdmin = hasRole(role, "admin");
 
   return (
     <div className="flex flex-col gap-6">
@@ -163,28 +156,22 @@ export default async function ProyekPage() {
                 Timesheet Saya
               </Link>
             </Button>
-            <Suspense fallback={null}>
-              <CompaniesGate orgId={orgId} userId={userId} />
-            </Suspense>
+            {isAdmin && (
+              <Suspense fallback={null}>
+                <CompaniesGate orgId={orgId} />
+              </Suspense>
+            )}
           </>
         }
       />
       <Suspense fallback={<TableSkeleton />}>
-        <ProjectTable orgId={orgId} userId={userId} />
+        <ProjectTable orgId={orgId} isAdmin={isAdmin} />
       </Suspense>
     </div>
   );
 }
 
-async function CompaniesGate({
-  orgId,
-  userId,
-}: {
-  orgId: string;
-  userId: string;
-}) {
-  const { role } = await requireOrgRole(userId, orgId, "member");
-  if (!hasRole(role, "admin")) return null;
+async function CompaniesGate({ orgId }: { orgId: string }) {
   const companies = await listCompanies(orgId);
   return (
     <NewProjectDialog

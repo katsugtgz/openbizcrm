@@ -1,8 +1,7 @@
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { hasRole, requireOrgRole } from "@/lib/org-scope";
+import { notFound } from "next/navigation";
+import { hasRole } from "@/lib/org-scope";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { getEmployee, type Employee } from "@/lib/repos/hrm-repo";
 import { formatIDR } from "@/lib/money";
 import { formatTaxStatus } from "@/lib/hrm/tax-status";
@@ -77,13 +76,10 @@ export default async function KaryawanDetailPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  const [{ id }, user] = await Promise.all([params, session.getSession()]);
-  if (!user) redirect("/login");
-  // WorkOS session IDs -> internal UUIDs (cubic P1 karyawan-id:37).
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids;
-  const { role } = await requireOrgRole(userId, orgId, "member");
+  const [{ id }, { userId, orgId, role }] = await Promise.all([
+    params,
+    requireWorkspaceSession("member"),
+  ]);
   const employee = await getEmployee(orgId, id);
   if (!employee) notFound();
   // Gaji + rekening sensitif: hanya admin/owner atau karyawan ybs

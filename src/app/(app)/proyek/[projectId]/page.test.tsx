@@ -85,7 +85,11 @@ async function renderPage() {
 beforeEach(() => {
   vi.clearAllMocks();
   wire.getSession.mockResolvedValue({ id: "user_1" });
-  wire.resolveSessionIds.mockResolvedValue({ userId: USER, orgId: ORG });
+  wire.resolveSessionIds.mockResolvedValue({
+    userId: USER,
+    orgId: ORG,
+    role: "member",
+  });
   wire.getProject.mockResolvedValue({
     id: PROJECT,
     orgId: ORG,
@@ -100,7 +104,11 @@ beforeEach(() => {
 
 describe("ProjectDetailPage admin gating", () => {
   it("hides ProjectStatusSelect and DeleteProjectButton for members", async () => {
-    wire.requireOrgRole.mockResolvedValue({ role: "member" });
+    wire.resolveSessionIds.mockResolvedValue({
+      userId: USER,
+      orgId: ORG,
+      role: "member",
+    });
 
     await renderPage();
 
@@ -114,7 +122,11 @@ describe("ProjectDetailPage admin gating", () => {
   });
 
   it("shows ProjectStatusSelect and DeleteProjectButton for admins", async () => {
-    wire.requireOrgRole.mockResolvedValue({ role: "admin" });
+    wire.resolveSessionIds.mockResolvedValue({
+      userId: USER,
+      orgId: ORG,
+      role: "admin",
+    });
 
     await renderPage();
 

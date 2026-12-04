@@ -1,10 +1,7 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { redirect } from "next/navigation";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { assertISODate } from "@/lib/accounting/engine";
-import { jakartaDateISO } from "@/lib/attendance/rules";
+import { assertISODate, jakartaDateISO } from "@/lib/date";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { getOpenTimer, listMine } from "@/lib/timesheet/service";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -188,12 +185,7 @@ export default async function TimesheetPage({
 }: {
   searchParams: Promise<{ week?: string }>;
 }) {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  // WorkOS session IDs -> internal UUIDs, resolved once for the whole page.
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids;
+  const { userId, orgId } = await requireWorkspaceSession("member");
 
   const sp = await searchParams;
   // WIB kalender, bukan UTC.

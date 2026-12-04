@@ -1,10 +1,8 @@
 import { Suspense } from "react";
-import { redirect } from "next/navigation";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { hasRole, requireOrgRole } from "@/lib/org-scope";
+import { jakartaDateISO } from "@/lib/date";
+import { hasRole } from "@/lib/org-scope";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { listAccounts, listJournalEntries } from "@/lib/accounting/service";
-import { jakartaDateISO } from "@/lib/attendance/rules";
 import { formatIDR } from "@/lib/money";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -31,8 +29,7 @@ import { ClosePeriodDialog } from "./close-period-dialog";
 
 export const metadata = { title: "Jurnal" };
 
-async function Entries({ orgId, userId }: { orgId: string; userId: string }) {
-  await requireOrgRole(userId, orgId, "member");
+async function Entries({ orgId }: { orgId: string }) {
   const [entries, accounts] = await Promise.all([
     listJournalEntries(orgId),
     listAccounts(orgId),
@@ -110,11 +107,8 @@ function EntriesSkeleton() {
 export const instant = false;
 
 export default async function JurnalPage() {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids!;
+  const { orgId, role } = await requireWorkspaceSession("member");
+  const isAdmin = hasRole(role, "admin");
 
   return (
     <div className="flex flex-col gap-6">
@@ -124,45 +118,22 @@ export default async function JurnalPage() {
         description="Entri double-entry: draf dulu, posting untuk efek saldo."
         actions={
           <>
+            {isAdmin && <ClosePeriodDialog />}
             <Suspense fallback={null}>
-              <ClosePeriodGate orgId={orgId} userId={userId} />
-            </Suspense>
-            <Suspense fallback={null}>
-              <NewEntryGate orgId={orgId} userId={userId} />
+              <NewEntryGate orgId={orgId} />
             </Suspense>
           </>
         }
       />
       <AkuntansiNav />
       <Suspense fallback={<EntriesSkeleton />}>
-        <Entries orgId={orgId} userId={userId} />
+        <Entries orgId={orgId} />
       </Suspense>
     </div>
   );
 }
 
-// Admin-only: member tidak boleh lihat tombol tutup periode (cubic pr8
-// close-period:42 — closePeriod selalu gagal utk member).
-async function ClosePeriodGate({
-  orgId,
-  userId,
-}: {
-  orgId: string;
-  userId: string;
-}) {
-  const { role } = await requireOrgRole(userId, orgId, "member");
-  if (!hasRole(role, "admin")) return null;
-  return <ClosePeriodDialog />;
-}
-
-async function NewEntryGate({
-  orgId,
-  userId,
-}: {
-  orgId: string;
-  userId: string;
-}) {
-  await requireOrgRole(userId, orgId, "member");
+async function NewEntryGate({ orgId }: { orgId: string }) {
   const accounts = await listAccounts(orgId);
   const today = jakartaDateISO(new Date());
   return (

@@ -1,8 +1,6 @@
-import { redirect } from "next/navigation";
 import { Megaphone } from "lucide-react";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
+import { formatWIB } from "@/lib/date";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { listAnnouncements } from "@/lib/announcements/service";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
@@ -17,20 +15,11 @@ import { NewAnnouncementDialog } from "./announcement-dialog";
 
 export const metadata = { title: "Pengumuman" };
 
-function formatWIB(date: Date): string {
-  const shifted = new Date(date.getTime() + 7 * 60 * 60_000);
-  return shifted.toISOString().replace("T", " ").slice(0, 16) + " WIB";
-}
-
 export const instant = false;
 
 export default async function PengumumanPage() {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  await requireOrgRole(ids.userId, ids.orgId, "member");
-  const items = await listAnnouncements(ids.orgId);
+  const { orgId } = await requireWorkspaceSession("member");
+  const items = await listAnnouncements(orgId);
 
   return (
     <div className="flex flex-col gap-6">

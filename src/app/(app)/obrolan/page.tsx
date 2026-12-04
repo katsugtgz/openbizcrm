@@ -1,9 +1,7 @@
 import Link from "next/link";
-import { redirect } from "next/navigation";
 import { MessageSquare, Users } from "lucide-react";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
+import { formatWIBParts } from "@/lib/date";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import {
   listConversationsWithPeers,
   listMessages,
@@ -19,29 +17,6 @@ import { ChatRoom } from "./chat-room";
 import { NewChatDialogs } from "./new-chat-dialogs";
 
 export const metadata = { title: "Obrolan" };
-
-const WIB_DATE_FMT = new Intl.DateTimeFormat("id-ID", {
-  day: "numeric",
-  month: "short",
-  year: "numeric",
-  timeZone: "Asia/Jakarta",
-});
-
-function formatWIB(date: Date): {
-  full: string;
-  dateLabel: string;
-  timeLabel: string;
-} {
-  const shifted = new Date(date.getTime() + 7 * 60 * 60_000);
-  const iso = shifted.toISOString();
-  const timeLabel = iso.slice(11, 16);
-  const dateLabel = WIB_DATE_FMT.format(date);
-  return {
-    full: `${iso.slice(0, 10)} ${timeLabel} WIB`,
-    dateLabel,
-    timeLabel,
-  };
-}
 
 function directLabel(
   peerUserIds: string[],
@@ -71,15 +46,13 @@ export default async function ObrolanPage({
 }: {
   searchParams: Promise<{ c?: string }>;
 }) {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  await requireOrgRole(ids.userId, ids.orgId, "member");
-  const [{ c: requestedId }, conversations, members] = await Promise.all([
+  const [{ c: requestedId }, { userId, orgId }] = await Promise.all([
     searchParams,
-    listConversationsWithPeers(ids.userId, ids.orgId),
-    listMembers(ids.userId, ids.orgId),
+    requireWorkspaceSession("member"),
+  ]);
+  const [conversations, members] = await Promise.all([
+    listConversationsWithPeers(userId, orgId),
+    listMembers(userId, orgId),
   ]);
   const nameById = new Map(
     members.map((m) => [m.user.id, m.user.name ?? m.user.email]),
@@ -98,12 +71,12 @@ export default async function ObrolanPage({
     : undefined;
 
   const messages = active
-    ? await listMessages(ids.userId, ids.orgId, active.id)
+    ? await listMessages(userId, orgId, active.id)
     : [];
   const voiceByMessage = active
     ? await listVoiceAttachments(
-        ids.userId,
-        ids.orgId,
+        userId,
+        orgId,
         active.id,
         messages.map((m) => m.id),
       )
@@ -117,9 +90,9 @@ export default async function ObrolanPage({
         description="Kolaborasi tim real-time melalui percakapan langsung, grup, dan voice note."
         actions={
           <NewChatDialogs
-            meId={ids.userId}
+            meId={userId}
             members={members
-              .filter((m) => m.user.id !== ids.userId)
+              .filter((m) => m.user.id !== userId)
               .map((m) => ({
                 id: m.user.id,
                 label: m.user.name ?? m.user.email,
@@ -199,7 +172,7 @@ export default async function ObrolanPage({
             title={activeTitle ?? "Obrolan"}
             subtitle={activeSubtitle}
             messages={messages.map((m) => {
-              const ts = formatWIB(m.createdAt);
+              const ts = formatWIBParts(m.createdAt);
               return {
                 id: m.id,
                 name: nameById.get(m.userId) ?? "Anggota",
@@ -207,7 +180,7 @@ export default async function ObrolanPage({
                 at: ts.full,
                 dateLabel: ts.dateLabel,
                 timeLabel: ts.timeLabel,
-                mine: m.userId === ids.userId,
+                mine: m.userId === userId,
                 voiceUrl: voiceByMessage.get(m.id)?.url,
                 voiceDurationSec: voiceByMessage.get(m.id)?.durationSec,
               };

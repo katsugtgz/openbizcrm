@@ -1,8 +1,6 @@
 import { Suspense } from "react";
-import { redirect } from "next/navigation";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { hasRole, requireOrgRole } from "@/lib/org-scope";
+import { hasRole } from "@/lib/org-scope";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import {
   CRM_LIST_DEFAULT_LIMIT,
   countContactsByCompany,
@@ -30,8 +28,7 @@ import {
 
 export const metadata = { title: "Perusahaan CRM" };
 
-async function Tables({ orgId, userId }: { orgId: string; userId: string }) {
-  const { role } = await requireOrgRole(userId, orgId, "member");
+async function Tables({ orgId, isAdmin }: { orgId: string; isAdmin: boolean }) {
   // Probe +1 (cubic pr10 r3:9134/9193): tepat 500 = lengkap.
   const [companyProbe, contactProbe, contactCount] = await Promise.all([
     listCompanies(orgId, CRM_LIST_DEFAULT_LIMIT + 1),
@@ -96,7 +93,7 @@ async function Tables({ orgId, userId }: { orgId: string; userId: string }) {
                             industry: c.industry,
                           }}
                         />
-                        {hasRole(role, "admin") && (
+                        {isAdmin && (
                           <DeleteRowButton kind="company" id={c.id} />
                         )}
                       </span>
@@ -180,12 +177,7 @@ function TablesSkeleton() {
 export const instant = false;
 
 export default async function PerusahaanPage() {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  // WorkOS session IDs -> internal UUIDs before the org-scoped reads.
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids!;
+  const { orgId, role } = await requireWorkspaceSession("member");
 
   return (
     <div className="flex flex-col gap-6">
@@ -198,7 +190,7 @@ export default async function PerusahaanPage() {
         </p>
       </div>
       <Suspense fallback={<TablesSkeleton />}>
-        <Tables orgId={orgId} userId={userId} />
+        <Tables orgId={orgId} isAdmin={hasRole(role, "admin")} />
       </Suspense>
     </div>
   );

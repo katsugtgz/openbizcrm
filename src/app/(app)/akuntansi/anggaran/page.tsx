@@ -1,10 +1,13 @@
 import { Suspense } from "react";
 import Link from "next/link";
-import { redirect } from "next/navigation";
 import { PiggyBank } from "lucide-react";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { hasRole, requireOrgRole } from "@/lib/org-scope";
+import {
+  jakartaMonthISO,
+  MONTH_NUMBERS,
+  periodFromRaw,
+} from "@/lib/date";
+import { hasRole } from "@/lib/org-scope";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { actualVsBudget, type BudgetVsActual } from "@/lib/budget/service";
 import { formatIDR } from "@/lib/money";
 import {
@@ -30,13 +33,6 @@ import { SetBudgetDialog } from "./set-budget-dialog";
 
 export const metadata = { title: "Anggaran" };
 
-/** Filter periode — "YYYY-MM"; input lain jatuh ke bulan berjalan. */
-function periodFromRaw(raw: string | undefined): string | undefined {
-  if (!raw || !/^\d{4}-\d{2}$/.test(raw)) return undefined;
-  const month = Number(raw.slice(5));
-  return month >= 1 && month <= 12 ? raw : undefined;
-}
-
 /** Persentase aktual terhadap anggaran; null = tanpa anggaran (atau 0). */
 function realization(row: BudgetVsActual): number | null {
   return row.budget ? Math.round((row.actual / row.budget) * 1000) / 10 : null;
@@ -48,14 +44,13 @@ function pctText(pct: number): string {
 
 async function BudgetTable({
   orgId,
-  userId,
+  isAdmin,
   period,
 }: {
   orgId: string;
-  userId: string;
+  isAdmin: boolean;
   period: string;
 }) {
-  const { role } = await requireOrgRole(userId, orgId, "member");
   // Satu baris per akun beban: anggaran (null = belum diatur) vs aktual
   // jurnal posted pada bulan kalender period.
   const rows = (await actualVsBudget(orgId, period)).sort((a, b) =>
@@ -73,7 +68,7 @@ async function BudgetTable({
           </CardDescription>
         </div>
         <SetBudgetDialog
-          isAdmin={hasRole(role, "admin")}
+          isAdmin={isAdmin}
           expenseAccounts={rows.map((r) => ({
             id: r.account.id,
             code: r.account.code,
@@ -150,21 +145,6 @@ function TableSkeleton() {
   return <Skeleton className="h-72 w-full rounded-2xl" />;
 }
 
-const MONTHS = [
-  "01",
-  "02",
-  "03",
-  "04",
-  "05",
-  "06",
-  "07",
-  "08",
-  "09",
-  "10",
-  "11",
-  "12",
-];
-
 export const instant = false;
 
 export default async function AnggaranPage({
@@ -172,15 +152,13 @@ export default async function AnggaranPage({
 }: {
   searchParams: Promise<{ period?: string }>;
 }) {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids!;
-  const params = await searchParams;
-  const now = new Date();
-  const thisMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-  const thisYear = String(now.getFullYear());
+  const [params, { orgId, role }] = await Promise.all([
+    searchParams,
+    requireWorkspaceSession("member"),
+  ]);
+  const isAdmin = hasRole(role, "admin");
+  const thisMonth = jakartaMonthISO();
+  const thisYear = thisMonth.slice(0, 4);
   const period = periodFromRaw(params.period) ?? thisMonth;
   // Anggaran selalu per bulan — tidak ada mode kumulatif seperti laporan.
   const linkClass = (active: boolean) =>
@@ -208,7 +186,7 @@ export default async function AnggaranPage({
         >
           Bulan ini ({thisMonth})
         </Link>
-        {MONTHS.map((m) => (
+        {MONTH_NUMBERS.map((m) => (
           <Link
             key={m}
             href={`/akuntansi/anggaran?period=${thisYear}-${m}`}
@@ -224,7 +202,7 @@ export default async function AnggaranPage({
         ))}
       </div>
       <Suspense fallback={<TableSkeleton />}>
-        <BudgetTable orgId={orgId} userId={userId} period={period} />
+        <BudgetTable orgId={orgId} isAdmin={isAdmin} period={period} />
       </Suspense>
     </div>
   );

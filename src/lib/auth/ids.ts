@@ -36,6 +36,8 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { organizations, orgMemberships, users } from "@/db/schema";
 import type { SessionUser } from "./types";
+import { pgErrorParts } from "@/lib/db-errors";
+import type { Role } from "@/lib/org-scope";
 import { getUserByWorkosId } from "@/lib/repos/user-repo";
 import { fakeSessionActive } from "./index";
 
@@ -44,6 +46,8 @@ export interface ResolvedIds {
   userId: string;
   /** Internal organizations.id UUID — pass to requireOrgRole / repos. */
   orgId: string;
+  /** Membership role in orgId — avoids a redundant org_memberships query. */
+  role: Role;
 }
 
 /**
@@ -54,7 +58,7 @@ export interface ResolvedIds {
  */
 async function provision(
   user: SessionUser,
-): Promise<{ userId: string; orgId: string | null } | null> {
+): Promise<{ userId: string; orgId: string | null; role: Role | null } | null> {
   try {
     return await db.transaction(async (tx) => {
       const name =
@@ -84,6 +88,7 @@ async function provision(
       if (!dbUser) return null;
 
       let orgId: string | null = null;
+      let role: Role | null = null;
       if (user.organizationId) {
         // Pre-create lookup: org sudah termap WorkOS → pakai langsung tanpa
         // insert. Insert di bawah membatasi onConflictDoNothing ke
@@ -132,12 +137,26 @@ async function provision(
         if (org) {
           orgId = org.id;
           // Provisioned users are plain members, never owners.
-          await tx
+          let [membership] = await tx
             .insert(orgMemberships)
             .values({ orgId: org.id, userId: dbUser.id, role: "member" })
             .onConflictDoNothing({
               target: [orgMemberships.orgId, orgMemberships.userId],
-            });
+            })
+            .returning();
+          if (!membership) {
+            [membership] = await tx
+              .select()
+              .from(orgMemberships)
+              .where(
+                and(
+                  eq(orgMemberships.orgId, org.id),
+                  eq(orgMemberships.userId, dbUser.id),
+                ),
+              )
+              .limit(1);
+          }
+          role = membership?.role ?? "member";
           // Org lengkap (insert baru atau retry dua-fase): bersihkan penanda
           // user-only, retry tidak perlu lagi.
           await tx
@@ -152,15 +171,12 @@ async function provision(
           }
         }
       }
-      return { userId: dbUser.id, orgId };
+      return { userId: dbUser.id, orgId, role };
     });
   } catch (e) {
     // Never log the raw error: PG details embed attempted values (email,
     // ids). Name + code are enough to triage provisioning failures.
-    const code =
-      (e as { code?: unknown } | null)?.code ??
-      (e as { cause?: { code?: unknown } } | null)?.cause?.code ??
-      "unknown";
+    const code = pgErrorParts(e).code ?? "unknown";
     const name = e instanceof Error ? e.name : typeof e;
     console.error(`[ids.provision] failed (${name} code=${String(code)})`);
     return null;
@@ -178,8 +194,12 @@ async function resolveSessionIdsOnce(
   // keep relying on the seed (no auto-created rows).
   if (!dbUser && !fakeSessionActive()) {
     const provisioned = await provision(user);
-    if (!provisioned?.orgId) return null;
-    return { userId: provisioned.userId, orgId: provisioned.orgId };
+    if (!provisioned?.orgId || !provisioned.role) return null;
+    return {
+      userId: provisioned.userId,
+      orgId: provisioned.orgId,
+      role: provisioned.role,
+    };
   }
   if (!dbUser) return null;
 
@@ -190,8 +210,12 @@ async function resolveSessionIdsOnce(
   // provisioning (kontrak modul).
   if (dbUser.needsOrg && user.organizationId && !fakeSessionActive()) {
     const provisioned = await provision(user);
-    if (provisioned?.orgId) {
-      return { userId: provisioned.userId, orgId: provisioned.orgId };
+    if (provisioned?.orgId && provisioned.role) {
+      return {
+        userId: provisioned.userId,
+        orgId: provisioned.orgId,
+        role: provisioned.role,
+      };
     }
   }
 
@@ -211,7 +235,7 @@ async function resolveSessionIdsOnce(
   // The WorkOS org mapping alone is not authorization: require the local
   // membership row before handing out the internal org id.
   const [membership] = await db
-    .select({ id: orgMemberships.id })
+    .select({ id: orgMemberships.id, role: orgMemberships.role })
     .from(orgMemberships)
     .where(
       and(
@@ -222,7 +246,7 @@ async function resolveSessionIdsOnce(
     .limit(1);
   if (!membership) return null;
 
-  return { userId: dbUser.id, orgId };
+  return { userId: dbUser.id, orgId, role: membership.role };
 }
 
 // Memo per render; the key is the session user object (see resolveSessionIds).

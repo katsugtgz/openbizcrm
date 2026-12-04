@@ -1,9 +1,8 @@
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 import { Suspense } from "react";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { hasRole, requireOrgRole } from "@/lib/org-scope";
+import { hasRole } from "@/lib/org-scope";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { getProject } from "@/lib/repos/project-repo";
 import { listProjectTasks } from "@/lib/tasks/service";
 import { projectStatusMeta } from "@/lib/tasks/labels";
@@ -87,16 +86,10 @@ export default async function ProjectDetailPage({
 }: {
   params: Promise<{ projectId: string }>;
 }) {
-  const [{ projectId }, user] = await Promise.all([
+  const [{ projectId }, { orgId, role }] = await Promise.all([
     params,
-    session.getSession(),
+    requireWorkspaceSession("member"),
   ]);
-  if (!user) redirect("/login");
-  // WorkOS session IDs -> internal UUIDs before the org-scoped reads.
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids;
-  const { role } = await requireOrgRole(userId, orgId, "member");
   const isAdmin = hasRole(role, "admin");
 
   const project = await getProject(orgId, projectId);

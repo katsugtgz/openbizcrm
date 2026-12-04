@@ -1,11 +1,9 @@
 import { Suspense } from "react";
-import { redirect } from "next/navigation";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { hasRole, requireOrgRole } from "@/lib/org-scope";
+import { hasRole } from "@/lib/org-scope";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { listAssets, monthlyDepreciation } from "@/lib/assets/service";
 import { listAccounts } from "@/lib/accounting/service";
-import { jakartaDateISO } from "@/lib/attendance/rules";
+import { jakartaDateISO } from "@/lib/date";
 import { formatIDR } from "@/lib/money";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -32,9 +30,7 @@ import { DisposeAssetButton } from "./dispose-asset-button";
 
 export const metadata = { title: "Aset Tetap" };
 
-async function Assets({ orgId, userId }: { orgId: string; userId: string }) {
-  const { role } = await requireOrgRole(userId, orgId, "member");
-  const isAdmin = hasRole(role, "admin");
+async function Assets({ orgId, isAdmin }: { orgId: string; isAdmin: boolean }) {
   const [assets, accounts] = await Promise.all([
     listAssets(orgId),
     listAccounts(orgId),
@@ -147,11 +143,7 @@ function AssetsSkeleton() {
 export const instant = false;
 
 export default async function AsetPage() {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids!;
+  const { orgId, role } = await requireWorkspaceSession("member");
 
   return (
     <div className="flex flex-col gap-6">
@@ -162,7 +154,7 @@ export default async function AsetPage() {
       />
       <AkuntansiNav />
       <Suspense fallback={<AssetsSkeleton />}>
-        <Assets orgId={orgId} userId={userId} />
+        <Assets orgId={orgId} isAdmin={hasRole(role, "admin")} />
       </Suspense>
     </div>
   );

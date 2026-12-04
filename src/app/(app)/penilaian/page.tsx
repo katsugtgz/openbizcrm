@@ -1,10 +1,8 @@
 import { Suspense } from "react";
-import { redirect } from "next/navigation";
 import { Award, CalendarRange, ClipboardList } from "lucide-react";
 import type { ReviewForm, ReviewPeriod } from "@/db/schema";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { hasRole, requireOrgRole } from "@/lib/org-scope";
+import { hasRole } from "@/lib/org-scope";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { listMembers } from "@/lib/repos/member-repo";
 import {
   listForms,
@@ -263,16 +261,12 @@ function SectionSkeleton() {
 export const instant = false;
 
 export default async function PenilaianPage() {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const membership = await requireOrgRole(ids.userId, ids.orgId, "member");
-  const isAdmin = hasRole(membership.role, "admin");
+  const { userId, orgId, role } = await requireWorkspaceSession("member");
+  const isAdmin = hasRole(role, "admin");
   const [forms, periods, members] = await Promise.all([
-    listForms(ids.orgId),
-    listPeriods(ids.orgId),
-    isAdmin ? listMembers(ids.userId, ids.orgId) : Promise.resolve([]),
+    listForms(orgId),
+    listPeriods(orgId),
+    isAdmin ? listMembers(userId, orgId) : Promise.resolve([]),
   ]);
   return (
     <div className="flex flex-col gap-6">
@@ -282,14 +276,14 @@ export default async function PenilaianPage() {
         description="Form, periode, dan penilaian atasan, rekan, bawahan, serta evaluasi diri."
       />
       <Suspense fallback={<SectionSkeleton />}>
-        <MyAssignmentsSection orgId={ids.orgId} userId={ids.userId} />
+        <MyAssignmentsSection orgId={orgId} userId={userId} />
       </Suspense>
       {isAdmin && (
         <Suspense fallback={<SectionSkeleton />}>
           <AggregateSection
-            orgId={ids.orgId}
-            userId={ids.userId}
-            role={membership.role}
+            orgId={orgId}
+            userId={userId}
+            role={role}
             forms={forms}
             periods={periods}
             members={members}

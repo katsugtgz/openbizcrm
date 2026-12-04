@@ -6,7 +6,7 @@ import { Minus, Package, Plus, ShoppingCart } from "lucide-react";
 import { toast } from "sonner";
 import { computeDocumentTotals } from "@/lib/invoicing/totals";
 import { formatIDR, formatIDRTotal } from "@/lib/money";
-import { jakartaDateISO } from "@/lib/attendance/rules";
+import { jakartaDateISO } from "@/lib/date";
 import { EmptyState } from "@/components/empty-state";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";

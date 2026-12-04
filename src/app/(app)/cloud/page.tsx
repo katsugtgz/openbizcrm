@@ -1,16 +1,12 @@
-import { notFound, redirect } from "next/navigation";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
+import { notFound } from "next/navigation";
+import { formatWIB } from "@/lib/date";
+import { isUuid } from "@/lib/org-scope";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { driveUsageBytes, listFolderWithParent } from "@/lib/drive/service";
 import { PageHeader } from "@/components/page-header";
 import { CloudBrowser } from "./cloud-browser";
 
 export const metadata = { title: "Cloud" };
-
-/** Canonical UUID shape as accepted by PG uuid columns (mirrors guards isUuid). */
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function formatBytes(n: number): string {
   // Basis 1024 (cubic cloud/page.tsx:10) — kuota di-enforce biner (10 GiB),
@@ -28,17 +24,15 @@ export default async function CloudPage({
 }: {
   searchParams: Promise<{ f?: string }>;
 }) {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  await requireOrgRole(ids.userId, ids.orgId, "member");
-  const { f: folderId } = await searchParams;
-  if (folderId && !UUID_RE.test(folderId)) notFound();
+  const [{ f: folderId }, { userId, orgId }] = await Promise.all([
+    searchParams,
+    requireWorkspaceSession("member"),
+  ]);
+  if (folderId && !isUuid(folderId)) notFound();
 
   const [entry, used] = await Promise.all([
-    listFolderWithParent(ids.userId, ids.orgId, folderId ?? null),
-    driveUsageBytes(ids.orgId),
+    listFolderWithParent(userId, orgId, folderId ?? null),
+    driveUsageBytes(orgId),
   ]);
 
   return (
@@ -63,11 +57,7 @@ export default async function CloudPage({
           fileName: f.fileName,
           mimeType: f.mimeType,
           size: formatBytes(f.sizeBytes),
-          uploadedAt:
-            new Date(f.createdAt.getTime() + 7 * 60 * 60_000)
-              .toISOString()
-              .slice(0, 16)
-              .replace("T", " ") + " WIB",
+          uploadedAt: formatWIB(f.createdAt),
         }))}
       />
     </div>

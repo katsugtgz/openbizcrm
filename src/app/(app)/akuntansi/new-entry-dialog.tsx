@@ -4,7 +4,7 @@ import { useMemo, useRef, useState } from "react";
 import { useTransition } from "react";
 import { toast } from "sonner";
 import { validateEntry } from "@/lib/accounting/engine";
-import { jakartaDateISO } from "@/lib/attendance/rules";
+import { jakartaDateISO } from "@/lib/date";
 import { formatIDRTotal } from "@/lib/money";
 import { useOpenTimeValue } from "@/hooks/use-open-time-value";
 import { Button } from "@/components/ui/button";

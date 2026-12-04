@@ -1,11 +1,8 @@
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { getEmployee } from "@/lib/repos/hrm-repo";
+import { notFound } from "next/navigation";
+import { getEmployee, listLinkedUserIds } from "@/lib/repos/hrm-repo";
 import { listMembers } from "@/lib/repos/member-repo";
-import { listLinkedUserIds } from "@/lib/repos/hrm-repo";
-import { requireOrgRole } from "@/lib/org-scope";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { updateEmployeeAction } from "../../actions";
 import { EmployeeForm } from "../../employee-form";
 import { Button } from "@/components/ui/button";
@@ -19,19 +16,16 @@ export default async function KaryawanEditPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ error?: string }>;
 }) {
-  const [{ id }, user] = await Promise.all([params, session.getSession()]);
-  if (!user) redirect("/login");
-  // WorkOS session IDs -> internal UUIDs (cubic P1 karyawan-edit:24).
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids;
-  await requireOrgRole(userId, orgId, "admin");
+  const [{ id }, sp, { userId, orgId }] = await Promise.all([
+    params,
+    searchParams,
+    requireWorkspaceSession("admin"),
+  ]);
   const employee = await getEmployee(orgId, id);
   if (!employee) notFound();
   // Sembunyikan user tertaut ke karyawan LAIN (cubic pr10 r2:2232);
   // tautan milik sendiri tetap ditawarkan agar tak terlepas diam-diam.
-  const [sp, linkedIds, allMembers] = await Promise.all([
-    searchParams,
+  const [linkedIds, allMembers] = await Promise.all([
     listLinkedUserIds(orgId),
     listMembers(userId, orgId),
   ]);

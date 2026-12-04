@@ -1,8 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { redirect } from "next/navigation";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
+import { MONTHS } from "@/lib/date";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import {
   PayrollError,
   getRun,
@@ -19,21 +18,6 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
-const MONTHS = [
-  "Januari",
-  "Februari",
-  "Maret",
-  "April",
-  "Mei",
-  "Juni",
-  "Juli",
-  "Agustus",
-  "September",
-  "Oktober",
-  "November",
-  "Desember",
-];
-
 export const instant = false;
 
 export default async function RunDetailPage({
@@ -41,13 +25,10 @@ export default async function RunDetailPage({
 }: {
   params: Promise<{ runId: string }>;
 }) {
-  const [{ runId }, user] = await Promise.all([params, session.getSession()]);
-  if (!user) redirect("/login");
-  // WorkOS session IDs -> internal UUIDs; null juga berarti user belum
-  // terprovision, jadi redirect sesuai kontrak pages di ids.ts.
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids;
+  const [{ runId }, { userId, orgId }] = await Promise.all([
+    params,
+    requireWorkspaceSession("member"),
+  ]);
 
   let run;
   let visible;

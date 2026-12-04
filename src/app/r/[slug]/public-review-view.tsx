@@ -1,5 +1,5 @@
 import { getFormBySlug, verifyAssignmentToken } from "@/lib/review/service";
-import { checkPublicThrottle } from "./guard";
+import { checkPublicThrottle } from "@/lib/rate-limit";
 import { PublicSubmit } from "./public-submit";
 
 function InvalidLinkNotice() {

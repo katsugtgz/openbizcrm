@@ -146,8 +146,6 @@ import {
 } from "@/db/schema";
 import { requireOrgRole } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
-import * as notifyShim from "./notify";
-import * as waService from "./service";
 import {
   formatHrNotifyMessage,
   shouldSendWaNotify,
@@ -163,13 +161,6 @@ const USER = "22222222-2222-4222-8222-222222222222";
 beforeEach(() => {
   vi.clearAllMocks();
   fake.reset();
-});
-
-describe("notify.ts Wave 1 compatibility shim", () => {
-  it("re-exports canonical isValidPhone and normalizePhone from service", () => {
-    expect(notifyShim.isValidPhone).toBe(waService.isValidPhone);
-    expect(notifyShim.normalizePhone).toBe(waService.normalizePhone);
-  });
 });
 
 describe("formatHrNotifyMessage (pure)", () => {

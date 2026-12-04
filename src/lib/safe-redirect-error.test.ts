@@ -66,7 +66,7 @@ describe("safeRedirectError", () => {
     // The single dynamic whitelisted message: day counts and a fixed
     // label — never user-supplied strings.
     const root = process.cwd(); // vitest runs from the repo root
-    const src = readFileSync(join(root, "src/lib/leave/repo.ts"), "utf8");
+    const src = readFileSync(join(root, "src/lib/leave/service.ts"), "utf8");
     const m = /new InsufficientBalanceError\(\s*`([^`]*)`/.exec(src);
     expect(m).not.toBeNull();
     const holes = [...m![1].matchAll(/\$\{([^}]*)\}/g)].map((h) => h[1]);

@@ -1,8 +1,5 @@
 import { Suspense } from "react";
-import { redirect } from "next/navigation";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { listProjects } from "@/lib/repos/project-repo";
 import { listTaskTemplates } from "@/lib/tasks/service";
 import { taskPriorityMeta } from "@/lib/tasks/labels";
@@ -25,7 +22,7 @@ import {
 
 export const metadata = { title: "Tugas Harian" };
 
-async function TemplateSection({ orgId }: { orgId: string; userId: string }) {
+async function TemplateSection({ orgId }: { orgId: string }) {
   const [templates, projects] = await Promise.all([
     listTaskTemplates(orgId),
     listProjects(orgId),
@@ -113,14 +110,7 @@ function SectionSkeleton() {
 export const instant = false;
 
 export default async function TugasHarianPage() {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  // WorkOS session IDs -> internal UUIDs; the admin guard runs once here at
-  // the page boundary, so the streamed TemplateSection needs no check.
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids!;
-  await requireOrgRole(userId, orgId, "admin");
+  const { orgId } = await requireWorkspaceSession("admin");
 
   return (
     <div className="flex flex-col gap-6">
@@ -131,7 +121,7 @@ export default async function TugasHarianPage() {
         </p>
       </div>
       <Suspense fallback={<SectionSkeleton />}>
-        <TemplateSection orgId={orgId} userId={userId} />
+        <TemplateSection orgId={orgId} />
       </Suspense>
     </div>
   );

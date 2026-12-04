@@ -1,8 +1,5 @@
 import Link from "next/link";
-import { redirect } from "next/navigation";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { listMembers } from "@/lib/repos/member-repo";
 import { listLinkedUserIds } from "@/lib/repos/hrm-repo";
 import { createEmployeeAction } from "../actions";
@@ -16,17 +13,13 @@ export default async function KaryawanBaruPage({
 }: {
   searchParams: Promise<{ error?: string }>;
 }) {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  // WorkOS session IDs -> internal UUIDs (cubic P1).
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids;
-  await requireOrgRole(userId, orgId, "admin");
+  const [sp, { userId, orgId }] = await Promise.all([
+    searchParams,
+    requireWorkspaceSession("admin"),
+  ]);
   // Sembunyikan user yang sudah tertaut (cubic pr10 r2:2232): memilihnya
   // pasti gagal validasi — jangan tawarkan.
-  const [sp, linkedIds, allMembers] = await Promise.all([
-    searchParams,
+  const [linkedIds, allMembers] = await Promise.all([
     listLinkedUserIds(orgId),
     listMembers(userId, orgId),
   ]);

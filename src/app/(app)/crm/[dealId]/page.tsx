@@ -1,8 +1,6 @@
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
+import { notFound } from "next/navigation";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import {
   getCompany,
   listActivities,
@@ -36,14 +34,10 @@ export default async function DealDetailPage({
 }: {
   params: Promise<{ dealId: string }>;
 }) {
-  const [{ dealId }, user] = await Promise.all([params, session.getSession()]);
-  if (!user) redirect("/login");
-  // WorkOS session IDs -> internal UUIDs before the org-scoped reads.
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids;
-  // Membership guard sebelum membaca deal/company/activities.
-  await requireOrgRole(userId, orgId, "member");
+  const [{ dealId }, { userId, orgId }] = await Promise.all([
+    params,
+    requireWorkspaceSession("member"),
+  ]);
 
   const deal = await getDeal(orgId, dealId);
   if (!deal) notFound();

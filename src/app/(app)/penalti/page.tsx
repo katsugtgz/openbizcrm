@@ -1,7 +1,6 @@
-import { redirect } from "next/navigation";
 import { ShieldAlert, ShieldCheck } from "lucide-react";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
+import { formatWIB } from "@/lib/date";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { listEmployees } from "@/lib/repos/hrm-repo";
 import {
   PENALTY_LIST_LIMIT,
@@ -35,11 +34,6 @@ const SEVERITY_VARIANT: Record<
   sedang: "warning",
   berat: "destructive",
 };
-
-function formatWIB(date: Date): string {
-  const shifted = new Date(date.getTime() + 7 * 60 * 60_000);
-  return shifted.toISOString().replace("T", " ").slice(0, 16) + " WIB";
-}
 
 /** Riwayat penalti: tabel, atau keadaan kosong bila belum ada catatan. */
 function PenaltyHistory({
@@ -123,14 +117,11 @@ function PenaltyHistory({
 export const instant = false;
 
 export default async function PenaltiPage() {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const result = await listPenalties(ids.userId, ids.orgId);
+  const { userId, orgId } = await requireWorkspaceSession();
+  const result = await listPenalties(userId, orgId);
   const canIssue = result.scope === "all";
   const employees = canIssue
-    ? await listEmployees(ids.orgId, { limit: 500 })
+    ? await listEmployees(orgId, { limit: 500 })
     : [];
 
   return (

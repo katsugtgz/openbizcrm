@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { computeDocumentTotals, floorTax } from "@/lib/invoicing/totals";
 import { formatIDRTotal } from "@/lib/money";
-import { jakartaDateISO } from "@/lib/attendance/rules";
+import { jakartaDateISO } from "@/lib/date";
 import { useOpenTimeValue } from "@/hooks/use-open-time-value";
 import { Button } from "@/components/ui/button";
 import {

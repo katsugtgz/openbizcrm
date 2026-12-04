@@ -1,6 +1,5 @@
 import { Suspense } from "react";
 import Link from "next/link";
-import { redirect } from "next/navigation";
 import {
   BookOpen,
   ChevronRight,
@@ -10,9 +9,7 @@ import {
   TrendingUp,
   Wallet,
 } from "lucide-react";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { listAccounts, trialBalanceService } from "@/lib/accounting/service";
 import { formatIDR } from "@/lib/money";
 import { EmptyState } from "@/components/empty-state";
@@ -56,14 +53,7 @@ const TYPE_META: Record<
   expense: { label: "Beban", variant: "destructive" },
 };
 
-async function AkuntansiOverview({
-  orgId,
-  userId,
-}: {
-  orgId: string;
-  userId: string;
-}) {
-  await requireOrgRole(userId, orgId, "member");
+async function AkuntansiOverview({ orgId }: { orgId: string }) {
   const [accounts, tb] = await Promise.all([
     listAccounts(orgId),
     trialBalanceService(orgId),
@@ -246,11 +236,7 @@ function OverviewSkeleton() {
 export const instant = false;
 
 export default async function AkuntansiPage() {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids!;
+  const { orgId } = await requireWorkspaceSession("member");
 
   return (
     <div className="flex flex-col gap-6">
@@ -268,7 +254,7 @@ export default async function AkuntansiPage() {
       <AkuntansiNav />
 
       <Suspense fallback={<OverviewSkeleton />}>
-        <AkuntansiOverview orgId={orgId} userId={userId} />
+        <AkuntansiOverview orgId={orgId} />
       </Suspense>
     </div>
   );

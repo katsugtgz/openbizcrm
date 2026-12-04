@@ -1,9 +1,11 @@
 import { Suspense } from "react";
 import Link from "next/link";
-import { redirect } from "next/navigation";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
+import {
+  jakartaMonthISO,
+  MONTH_NUMBERS,
+  periodFromRaw,
+} from "@/lib/date";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { financialReports } from "@/lib/accounting/service";
 import { formatIDR, formatIDRTotal } from "@/lib/money";
 import {
@@ -19,13 +21,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 
 export const metadata = { title: "Laporan Keuangan" };
-
-/** Filter periode Laba Rugi — "YYYY-MM" kosong = kumulatif semua posted. */
-function periodFromRaw(raw: string | undefined): string | undefined {
-  if (!raw || !/^\d{4}-\d{2}$/.test(raw)) return undefined;
-  const month = Number(raw.slice(5));
-  return month >= 1 && month <= 12 ? raw : undefined;
-}
 
 function ReportTable({
   rows,
@@ -73,14 +68,11 @@ function ReportTable({
 
 async function Reports({
   orgId,
-  userId,
   period,
 }: {
   orgId: string;
-  userId: string;
   period?: string;
 }) {
-  await requireOrgRole(userId, orgId, "member");
   // Satu snapshot trial balance untuk kedua panel (cubic pr8 laporan:67);
   // period memfilter Laba Rugi saja — neraca tetap kumulatif.
   const { income, balance: bs } = await financialReports(orgId, period);
@@ -190,21 +182,6 @@ function ReportsSkeleton() {
   );
 }
 
-const MONTHS = [
-  "01",
-  "02",
-  "03",
-  "04",
-  "05",
-  "06",
-  "07",
-  "08",
-  "09",
-  "10",
-  "11",
-  "12",
-];
-
 export const instant = false;
 
 export default async function LaporanPage({
@@ -212,16 +189,13 @@ export default async function LaporanPage({
 }: {
   searchParams: Promise<{ period?: string }>;
 }) {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids!;
-  const params = await searchParams;
+  const [params, { orgId }] = await Promise.all([
+    searchParams,
+    requireWorkspaceSession("member"),
+  ]);
   const period = periodFromRaw(params.period);
-  const now = new Date();
-  const thisMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-  const thisYear = String(now.getFullYear());
+  const thisMonth = jakartaMonthISO();
+  const thisYear = thisMonth.slice(0, 4);
 
   const pill = (active: boolean) =>
     active
@@ -248,7 +222,7 @@ export default async function LaporanPage({
         >
           Bulan ini ({thisMonth})
         </Link>
-        {MONTHS.map((m) => (
+        {MONTH_NUMBERS.map((m) => (
           <Link
             key={m}
             href={`/akuntansi/laporan?period=${thisYear}-${m}`}
@@ -271,7 +245,7 @@ export default async function LaporanPage({
         </Link>
       </div>
       <Suspense fallback={<ReportsSkeleton />}>
-        <Reports orgId={orgId} userId={userId} period={period} />
+        <Reports orgId={orgId} period={period} />
       </Suspense>
     </div>
   );

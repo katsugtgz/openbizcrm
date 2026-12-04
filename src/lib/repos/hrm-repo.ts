@@ -16,15 +16,8 @@ import {
 import { pgErrorParts } from "@/lib/db-errors";
 import { ValidationError } from "@/lib/safe-redirect-error";
 import { assertSafeAmount } from "@/lib/money";
-import { isValidPhone } from "@/lib/whatsapp/notify";
+import { isValidPhone } from "@/lib/whatsapp/service";
 import { recordAudit } from "@/lib/repos/audit-repo";
-
-// Wave 1 compat re-exports for dashboard/laporan/kpi-aggregates; Wave 2 removes these.
-export {
-  listAttendances,
-  countPresentToday,
-  type Attendance,
-} from "@/lib/attendance/service";
 
 export type Employee = typeof employees.$inferSelect;
 
@@ -123,7 +116,7 @@ export interface EmployeeInput {
 /**
  * Nomor WA dari input: undefined = tidak diubah, "" / spasi = null, selain
  * itu wajib valid. Disimpan apa adanya setelah trim — dinormalisasi ke
- * format 62... hanya saat kirim (src/lib/whatsapp/notify.ts).
+ * format 62... hanya saat kirim (src/lib/whatsapp/service.ts).
  */
 function cleanPhoneInput(
   phone: string | null | undefined,

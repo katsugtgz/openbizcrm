@@ -1,16 +1,16 @@
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { jakartaDateISO } from "@/lib/attendance/rules";
-import { financialReports } from "@/lib/accounting/service";
+import { jakartaDateISO } from "@/lib/date";
+import { getOptionalWorkspaceSession } from "@/lib/workspace-session";
+import { incomeStatement } from "@/lib/accounting/service";
+import { listAnnouncements } from "@/lib/announcements/service";
+import { countPresentToday } from "@/lib/attendance/service";
+import { getDealStats, listDeals } from "@/lib/deals/service";
 import { invoiceStatusMeta } from "@/lib/invoicing/labels";
 import { getInvoiceStats, listInvoices } from "@/lib/invoicing/service";
-import { countPendingLeaves } from "@/lib/leave/repo";
+import { countPendingLeaves } from "@/lib/leave/service";
 import { formatIDR, formatIDRTotal } from "@/lib/money";
-import { getDealStats, listDeals } from "@/lib/repos/crm-repo";
-import { countPresentToday, getEmployeeStats } from "@/lib/repos/hrm-repo";
+import { getEmployeeStats } from "@/lib/repos/hrm-repo";
 import { getOrg } from "@/lib/repos/org-repo";
 import { countActiveProjects, countProjects } from "@/lib/repos/project-repo";
-import { listAnnouncements } from "@/lib/review/service";
 import {
   DashboardView,
   type DashboardActivityItem,
@@ -49,21 +49,9 @@ function feedEntries<T extends { createdAt: Date }>(
 }
 
 async function loadDashboardSummary(): Promise<DashboardSummary | null> {
-  let user = null;
-  try {
-    user = await session.getSession();
-  } catch {
-    return null;
-  }
-  if (!user) return null;
-
-  let ids = null;
-  try {
-    ids = await resolveSessionIds(user);
-  } catch {
-    return null;
-  }
-  if (!ids) return null;
+  const ws = await getOptionalWorkspaceSession();
+  if (!ws) return null;
+  const { userId, orgId } = ws;
 
   const today = jakartaDateISO(new Date());
   const month = today.slice(0, 7);
@@ -80,22 +68,22 @@ async function loadDashboardSummary(): Promise<DashboardSummary | null> {
     invoiceStatsRes,
     invoicesRes,
     announcementsRes,
-    reportsRes,
+    incomeRes,
   ] = await Promise.allSettled([
     // KPIs always come from the aggregate query without a cap; the list
     // only fills the feed.
-    getOrg(ids.orgId),
-    getEmployeeStats(ids.orgId),
-    countPresentToday(ids.orgId, today),
-    countPendingLeaves(ids.userId, ids.orgId),
-    countActiveProjects(ids.orgId),
-    countProjects(ids.orgId),
-    getDealStats(ids.orgId),
-    listDeals(ids.orgId, undefined, FEED_SIZE),
-    getInvoiceStats(ids.orgId),
-    listInvoices(ids.orgId, FEED_SIZE),
-    listAnnouncements(ids.orgId, { limit: FEED_SIZE }),
-    financialReports(ids.orgId, month),
+    getOrg(orgId),
+    getEmployeeStats(orgId),
+    countPresentToday(orgId, today),
+    countPendingLeaves(userId, orgId),
+    countActiveProjects(orgId),
+    countProjects(orgId),
+    getDealStats(orgId),
+    listDeals(orgId, undefined, FEED_SIZE),
+    getInvoiceStats(orgId),
+    listInvoices(orgId, FEED_SIZE),
+    listAnnouncements(orgId, { limit: FEED_SIZE }),
+    incomeStatement(orgId, month),
   ]);
 
   const org = valueOf(orgRes);
@@ -109,14 +97,14 @@ async function loadDashboardSummary(): Promise<DashboardSummary | null> {
   const invoiceStats = valueOf(invoiceStatsRes);
   const invoices = valueOf(invoicesRes);
   const announcements = valueOf(announcementsRes);
-  const reports = valueOf(reportsRes);
+  const income = valueOf(incomeRes);
 
   // Angka bulan berjalan dari laporan bulan itu. Nol adalah nilai sah (belum
   // ada penjualan); "—" hanya saat query laporan gagal.
-  const revenueMtd = reports
-    ? reports.income.revenue.reduce((sum, r) => sum + r.balance, 0)
+  const revenueMtd = income
+    ? income.revenue.reduce((sum, r) => sum + r.balance, 0)
     : null;
-  const netProfit = reports ? reports.income.netIncome : null;
+  const netProfit = income ? income.netIncome : null;
 
   // null = the deal aggregate query failed: the pipeline section appears
   // unavailable.

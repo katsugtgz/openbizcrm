@@ -1,27 +1,12 @@
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
+import { MONTHS } from "@/lib/date";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { PayrollError, getPayslipDetail } from "@/lib/payroll/service";
 import { formatIDR } from "@/lib/money";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
 import { formatTaxStatus } from "@/lib/hrm/tax-status";
 import { Button } from "@/components/ui/button";
 import { PrintButton } from "./print-button";
-
-const MONTHS = [
-  "Januari",
-  "Februari",
-  "Maret",
-  "April",
-  "Mei",
-  "Juni",
-  "Juli",
-  "Agustus",
-  "September",
-  "Oktober",
-  "November",
-  "Desember",
-];
 
 function Row({
   label,
@@ -49,15 +34,10 @@ export default async function PayslipPage({
 }: {
   params: Promise<{ runId: string; employeeId: string }>;
 }) {
-  const [{ runId, employeeId }, user] = await Promise.all([
+  const [{ runId, employeeId }, { userId, orgId }] = await Promise.all([
     params,
-    session.getSession(),
+    requireWorkspaceSession("member"),
   ]);
-  if (!user) redirect("/login");
-  // WorkOS session IDs -> internal UUIDs (cubic P1).
-  const ids = await resolveSessionIds(user);
-  if (!ids) throw new Error("Tidak ada organisasi aktif.");
-  const { userId, orgId } = ids;
 
   let detail;
   try {

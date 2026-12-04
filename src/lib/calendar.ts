@@ -2,6 +2,7 @@
  * Pure month-grid helper untuk mini-calendar presensi. Tanpa db/react.
  * Minggu dimulai Senin (konvensi Indonesia).
  */
+export { shiftMonth } from "@/lib/date";
 
 export interface CalendarDay {
   /** "YYYY-MM-DD" */
@@ -38,11 +39,4 @@ export function monthDays(year: number, month: number): CalendarDay[] {
     });
   }
   return cells;
-}
-
-/** "YYYY-MM" untuk bulan sebelumnya / berikutnya. */
-export function shiftMonth(ym: string, delta: number): string {
-  const [y, m] = ym.split("-").map(Number);
-  const d = new Date(Date.UTC(y, m - 1 + delta, 1));
-  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}`;
 }

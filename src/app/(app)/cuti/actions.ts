@@ -1,26 +1,16 @@
 "use server";
 
 import { redirect } from "next/navigation";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
 import { decideLeave, submitLeave } from "@/lib/leave/service";
-import { ValidationError, safeRedirectError } from "@/lib/safe-redirect-error";
-
-async function requireSession() {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  // WorkOS session IDs -> internal UUIDs before the org-scoped guards.
-  const ids = await resolveSessionIds(user);
-  if (!ids) throw new ValidationError("Tidak ada organisasi aktif.");
-  return ids;
-}
+import { safeRedirectError } from "@/lib/safe-redirect-error";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 
 /**
  * Ajukan cuti/izin. Auto-detect izin/cuti dari tanggal (mid-year rule)
  * kecuali user paksa via `type`.
  */
 export async function submitLeaveAction(formData: FormData): Promise<void> {
-  const { userId, orgId } = await requireSession();
+  const { userId, orgId } = await requireWorkspaceSession();
 
   const startDate = String(formData.get("startDate") ?? "");
   const endDate = String(formData.get("endDate") ?? "");
@@ -47,7 +37,7 @@ export async function submitLeaveAction(formData: FormData): Promise<void> {
  * Setujui atau tolak permintaan (approver saat ini di rantai).
  */
 export async function actLeaveAction(formData: FormData): Promise<void> {
-  const { userId, orgId } = await requireSession();
+  const { userId, orgId } = await requireWorkspaceSession();
 
   const approvalId = String(formData.get("approvalId") ?? "");
   const decision = String(formData.get("decision") ?? "");

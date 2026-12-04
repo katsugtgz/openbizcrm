@@ -1,8 +1,5 @@
 import { Suspense } from "react";
-import { redirect } from "next/navigation";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { listAccounts, listLedger } from "@/lib/accounting/service";
 import { formatIDR } from "@/lib/money";
 import {
@@ -28,14 +25,11 @@ export const metadata = { title: "Buku Besar" };
 
 async function Ledger({
   orgId,
-  userId,
   accountId,
 }: {
   orgId: string;
-  userId: string;
   accountId?: string;
 }) {
-  await requireOrgRole(userId, orgId, "member");
   const accounts = await listAccounts(orgId);
   const account = accountId
     ? accounts.find((a) => a.id === accountId)
@@ -115,12 +109,10 @@ export default async function BukuBesarPage({
 }: {
   searchParams: Promise<{ account?: string }>;
 }) {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids!;
-  const sp = await searchParams;
+  const [sp, { orgId }] = await Promise.all([
+    searchParams,
+    requireWorkspaceSession("member"),
+  ]);
 
   return (
     <div className="flex flex-col gap-6">
@@ -131,7 +123,7 @@ export default async function BukuBesarPage({
       />
       <AkuntansiNav />
       <Suspense fallback={<LedgerSkeleton />}>
-        <Ledger orgId={orgId} userId={userId} accountId={sp.account} />
+        <Ledger orgId={orgId} accountId={sp.account} />
       </Suspense>
     </div>
   );

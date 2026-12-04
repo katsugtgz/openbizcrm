@@ -1,6 +1,5 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { redirect } from "next/navigation";
 import {
   Bell,
   BellOff,
@@ -10,9 +9,8 @@ import {
   Users,
   UserX,
 } from "lucide-react";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { hasRole, requireOrgRole } from "@/lib/org-scope";
+import { hasRole } from "@/lib/org-scope";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import {
   EMPLOYEE_LIST_DEFAULT_LIMIT,
   getEmployeeStats,
@@ -21,7 +19,7 @@ import {
 import { formatIDR } from "@/lib/money";
 import { formatTaxStatus } from "@/lib/hrm/tax-status";
 import { getOrgWaNotifyEnabled } from "@/lib/repos/org-repo";
-import { KaryawanToasts } from "./toasts";
+import { SearchParamToasts } from "@/components/search-param-toasts";
 import { toggleOrgWaNotifyAction } from "./actions";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
@@ -320,13 +318,10 @@ export default async function KaryawanPage({
 }: {
   searchParams: Promise<{ ok?: string; error?: string }>;
 }) {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { role } = await requireOrgRole(ids.userId, ids.orgId, "member");
-  const { orgId } = ids;
-  const sp = await searchParams;
+  const [sp, { orgId, role }] = await Promise.all([
+    searchParams,
+    requireWorkspaceSession("member"),
+  ]);
 
   return (
     <div className="flex flex-col gap-6">
@@ -349,7 +344,7 @@ export default async function KaryawanPage({
       <Suspense fallback={<TableSkeleton />}>
         <EmployeeTable orgId={orgId} showSalary={hasRole(role, "admin")} />
       </Suspense>
-      <KaryawanToasts ok={sp.ok} error={sp.error} />
+      <SearchParamToasts ok={sp.ok} error={sp.error} />
     </div>
   );
 }
