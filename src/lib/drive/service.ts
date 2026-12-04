@@ -1,19 +1,13 @@
 /**
- * Drive service: folder + file S3-compatible (Cloudflare R2).
+ * Drive service: folder + file S3-compatible (Cloudflare R2 / ObjectStore).
  *
  * Kontrak hardening: orgId-first, requireOrgRole per mutasi, audit, safe-int
  * ukuran file, kuota per org (sum size_bytes, default 10GB). presignUpload
  * hanya membuat baris + URL PUT presigned — klien yang mengunggah langsung
- * ke R2. Hapus file: admin+ boleh menghapus file milik orang lain.
- * Kredensial R2 tidak tersedia lokal: ConfigError setup dengan pesan jelas.
+ * ke object store. Hapus file: admin+ boleh menghapus file milik orang lain.
+ * Kredensial R2 tidak tersedia lokal: DriveConfigError setup dengan pesan jelas.
  */
 import { and, asc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
-import {
-  S3Client,
-  PutObjectCommand,
-  DeleteObjectCommand,
-} from "@aws-sdk/client-s3";
-import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { randomUUID } from "crypto";
 import { db } from "@/db";
 import {
@@ -22,21 +16,25 @@ import {
   type DriveFile,
   type DriveFolder,
 } from "@/db/schema";
-import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
+import { NotFoundError, requireOrgRole, type DbExecutor } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
+import {
+  DriveConfigError,
+  defaultObjectStore,
+  type HeadObjectResult,
+  type ObjectStore,
+} from "./storage";
+
+export {
+  DriveConfigError,
+  DriveConfigError as ConfigError,
+  type ObjectStore,
+} from "./storage";
 
 export class DriveError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "DriveError";
-  }
-}
-
-/** Setup error: konfigurasi R2 hilang — bukan bug runtime, pesan setup. */
-export class ConfigError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ConfigError";
   }
 }
 
@@ -50,37 +48,33 @@ export const DRIVE_MAX_FILE_BYTES = 1 * 1024 * 1024 * 1024;
 const ACTIVE_CONTENT_MIME_RE =
   /^(text\/html|image\/svg\+xml|application\/xhtml\+xml|text\/xml|application\/xml)\b/i;
 
-interface DriveConfig {
-  bucket: string;
-  client: S3Client;
+const PRESIGN_TTL_SECONDS = 900;
+
+async function requireFolder(
+  orgId: string,
+  folderId: string,
+  notFoundMessage = "Folder tidak ditemukan.",
+): Promise<{ id: string; parentId: string | null }> {
+  const [folder] = await db
+    .select({ id: driveFolders.id, parentId: driveFolders.parentId })
+    .from(driveFolders)
+    .where(and(eq(driveFolders.id, folderId), eq(driveFolders.orgId, orgId)))
+    .limit(1);
+  if (!folder) throw new NotFoundError(notFoundMessage);
+  return folder;
 }
 
-function requireDriveConfig(): DriveConfig {
-  const accountId = process.env.R2_ACCOUNT_ID;
-  const accessKeyId = process.env.R2_ACCESS_KEY_ID;
-  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY;
-  const bucket = process.env.R2_BUCKET;
-  if (!accountId || !accessKeyId || !secretAccessKey || !bucket) {
-    throw new ConfigError(
-      "Konfigurasi drive (R2) belum lengkap. Set R2_ACCOUNT_ID, " +
-        "R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, dan R2_BUCKET di .env " +
-        "(endpoint: https://<account>.r2.cloudflarestorage.com, atau " +
-        "S3_ENDPOINT untuk backend S3 lain seperti MinIO).",
-    );
-  }
-  return {
-    bucket,
-    client: new S3Client({
-      region: "auto",
-      // Backend S3 apa pun (MinIO lokal) via S3_ENDPOINT; default R2.
-      // Empty string falls back too (cubic pr10 env:30): copied examples
-      // leave S3_ENDPOINT= blank, and ?? would keep the blank endpoint.
-      endpoint:
-        process.env.S3_ENDPOINT ||
-        `https://${accountId}.r2.cloudflarestorage.com`,
-      credentials: { accessKeyId, secretAccessKey },
-    }),
-  };
+async function sumOrgUsageBytes(
+  orgId: string,
+  exec: DbExecutor = db,
+): Promise<number> {
+  const [{ used }] = await exec
+    .select({
+      used: sql<number>`coalesce(sum(${driveFiles.sizeBytes}), 0)::bigint`,
+    })
+    .from(driveFiles)
+    .where(eq(driveFiles.orgId, orgId));
+  return Number(used);
 }
 
 /**
@@ -132,10 +126,8 @@ export interface PresignResult {
   expiresInSeconds: number;
 }
 
-const PRESIGN_TTL_SECONDS = 900;
-
 /**
- * Presigned PUT untuk unggah langsung klien -> R2. Key = <orgId>/<uuid>/<nama>.
+ * Presigned PUT untuk unggah langsung klien -> ObjectStore. Key = <orgId>/<uuid>/<nama>.
  * Kuota diperiksa saat presign; baris dibuat "pending" (reservasi kuota)
  * dengan expiresAt — pending kadaluarsa dibersihkan (purgeExpiredPending)
  * saat presign berikutnya, jadi unggahan ditinggal tidak mengunci kuota
@@ -149,9 +141,10 @@ export async function presignUpload(
   mimeType: string,
   sizeBytes: number,
   folderId?: string | null,
+  store: ObjectStore = defaultObjectStore,
 ): Promise<PresignResult> {
   await requireOrgRole(userId, orgId, "member");
-  const { bucket, client } = requireDriveConfig();
+  store.assertConfigured?.();
   const safeName = sanitizeFileName(fileName);
   if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) {
     throw new DriveError("Ukuran file harus bilangan bulat positif.");
@@ -162,17 +155,12 @@ export async function presignUpload(
   const safeMime = sanitizeMimeType(mimeType);
 
   if (folderId) {
-    const [folder] = await db
-      .select({ id: driveFolders.id })
-      .from(driveFolders)
-      .where(and(eq(driveFolders.id, folderId), eq(driveFolders.orgId, orgId)))
-      .limit(1);
-    if (!folder) throw new NotFoundError("Folder tidak ditemukan.");
+    await requireFolder(orgId, folderId);
   }
 
-  // Bersihkan reservasi kadaluarsa + objek R2 yatimnya SEBELUM tx kuota
+  // Bersihkan reservasi kadaluarsa + objek yatimnya SEBELUM tx kuota
   // (penghapusan objek tak boleh di dalam tx DB).
-  await purgeExpiredWithObjects(orgId);
+  await purgeExpiredWithObjects(orgId, store);
   return db.transaction(async (tx) => {
     // Kunci per org: dua presign konkuren tidak boleh lolos kuota bersama.
     await tx.execute(
@@ -202,14 +190,11 @@ export async function presignUpload(
       )
       .limit(1);
     if (existing) {
-      const retryCommand = new PutObjectCommand({
-        Bucket: bucket,
-        Key: existing.key,
-        ContentType: existing.mimeType,
-        ContentLength: existing.sizeBytes,
-      });
-      const retryUrl = await getSignedUrl(client, retryCommand, {
-        expiresIn: PRESIGN_TTL_SECONDS,
+      const retryUrl = await store.presignPut({
+        key: existing.key,
+        contentType: existing.mimeType,
+        contentLength: existing.sizeBytes,
+        expiresInSeconds: PRESIGN_TTL_SECONDS,
       });
       return {
         fileId: existing.id,
@@ -219,26 +204,18 @@ export async function presignUpload(
         expiresInSeconds: PRESIGN_TTL_SECONDS,
       };
     }
-    const [{ used }] = await tx
-      .select({
-        used: sql<number>`coalesce(sum(${driveFiles.sizeBytes}), 0)::bigint`,
-      })
-      .from(driveFiles)
-      .where(eq(driveFiles.orgId, orgId));
-    if (Number(used) + sizeBytes > DRIVE_QUOTA_BYTES) {
+    const used = await sumOrgUsageBytes(orgId, tx);
+    if (used + sizeBytes > DRIVE_QUOTA_BYTES) {
       throw new DriveError(
-        `Kuota drive organisasi penuh (${(Number(used) / 1e9).toFixed(2)} GB / 10 GB).`,
+        `Kuota drive organisasi penuh (${(used / 1e9).toFixed(2)} GB / 10 GB).`,
       );
     }
     const key = `${orgId}/${randomUUID()}/${safeName}`;
-    const command = new PutObjectCommand({
-      Bucket: bucket,
-      Key: key,
-      ContentType: safeMime,
-      ContentLength: sizeBytes,
-    });
-    const uploadUrl = await getSignedUrl(client, command, {
-      expiresIn: PRESIGN_TTL_SECONDS,
+    const uploadUrl = await store.presignPut({
+      key,
+      contentType: safeMime,
+      contentLength: sizeBytes,
+      expiresInSeconds: PRESIGN_TTL_SECONDS,
     });
     const [file] = await tx
       .insert(driveFiles)
@@ -277,9 +254,36 @@ export async function presignUpload(
 }
 
 /**
+ * Presigned GET untuk membaca berkas org (mis. lampiran voice note chat).
+ * Validasi keanggotaan org dan kepemilikan prefix orgId sebelum menandatangani.
+ */
+export async function presignDownloadUrl(
+  userId: string,
+  orgId: string,
+  key: string,
+  mimeType: string,
+  ttlSec = PRESIGN_TTL_SECONDS,
+  store: ObjectStore = defaultObjectStore,
+): Promise<string> {
+  await requireOrgRole(userId, orgId, "member");
+  if (!key.startsWith(`${orgId}/`)) {
+    throw new NotFoundError("File tidak ditemukan.");
+  }
+  const safeMime = sanitizeMimeType(mimeType);
+  const expiresInSeconds = Number.isFinite(ttlSec)
+    ? Math.min(Math.max(Math.round(ttlSec), 1), 3600)
+    : PRESIGN_TTL_SECONDS;
+  return store.presignGet({
+    key,
+    responseContentType: safeMime,
+    expiresInSeconds,
+  });
+}
+
+/**
  * Hapus reservasi pending yang kadaluarsa (dipanggil dalam transaksi).
  * Kembalikan object key yang BENAR-BENAR dihapus agar pemanggil menghapus
- * objek R2-nya setelah commit (cubic pr10 drive:562, r2:296): DELETE
+ * objeknya setelah commit (cubic pr10 drive:562, r2:296): DELETE
  * mengulang predikat pending+kadaluarsa — reservasi yang terkonfirmasi
  * di antara SELECT dan DELETE tidak boleh ikut terhapus, dan key-nya
  * tidak boleh masuk daftar hapus objek (itu data user!).
@@ -317,10 +321,13 @@ async function purgeExpiredPending(
 }
 
 /**
- * Purge reservasi kadaluarsa + objek R2 yatimnya (best-effort, di luar
+ * Purge reservasi kadaluarsa + objek yatimnya (best-effort, di luar
  * tx DB): tanpa ini unggahan terbengkalai menumpuk di luar kuota.
  */
-async function purgeExpiredWithObjects(orgId: string): Promise<void> {
+async function purgeExpiredWithObjects(
+  orgId: string,
+  store: ObjectStore = defaultObjectStore,
+): Promise<void> {
   const keys = await db.transaction(async (tx) => {
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtext(${`drive:${orgId}`}))`,
@@ -329,32 +336,47 @@ async function purgeExpiredWithObjects(orgId: string): Promise<void> {
   });
   if (keys.length === 0) return;
   try {
-    const { bucket, client } = requireDriveConfig();
+    store.assertConfigured?.();
     await Promise.all(
-      keys.map((Key) =>
-        client
-          .send(new DeleteObjectCommand({ Bucket: bucket, Key }))
-          .catch(() => {}),
-      ),
+      keys.map((key) => store.deleteObject(key).catch(() => {})),
     );
-  } catch {
+  } catch (error) {
+    if (error instanceof DriveConfigError) return;
     // R2 belum dikonfigurasi / jaringan down: baris sudah dibebaskan,
     // objek yatim menunggu purge berikut.
   }
 }
 
 /** Pembersih reservasi kadaluarsa di luar presign (untuk sweeper terjadwal). */
-export async function purgeExpiredDrivePending(orgId: string): Promise<void> {
-  await purgeExpiredWithObjects(orgId);
+export async function purgeExpiredDrivePending(
+  orgId: string,
+  store: ObjectStore = defaultObjectStore,
+): Promise<void> {
+  await purgeExpiredWithObjects(orgId, store);
+}
+
+async function rejectInvalidUpload(
+  orgId: string,
+  file: DriveFile,
+  store: ObjectStore,
+): Promise<never> {
+  await store.deleteObject(file.key).catch(() => {});
+  await db
+    .delete(driveFiles)
+    .where(and(eq(driveFiles.id, file.id), eq(driveFiles.orgId, orgId)));
+  throw new DriveError(
+    "Ukuran objek tidak sesuai reservasi. Silakan unggah ulang.",
+  );
 }
 
 export async function confirmUpload(
   userId: string,
   orgId: string,
   fileId: string,
+  store: ObjectStore = defaultObjectStore,
 ): Promise<DriveFile> {
   await requireOrgRole(userId, orgId, "member");
-  const { bucket, client } = requireDriveConfig();
+  store.assertConfigured?.();
   const [file] = await db
     .select()
     .from(driveFiles)
@@ -364,21 +386,9 @@ export async function confirmUpload(
   if (file.status === "confirmed") return file; // idempoten
   // Verifikasi objek ada DAN ukurannya sama dengan reservasi — kalau beda,
   // kuota enforcement dan tampilan akan berlainan.
-  const { HeadObjectCommand } = await import("@aws-sdk/client-s3");
-  const head = await client.send(
-    new HeadObjectCommand({ Bucket: bucket, Key: file.key }),
-  );
-  if ((head.ContentLength ?? -1) !== file.sizeBytes) {
-    // Beda ukuran: buang objek + reservasi; klien unggah ulang.
-    await client
-      .send(new DeleteObjectCommand({ Bucket: bucket, Key: file.key }))
-      .catch(() => {});
-    await db
-      .delete(driveFiles)
-      .where(and(eq(driveFiles.id, file.id), eq(driveFiles.orgId, orgId)));
-    throw new DriveError(
-      "Ukuran objek tidak sesuai reservasi. Silakan unggah ulang.",
-    );
+  const head = await store.headObject(file.key);
+  if (!head || (head.contentLength ?? -1) !== file.sizeBytes) {
+    return rejectInvalidUpload(orgId, file, store);
   }
   const [updated] = await db
     .update(driveFiles)
@@ -394,34 +404,26 @@ export async function confirmUpload(
   // PASTI maupun HEAD yang tetap gagal membatalkan konfirmasi (buang
   // objek + reservasi, klien unggah ulang). Konfirmasi tanpa verifikasi
   // membiarkan overwrite pasca-HEAD lolos.
-  let recheck: { ContentLength?: number } | null = null;
+  let recheck: HeadObjectResult | null = null;
+  let gotDefinitive = false;
   let recheckError: unknown = null;
-  for (let attempt = 0; attempt < 3 && !recheck; attempt++) {
+  for (let attempt = 0; attempt < 3 && !gotDefinitive; attempt++) {
     try {
       // react-doctor-disable-next-line react-doctor/async-await-in-loop -- loop retry: percobaan berikutnya hanya kalau percobaan ini gagal
-      recheck = await client.send(
-        new HeadObjectCommand({ Bucket: bucket, Key: file.key }),
-      );
+      recheck = await store.headObject(file.key);
+      gotDefinitive = true;
     } catch (e) {
       recheckError = e; // retry: HEAD non-definitif (jaringan)
     }
   }
-  if (!recheck) {
+  if (!gotDefinitive) {
     console.error("[drive] recheck HEAD gagal, konfirmasi dibatalkan:", {
       key: file.key,
       error: recheckError,
     });
   }
-  if (!recheck || (recheck.ContentLength ?? -1) !== file.sizeBytes) {
-    await client
-      .send(new DeleteObjectCommand({ Bucket: bucket, Key: file.key }))
-      .catch(() => {});
-    await db
-      .delete(driveFiles)
-      .where(and(eq(driveFiles.id, file.id), eq(driveFiles.orgId, orgId)));
-    throw new DriveError(
-      "Ukuran objek tidak sesuai reservasi. Silakan unggah ulang.",
-    );
+  if (!recheck || (recheck.contentLength ?? -1) !== file.sizeBytes) {
+    return rejectInvalidUpload(orgId, file, store);
   }
   return updated;
 }
@@ -435,12 +437,7 @@ export async function createFolder(
   await requireOrgRole(userId, orgId, "member");
   const safeName = sanitizeFileName(name);
   if (parentId) {
-    const [parent] = await db
-      .select({ id: driveFolders.id })
-      .from(driveFolders)
-      .where(and(eq(driveFolders.id, parentId), eq(driveFolders.orgId, orgId)))
-      .limit(1);
-    if (!parent) throw new NotFoundError("Folder induk tidak ditemukan.");
+    await requireFolder(orgId, parentId, "Folder induk tidak ditemukan.");
   }
   return db.transaction(async (tx) => {
     await tx.execute(
@@ -492,21 +489,20 @@ export interface FolderEntry {
   truncated: boolean;
 }
 
-export async function listFolder(
+export interface FolderWithParentEntry extends FolderEntry {
+  parentFolderId: string | null;
+}
+
+export async function listFolderWithParent(
   userId: string,
   orgId: string,
   folderId?: string | null,
   limit = 200,
-): Promise<FolderEntry> {
+): Promise<FolderWithParentEntry> {
   await requireOrgRole(userId, orgId, "member");
-  if (folderId) {
-    const [folder] = await db
-      .select({ id: driveFolders.id })
-      .from(driveFolders)
-      .where(and(eq(driveFolders.id, folderId), eq(driveFolders.orgId, orgId)))
-      .limit(1);
-    if (!folder) throw new NotFoundError("Folder tidak ditemukan.");
-  }
+  const parentFolderId = folderId
+    ? (await requireFolder(orgId, folderId)).parentId
+    : null;
   const capped = Math.min(Math.max(limit, 1), 1000);
   // Probe +1 baris per sisi (cubic pr10 r3:9193): length === batas BUKAN
   // bukti pemotongan (tepat 200 = lengkap) — kelebihan probe yang bicara.
@@ -544,7 +540,23 @@ export async function listFolder(
     folders: foldersProbe.slice(0, capped),
     files: filesProbe.slice(0, capped),
     truncated: foldersProbe.length > capped || filesProbe.length > capped,
+    parentFolderId,
   };
+}
+
+export async function listFolder(
+  userId: string,
+  orgId: string,
+  folderId?: string | null,
+  limit = 200,
+): Promise<FolderEntry> {
+  const { folders, files, truncated } = await listFolderWithParent(
+    userId,
+    orgId,
+    folderId,
+    limit,
+  );
+  return { folders, files, truncated };
 }
 
 /** Pohon folder org (breadcrumb / navigasi). */
@@ -566,6 +578,7 @@ export async function deleteFile(
   userId: string,
   orgId: string,
   fileId: string,
+  store: ObjectStore = defaultObjectStore,
 ): Promise<void> {
   await requireOrgRole(userId, orgId, "member");
   const [file] = await db
@@ -578,7 +591,7 @@ export async function deleteFile(
     // Non-pemilik: wajib admin+ (pola konsisten: member hanya file sendiri).
     await requireOrgRole(userId, orgId, "admin");
   }
-  const { bucket, client } = requireDriveConfig();
+  store.assertConfigured?.();
   await db.transaction(async (tx) => {
     const deleted = await tx
       .delete(driveFiles)
@@ -604,9 +617,7 @@ export async function deleteFile(
   // orphan sunyi: catat audit "delete.object.failed" berisi key supaya bisa
   // dibersihkan/diulang; user tetap melihat file terhapus (metadata hilang).
   try {
-    await client.send(
-      new DeleteObjectCommand({ Bucket: bucket, Key: file.key }),
-    );
+    await store.deleteObject(file.key);
   } catch (error) {
     // Audit member-readable hanya menyimpan NAMA error; pesan mentah SDK
     // (bisa memuat detail backend) hanya ke log server.
@@ -630,11 +641,5 @@ export async function driveUsageBytes(orgId: string): Promise<number> {
   // Semua baris dihitung — termasuk pending kadaluarsa yang belum di-purge
   // (cubic pr10 drive:562): objek R2-nya masih ada sampai purge
   // menghapusnya, jadi menguranginya dari kuota menyembunyikan pemakaian.
-  const [{ used }] = await db
-    .select({
-      used: sql<number>`coalesce(sum(${driveFiles.sizeBytes}), 0)::bigint`,
-    })
-    .from(driveFiles)
-    .where(eq(driveFiles.orgId, orgId));
-  return Number(used);
+  return sumOrgUsageBytes(orgId);
 }

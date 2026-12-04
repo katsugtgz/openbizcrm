@@ -5,13 +5,11 @@ import { redirect } from "next/navigation";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import {
-  ConfigError,
+  DriveConfigError,
   DriveError,
   confirmUpload,
   createFolder,
   deleteFile,
-  driveUsageBytes,
-  listFolder,
   presignUpload,
 } from "@/lib/drive/service";
 import { NotFoundError, OrgScopeError } from "@/lib/org-scope";
@@ -39,7 +37,7 @@ function fail(error: unknown): ActionResult {
   // Anything else (R2 SDK, PG) is logged server-side, generic to client.
   if (
     error instanceof DriveError ||
-    error instanceof ConfigError ||
+    error instanceof DriveConfigError ||
     error instanceof NotFoundError ||
     error instanceof OrgScopeError
   ) {
@@ -111,11 +109,6 @@ export async function deleteFileAction(
   return { ok: true };
 }
 
-export async function driveUsageAction(): Promise<number> {
-  const { orgId } = await requireSession();
-  return driveUsageBytes(orgId);
-}
-
 /** Klien selesai PUT presigned -> verifikasi objek ada di R2. */
 export async function confirmUploadAction(
   formData: FormData,
@@ -129,10 +122,4 @@ export async function confirmUploadAction(
   }
   revalidatePath("/cloud");
   return { ok: true, message: "Unggahan tersimpan." };
-}
-
-/** Bacaan isi folder (server action untuk refresh klien setelah unggah). */
-export async function listFolderAction(folderId?: string | null) {
-  const { userId, orgId } = await requireSession();
-  return listFolder(userId, orgId, folderId ?? null);
 }

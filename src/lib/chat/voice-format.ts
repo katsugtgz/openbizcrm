@@ -1,14 +1,7 @@
 /**
  * Aturan pesan suara chat (SPEC #62) — murni, nol impor server.
- * Dipakai klien (recorder) + aksi server (presign/kirim) agar sejalan.
+ * Dipakai klien (recorder/player/chat-room) + service server agar format selalu sejalan.
  */
-
-export class VoiceValidationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "VoiceValidationError";
-  }
-}
 
 /**
  * MIME audio yang diterima — output MediaRecorder lintas browser:
@@ -31,13 +24,15 @@ export const VOICE_MAX_BYTES = 10 * 1024 * 1024;
 export const VOICE_MIN_DURATION_SEC = 1;
 export const VOICE_MAX_DURATION_SEC = 600;
 
-/** Kunci idempotensi kirim: UUID aman-konteks + fallback (pola chat-room). */
-export function newVoiceClientMsgId(): string {
+/** Kunci idempotensi kirim pesan/voice: UUID aman-konteks + fallback. */
+export function newClientMsgId(): string {
   return (
     globalThis.crypto?.randomUUID?.() ??
     `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
   );
 }
+
+export const newVoiceClientMsgId = newClientMsgId;
 
 /** "M:SS" — deterministik, dipakai isi pesan + label pemutar. */
 export function formatVoiceDuration(totalSec: number): string {
@@ -54,22 +49,6 @@ export function formatVoiceDuration(totalSec: number): string {
  */
 export function voiceBodyText(durationSec: number): string {
   return `🎙 Pesan suara (${formatVoiceDuration(durationSec)})`;
-}
-
-/** Kembalikan MIME dasar yang lolos allowlist, atau tolak. */
-export function assertVoiceMime(mimeType: string): string {
-  const base = mimeType.split(";")[0].trim().toLowerCase();
-  if ((VOICE_MIME_ALLOWLIST as readonly string[]).includes(base)) return base;
-  throw new VoiceValidationError("Format audio tidak didukung.");
-}
-
-export function assertVoiceSize(sizeBytes: number): void {
-  if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) {
-    throw new VoiceValidationError("Ukuran audio tidak valid.");
-  }
-  if (sizeBytes > VOICE_MAX_BYTES) {
-    throw new VoiceValidationError("Audio melebihi batas 10 MB.");
-  }
 }
 
 /** Jepit klaim durasi klien ke rentang sah (tak pernah dipercaya bulat). */

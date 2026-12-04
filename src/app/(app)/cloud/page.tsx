@@ -2,10 +2,7 @@ import { notFound, redirect } from "next/navigation";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
-import { and, eq } from "drizzle-orm";
-import { db } from "@/db";
-import { driveFolders } from "@/db/schema";
-import { driveUsageBytes, listFolder } from "@/lib/drive/service";
+import { driveUsageBytes, listFolderWithParent } from "@/lib/drive/service";
 import { PageHeader } from "@/components/page-header";
 import { CloudBrowser } from "./cloud-browser";
 
@@ -39,24 +36,9 @@ export default async function CloudPage({
   const { f: folderId } = await searchParams;
   if (folderId && !UUID_RE.test(folderId)) notFound();
 
-  const [entry, used, parent] = await Promise.all([
-    listFolder(ids.userId, ids.orgId, folderId ?? null),
+  const [entry, used] = await Promise.all([
+    listFolderWithParent(ids.userId, ids.orgId, folderId ?? null),
     driveUsageBytes(ids.orgId),
-    // Induk folder saat ini (cubic cloud-browser.tsx:155) — link "Folder
-    // induk" naik satu tingkat, bukan langsung ke root.
-    folderId
-      ? db
-          .select({ parentId: driveFolders.parentId })
-          .from(driveFolders)
-          .where(
-            and(
-              eq(driveFolders.id, folderId),
-              eq(driveFolders.orgId, ids.orgId),
-            ),
-          )
-          .limit(1)
-          .then((r) => r[0]?.parentId ?? null)
-      : Promise.resolve(null),
   ]);
 
   return (
@@ -74,7 +56,7 @@ export default async function CloudPage({
       )}
       <CloudBrowser
         folderId={folderId ?? null}
-        parentFolderId={parent}
+        parentFolderId={entry.parentFolderId}
         folders={entry.folders.map((d) => ({ id: d.id, name: d.name }))}
         files={entry.files.map((f) => ({
           id: f.id,

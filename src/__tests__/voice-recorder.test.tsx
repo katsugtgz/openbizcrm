@@ -42,7 +42,7 @@ vi.mock("@/app/(app)/obrolan/actions", () => ({
 }));
 
 import { VoiceRecorder } from "@/components/chat/voice-recorder";
-import { VOICE_MAX_DURATION_SEC } from "@/components/chat/voice-format";
+import { VOICE_MAX_DURATION_SEC } from "@/lib/chat/voice-format";
 
 const MIC = "Rekam pesan suara";
 const PREVIEW = "Pratinjau pesan suara";
