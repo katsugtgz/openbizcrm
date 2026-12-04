@@ -176,21 +176,31 @@ describe("deal board", () => {
   });
 
   it("tells screen readers the deal title and the stage name, never internal ids", () => {
-    render(<DealBoard stages={STAGES} deals={[deal("d1", "s1", 1_000_000)]} />);
+    render(
+      <DealBoard
+        stages={STAGES}
+        deals={[{ ...deal("d1", "s1", 1_000_000), title: "Ekspansi" }]}
+      />,
+    );
     const say = dnd.accessibility!.announcements;
 
-    expect(say.onDragStart({ active: { id: "d1" } })).toBe(
-      "Deal Ekspansi d1 diangkat.",
-    );
-    expect(say.onDragOver({ active: { id: "d1" }, over: { id: "s2" } })).toBe(
+    const lines = [
+      say.onDragStart({ active: { id: "d1" } }),
+      say.onDragOver({ active: { id: "d1" }, over: { id: "s2" } }),
+      say.onDragEnd({ active: { id: "d1" }, over: { id: "s2" } }),
+      say.onDragCancel({ active: { id: "d1" } }),
+    ];
+
+    expect(lines).toEqual([
+      "Deal Ekspansi diangkat.",
       "Di atas tahap Negosiasi.",
-    );
-    expect(say.onDragEnd({ active: { id: "d1" }, over: { id: "s2" } })).toBe(
-      "Deal Ekspansi d1 diletakkan di tahap Negosiasi.",
-    );
-    expect(say.onDragCancel({ active: { id: "d1" } })).toBe(
-      "Pemindahan deal Ekspansi d1 dibatalkan.",
-    );
+      "Deal Ekspansi diletakkan di tahap Negosiasi.",
+      "Pemindahan deal Ekspansi dibatalkan.",
+    ]);
+    for (const line of lines) {
+      expect(line).not.toContain("d1");
+      expect(line).not.toContain("s2");
+    }
   });
 });
 
@@ -249,20 +259,17 @@ const SCROLLED_UNMEASURED_LAST_ROW: Board = {
 function press(code: string, stageId: string, board: Board = SINGLE_ROW) {
   const index = board.ids.indexOf(stageId);
   const event = { code, preventDefault: vi.fn() } as unknown as KeyboardEvent;
-  const coordinates = stageJumpCoordinateGetter(board.ids)(
-    event,
-    {
-      active: "d1",
-      currentCoordinates: {
-        x: board.rects[index].left + 10,
-        y: board.rects[index].top + 10,
-      },
-      context: {
-        over: { id: stageId },
-        droppableRects: new Map(board.ids.map((id, i) => [id, board.rects[i]])),
-      } as unknown as SensorContext,
+  const coordinates = stageJumpCoordinateGetter(board.ids)(event, {
+    active: "d1",
+    currentCoordinates: {
+      x: board.rects[index].left + 10,
+      y: board.rects[index].top + 10,
     },
-  );
+    context: {
+      over: { id: stageId },
+      droppableRects: new Map(board.ids.map((id, i) => [id, board.rects[i]])),
+    } as unknown as SensorContext,
+  });
   return { coordinates, event };
 }
 describe("keyboard stage jump", () => {

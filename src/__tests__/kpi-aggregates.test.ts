@@ -17,7 +17,8 @@ const fake = vi.hoisted(() => ({
   requireOrgRole: vi.fn(),
 }));
 
-vi.mock("@/db", async () => {
+vi.mock("@/db", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/db")>();
   const { drizzle } = await import("drizzle-orm/postgres-js");
   const schema = await import("@/db/schema");
   const db = drizzle.mock({ schema });
@@ -30,24 +31,19 @@ vi.mock("@/db", async () => {
     };
     return prepared as unknown as Prepared;
   }) as typeof db._.session.prepareQuery;
-  return { db };
+  return { ...actual, db };
 });
 vi.mock("@/lib/org-scope", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/org-scope")>()),
   requireOrgRole: fake.requireOrgRole,
 }));
 
-import {
-  countPendingLeaves,
-  listLeaveRequests,
-} from "@/lib/leave/service";
+import { getInvoiceStats } from "@/lib/invoicing/service";
+import { countPendingLeaves, listLeaveRequests } from "@/lib/leave/service";
 import { getDealStats } from "@/lib/deals/service";
 import { countPresentToday } from "@/lib/attendance/service";
 import { getEmployeeStats } from "@/lib/repos/hrm-repo";
-import {
-  countActiveProjects,
-  countProjects,
-} from "@/lib/repos/project-repo";
+import { countActiveProjects, countProjects } from "@/lib/repos/project-repo";
 import { listAnnouncements } from "@/lib/announcements/service";
 
 const SELF = "11111111-1111-4111-8111-111111111111";
@@ -70,6 +66,7 @@ describe("KPI aggregates", () => {
     ["getEmployeeStats", () => getEmployeeStats(ORG)],
     ["countPresentToday", () => countPresentToday(ORG, "2026-12-02")],
     ["getDealStats", () => getDealStats(ORG)],
+    ["getInvoiceStats", () => getInvoiceStats(ORG)],
     ["countActiveProjects", () => countActiveProjects(ORG)],
     ["countProjects", () => countProjects(ORG)],
     ["countPendingLeaves", () => countPendingLeaves(SELF, ORG)],
@@ -85,19 +82,22 @@ describe("KPI aggregates", () => {
   it.each([
     ["countPendingLeaves", () => countPendingLeaves(SELF, ORG)],
     ["listLeaveRequests", () => listLeaveRequests(SELF, ORG)],
-  ])("%s reads approval state from the same organisation only", async (_name, run) => {
-    await run();
+  ])(
+    "%s reads approval state from the same organisation only",
+    async (_name, run) => {
+      await run();
 
-    // The org condition must sit in the ON join, not WHERE: rows without an
-    // approval state (left join NULL) still count as pending.
-    const { sql, params } = onlyQuery();
-    const join = sql.slice(sql.indexOf("left join"), sql.indexOf(" where "));
-    const orgParam = /"approval_requests"\."organization_id" = \$(\d+)/.exec(
-      join,
-    );
-    expect(orgParam).not.toBeNull();
-    expect(params[Number(orgParam![1]) - 1]).toBe(ORG);
-  });
+      // The org condition must sit in the ON join, not WHERE: rows without an
+      // approval state (left join NULL) still count as pending.
+      const { sql, params } = onlyQuery();
+      const join = sql.slice(sql.indexOf("left join"), sql.indexOf(" where "));
+      const orgParam = /"approval_requests"\."organization_id" = \$(\d+)/.exec(
+        join,
+      );
+      expect(orgParam).not.toBeNull();
+      expect(params[Number(orgParam![1]) - 1]).toBe(ORG);
+    },
+  );
 
   it("countPendingLeaves checks the member role before counting", async () => {
     fake.requireOrgRole.mockRejectedValue(new Error("NO_MEMBERSHIP"));
@@ -180,6 +180,18 @@ describe("KPI aggregates", () => {
       won: { count: 80, value: 100_000_000 },
       lost: { count: 0, value: 0 },
     });
+  });
+
+  it("getInvoiceStats excludes draft and cancelled rows from both billed and paid", async () => {
+    await getInvoiceStats(ORG);
+
+    const { sql } = onlyQuery();
+    expect(sql).toContain(
+      `coalesce(sum("total") filter (where "status" in ('sent', 'overdue', 'paid')), 0)::float8`,
+    );
+    expect(sql).toContain(
+      `coalesce(sum("paid_amount") filter (where "status" in ('sent', 'overdue', 'paid')), 0)::float8`,
+    );
   });
 });
 

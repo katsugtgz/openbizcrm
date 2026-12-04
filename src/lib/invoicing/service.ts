@@ -463,7 +463,7 @@ export async function getInvoiceStats(orgId: string): Promise<InvoiceStats> {
     .select({
       count: sql<number>`count(*)::int`,
       billed: sql<number>`coalesce(sum(${invoices.total}) filter (where ${invoices.status} in ('sent', 'overdue', 'paid')), 0)::float8`,
-      paid: sql<number>`coalesce(sum(${invoices.paidAmount}), 0)::float8`,
+      paid: sql<number>`coalesce(sum(${invoices.paidAmount}) filter (where ${invoices.status} in ('sent', 'overdue', 'paid')), 0)::float8`,
       outstanding: sql<number>`coalesce(sum(${invoices.total} - ${invoices.paidAmount}) filter (where ${invoices.status} in ('sent', 'overdue')), 0)::float8`,
       unpaidCount: sql<number>`count(*) filter (where ${invoices.status} in ('sent', 'overdue'))::int`,
     })
