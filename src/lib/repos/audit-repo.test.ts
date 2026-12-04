@@ -1,19 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
+import type { Role } from "@/lib/org-scope";
 
 /**
- * recordAuditBatch without a database. The handle is a fake query builder:
- * a membership read answers fake.membership and every INSERT statement
- * records its rows, so a test sees how many statements ran and what each
- * one carries. A createdAt expression is rendered as the text and the
+ * recordAudit and recordAuditBatch without a database. The handle is a fake
+ * query builder: a membership read answers fake.membership and every INSERT
+ * statement records its rows, so a test sees how many statements ran and what
+ * each one carries. A createdAt expression is rendered as the text and the
  * parameters the database receives.
  */
 
 type Row = Record<string, unknown>;
 
 const fake = vi.hoisted(() => ({
-  membership: [] as { id: string }[],
+  membership: [] as { role: Role }[],
   selects: 0,
   /** Rows of every INSERT statement, in statement order. */
   inserts: [] as Row[][],
@@ -21,7 +22,7 @@ const fake = vi.hoisted(() => ({
 
 vi.mock("@/db", () => ({ db: {} }));
 
-import { recordAuditBatch, type AuditTx } from "./audit-repo";
+import { recordAudit, recordAuditBatch, type AuditTx } from "./audit-repo";
 
 type Input = Parameters<typeof recordAuditBatch>[0][number];
 
@@ -45,10 +46,11 @@ const handle = () => {
       return { from: read };
     },
     insert: () => ({
-      values: (rows: Row[]) => ({
+      values: (rows: Row | Row[]) => ({
         returning: async () => {
-          fake.inserts.push(rows);
-          return rows;
+          const list = Array.isArray(rows) ? rows : [rows];
+          fake.inserts.push(list);
+          return list;
         },
       }),
     }),
@@ -83,9 +85,70 @@ const expectNoQuery = () => {
 };
 
 beforeEach(() => {
-  fake.membership = [{ id: "membership-1" }];
+  fake.membership = [{ role: "member" }];
   fake.selects = 0;
   fake.inserts = [];
+});
+
+describe("recordAudit", () => {
+  it("records one audit row on the passed executor for a valid org member", async () => {
+    const row = await recordAudit(
+      {
+        orgId: ORG,
+        userId: USER,
+        action: "project.create",
+        entity: "project",
+        entityId: "prj-1",
+        metadata: { code: "PRJ-001" },
+      },
+      handle(),
+    );
+
+    expect(fake.selects).toBe(1);
+    expect(fake.inserts).toEqual([
+      [
+        {
+          orgId: ORG,
+          userId: USER,
+          action: "project.create",
+          entity: "project",
+          entityId: "prj-1",
+          metadata: { code: "PRJ-001" },
+        },
+      ],
+    ]);
+    expect(row).toMatchObject({ action: "project.create", entityId: "prj-1" });
+  });
+
+  it("rejects a non-member via requireOrgRole and writes nothing", async () => {
+    fake.membership = [];
+
+    await expect(
+      recordAudit({ orgId: ORG, userId: USER, action: "x" }, handle()),
+    ).rejects.toMatchObject({
+      name: "OrgScopeError",
+      code: "NO_MEMBERSHIP",
+      message: "Anda bukan anggota organisasi ini.",
+    });
+    expect(fake.selects).toBe(1);
+    expect(fake.inserts).toEqual([]);
+  });
+
+  it.each([
+    ["userId", "user_01HXYZ", ORG],
+    ["orgId", USER, "org_01HXYZ"],
+  ] as const)(
+    "rejects external WorkOS %s before hitting the database",
+    async (parameter, userId, orgId) => {
+      await expect(
+        recordAudit({ orgId, userId, action: "x" }, handle()),
+      ).rejects.toMatchObject({
+        name: "UUIDContractError",
+        parameter,
+      });
+      expectNoQuery();
+    },
+  );
 });
 
 describe("recordAuditBatch", () => {
@@ -109,6 +172,22 @@ describe("recordAuditBatch", () => {
     expectNoQuery();
   });
 
+  it.each([
+    ["userId", { userId: "user_01HXYZ" }],
+    ["orgId", { orgId: "org_01HXYZ" }],
+  ] as const)(
+    "rejects external WorkOS %s before hitting the database",
+    async (parameter, override) => {
+      const batch = inputs(2).map((row) => ({ ...row, ...override }));
+
+      await expect(recordAuditBatch(batch, handle())).rejects.toMatchObject({
+        name: "UUIDContractError",
+        parameter,
+      });
+      expectNoQuery();
+    },
+  );
+
   it("rejects a user who is not a member of the organisation and writes nothing", async () => {
     fake.membership = [];
 
@@ -116,7 +195,7 @@ describe("recordAuditBatch", () => {
       {
         name: "OrgScopeError",
         code: "NO_MEMBERSHIP",
-        message: "Pengguna bukan anggota organisasi ini.",
+        message: "Anda bukan anggota organisasi ini.",
       },
     );
     expect(fake.selects).toBe(1);

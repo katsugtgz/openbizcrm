@@ -5,14 +5,11 @@
  */
 import { requireOrgRole } from "@/lib/org-scope";
 import { listEmployees } from "@/lib/repos/hrm-repo";
-import { listCompanies, listContacts, listDeals } from "@/lib/repos/crm-repo";
+import { listCompanies, listContacts } from "@/lib/repos/crm-repo";
+import { listDeals } from "@/lib/deals/service";
 import { listProjects } from "@/lib/repos/project-repo";
 import { formatIDR } from "@/lib/money";
-import {
-  PALETTE_GROUP_LIMIT,
-  matchPaletteItem,
-  type PaletteItem,
-} from "./filter";
+import { filterRecordsByGroup, type PaletteItem } from "./filter";
 
 /** Cap baca per entitas sebelum filter (jaga latency tiap keystroke). */
 const SEARCH_FETCH_LIMIT = 50;
@@ -30,7 +27,7 @@ export async function searchPaletteRecords(
     listContacts(orgId, undefined, SEARCH_FETCH_LIMIT),
     listCompanies(orgId, SEARCH_FETCH_LIMIT),
     listDeals(orgId, undefined, SEARCH_FETCH_LIMIT),
-    listProjects(orgId),
+    listProjects(orgId, SEARCH_FETCH_LIMIT),
   ]);
 
   const candidates: PaletteItem[] = [
@@ -71,22 +68,7 @@ export async function searchPaletteRecords(
     })),
   ];
 
-  // Filter per grup di sini juga (aksi mengembalikan record saja; komponen
-  // menggabung dengan navigasi lalu memotong total via filterPalette).
-  const groups = [
-    "Karyawan",
-    "Kontak",
-    "Perusahaan",
-    "Deal",
-    "Proyek",
-  ] as const;
-  const out: PaletteItem[] = [];
-  for (const group of groups) {
-    out.push(
-      ...candidates
-        .filter((item) => item.group === group && matchPaletteItem(item, query))
-        .slice(0, PALETTE_GROUP_LIMIT),
-    );
-  }
-  return out;
+  // Filter + cap per grup sesuai PALETTE_GROUP_ORDER; klien menggabungkan
+  // dengan navigasi tanpa memfilter ulang record.
+  return filterRecordsByGroup(candidates, query);
 }
