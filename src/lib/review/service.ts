@@ -1,56 +1,34 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
-import { sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
-  announcements,
-  courseCompletions,
   orgMemberships,
-  courseMaterials,
-  courses,
   reviewAssignments,
   reviewForms,
   reviewPeriods,
   reviewResponses,
   users,
-  type ReviewFormField,
-  type ReviewForm,
-  type ReviewPeriod,
   type ReviewAssignment,
+  type ReviewForm,
+  type ReviewFormField,
+  type ReviewPeriod,
   type ReviewResponse,
 } from "@/db/schema";
 import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
-import { validateAnswers } from "./validate";
 import { aggregate360 } from "./aggregate";
+import { validateAnswers, validateFieldDefs } from "./validate";
+
+export { validateFieldDefs } from "./validate";
 
 /**
  * Layanan Review 360. Semua mutasi org-scoped, guard role, audit, dan
  * read-modify-write dalam satu transaksi (pola accounting/service.ts).
  */
 
-const FIELD_TYPES = ["text", "textarea", "number", "select", "checkbox"];
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-/** Validasi bentuk definisi field form (murni, dipakai create/update). */
-export function validateFieldDefs(fields: ReviewFormField[]): string | null {
-  if (!Array.isArray(fields)) return "Field harus berupa daftar.";
-  const seen = new Set<string>();
-  for (const f of fields) {
-    if (!f.key || !/^[a-z0-9_]+$/i.test(f.key))
-      return `Key field tidak valid: ${String(f.key)}`;
-    if (seen.has(f.key)) return `Key field duplikat: ${f.key}`;
-    seen.add(f.key);
-    if (!FIELD_TYPES.includes(f.type))
-      return `Tipe field tidak dikenal: ${String(f.type)}`;
-    if (
-      f.type === "select" &&
-      (!Array.isArray(f.options) ||
-        f.options.length === 0 ||
-        f.options.some((o) => typeof o !== "string"))
-    )
-      return `Field select "${f.key}" wajib punya daftar opsi string.`;
-  }
-  return null;
-}
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function slugify(title: string): string {
   return title
@@ -248,6 +226,39 @@ export async function getFormBySlug(slug: string): Promise<ReviewForm | null> {
   return row ?? null;
 }
 
+/**
+ * Token ?a= valid hanya jika assignment-nya terikat ke form+org yang sama
+ * (assignment -> period -> form). UUID tak valid langsung false (tanpa
+ * query, cegah PG 22P02). Dipakai /r/[slug] + /f/[slug] agar slug
+ * tebak-tebakan (slugify judul) tidak membocorkan form lintas-org.
+ */
+export async function verifyAssignmentToken(
+  assignmentId: string,
+  formId: string,
+  orgId: string,
+): Promise<boolean> {
+  if (!UUID_RE.test(assignmentId)) return false;
+  const [row] = await db
+    .select({ id: reviewAssignments.id })
+    .from(reviewAssignments)
+    .innerJoin(
+      reviewPeriods,
+      and(
+        eq(reviewPeriods.id, reviewAssignments.periodId),
+        eq(reviewPeriods.orgId, reviewAssignments.orgId),
+      ),
+    )
+    .where(
+      and(
+        eq(reviewAssignments.id, assignmentId),
+        eq(reviewAssignments.orgId, orgId),
+        eq(reviewPeriods.formId, formId),
+      ),
+    )
+    .limit(1);
+  return !!row;
+}
+
 const REVIEW_DATE_RE = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 
 /** Normalisasi tanggal periode: kosong/null -> null; format + kalender valid. */
@@ -290,9 +301,9 @@ export async function createPeriod(
   if (startDate && endDate && startDate > endDate) {
     throw new Error("Tanggal selesai harus sama atau setelah tanggal mulai.");
   }
-  // Atomik: cek form aktif + insert dalam satu transaksi (lock org + row
-  // form) supaya publish/close form tidak bisa menyelinap di antara cek
-  // dan insert.
+  // Atomik: cek form aktif + insert dalam satu transaksi (lock org lalu
+  // lock row form — urutan sama di seluruh mutasi review untuk cegah AB-BA
+  // deadlock).
   return db.transaction(async (tx) => {
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtext(${`review:${orgId}`}))`,
@@ -471,6 +482,111 @@ export async function listMyAssignments(
 }
 
 /**
+ * Inti submit penilaian bersama untuk jalur internal maupun tautan publik:
+ * lock assignment -> cek kepemilikan/status -> lock periode -> validasi
+ * jawaban -> insert response -> flip status -> audit (khusus internal).
+ */
+async function submitAssignmentInTx(
+  tx: Tx,
+  params: {
+    orgId: string;
+    assignmentId: string;
+    answers: Record<string, unknown>;
+    submittedByUserId: string | null;
+    expectedForm?: ReviewForm;
+  },
+): Promise<ReviewResponse> {
+  const { orgId, assignmentId, answers, submittedByUserId, expectedForm } =
+    params;
+  const isPublic = submittedByUserId === null;
+
+  const [assignment] = await tx
+    .select()
+    .from(reviewAssignments)
+    .where(
+      and(
+        eq(reviewAssignments.id, assignmentId),
+        eq(reviewAssignments.orgId, orgId),
+      ),
+    )
+    .limit(1)
+    .for("update");
+  if (!assignment) {
+    throw new NotFoundError(
+      isPublic ? "Tautan tidak valid." : "Assignment tidak ditemukan.",
+    );
+  }
+  if (!isPublic && assignment.reviewerUserId !== submittedByUserId) {
+    throw new NotFoundError("Assignment tidak ditemukan.");
+  }
+  if (assignment.status === "submitted") {
+    throw new Error(
+      isPublic
+        ? "Penilaian untuk tautan ini sudah pernah dikirim."
+        : "Anda sudah mengirim penilaian untuk orang ini.",
+    );
+  }
+
+  const [period] = await tx
+    .select()
+    .from(reviewPeriods)
+    .where(eq(reviewPeriods.id, assignment.periodId))
+    .limit(1)
+    .for("update");
+  if (!period || period.status !== "open") {
+    throw new Error("Periode penilaian sudah ditutup.");
+  }
+  // Assignment wajib milik periode form ini — cegah tautan publik form A
+  // mengisi assignment periode form B di organisasi yang sama.
+  if (expectedForm && period.formId !== expectedForm.id) {
+    throw new NotFoundError("Tautan tidak valid.");
+  }
+
+  const form =
+    expectedForm ??
+    (
+      await tx
+        .select()
+        .from(reviewForms)
+        .where(eq(reviewForms.id, period.formId))
+        .limit(1)
+    )[0];
+  if (!form) throw new NotFoundError("Form tidak ditemukan.");
+
+  const errors = validateAnswers(form.fields, answers);
+  if (Object.keys(errors).length > 0) {
+    throw new Error(Object.values(errors).join(" "));
+  }
+
+  const [response] = await tx
+    .insert(reviewResponses)
+    .values({
+      orgId,
+      assignmentId,
+      answers,
+      ...(isPublic ? {} : { submittedByUserId }),
+    })
+    .returning();
+  await tx
+    .update(reviewAssignments)
+    .set({ status: "submitted" })
+    .where(eq(reviewAssignments.id, assignmentId));
+  if (!isPublic) {
+    await recordAudit(
+      {
+        orgId,
+        userId: submittedByUserId,
+        action: "review.response.submit",
+        entity: "review_assignment",
+        entityId: assignmentId,
+      },
+      tx,
+    );
+  }
+  return response;
+}
+
+/**
  * Submit satu respons per assignment. Double-submit ditolak: cek status
  * assignment di dalam transaksi + unique(assignment_id) di DB.
  */
@@ -485,64 +601,12 @@ export async function submitResponse(
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtext(${`review:${orgId}`}))`,
     );
-    const [assignment] = await tx
-      .select()
-      .from(reviewAssignments)
-      .where(
-        and(
-          eq(reviewAssignments.id, assignmentId),
-          eq(reviewAssignments.orgId, orgId),
-        ),
-      )
-      .limit(1)
-      .for("update");
-    if (!assignment) throw new NotFoundError("Assignment tidak ditemukan.");
-    if (assignment.reviewerUserId !== userId)
-      throw new NotFoundError("Assignment tidak ditemukan.");
-    if (assignment.status === "submitted")
-      throw new Error("Anda sudah mengirim penilaian untuk orang ini.");
-
-    const [period] = await tx
-      .select()
-      .from(reviewPeriods)
-      .where(eq(reviewPeriods.id, assignment.periodId))
-      .limit(1);
-    if (!period || period.status !== "open")
-      throw new Error("Periode penilaian sudah ditutup.");
-    const [form] = await tx
-      .select()
-      .from(reviewForms)
-      .where(eq(reviewForms.id, period.formId))
-      .limit(1);
-    const errors = validateAnswers(form.fields, answers);
-    if (Object.keys(errors).length > 0) {
-      throw new Error(Object.values(errors).join(" "));
-    }
-
-    const [response] = await tx
-      .insert(reviewResponses)
-      .values({
-        orgId,
-        assignmentId,
-        answers,
-        submittedByUserId: userId,
-      })
-      .returning();
-    await tx
-      .update(reviewAssignments)
-      .set({ status: "submitted" })
-      .where(eq(reviewAssignments.id, assignmentId));
-    await recordAudit(
-      {
-        orgId,
-        userId,
-        action: "review.response.submit",
-        entity: "review_assignment",
-        entityId: assignmentId,
-      },
-      tx,
-    );
-    return response;
+    return submitAssignmentInTx(tx, {
+      orgId,
+      assignmentId,
+      answers,
+      submittedByUserId: userId,
+    });
   });
 }
 
@@ -550,69 +614,47 @@ export async function submitResponse(
  * Submit publik lewat slug: tanpa login, konteks = slug form aktif +
  * assignmentId dari tautan yang dibagikan. unique(assignment_id) + flip
  * status menjamin satu kali.
+ *
+ * Urutan lock konsisten (cegah AB-BA deadlock dengan createPeriod): baca
+ * orgId form tanpa FOR UPDATE, ambil advisory lock `review:<orgId>`, lalu
+ * lock row `review_forms FOR UPDATE`.
  */
 export async function submitPublicResponse(
   slug: string,
   assignmentId: string,
   answers: Record<string, unknown>,
 ): Promise<ReviewResponse> {
-  // Lock org sama dengan mutasi review lain: publik tidak boleh lolos
-  // periode ditutup secara konkuren. Lock baris form juga: slug dibaca
-  // sekali, lalu form diverifikasi masih aktif di transaksi yang sama.
   return db.transaction(async (tx) => {
+    const [lookup] = await tx
+      .select({ orgId: reviewForms.orgId })
+      .from(reviewForms)
+      .where(eq(reviewForms.slug, slug))
+      .limit(1);
+    if (!lookup)
+      throw new NotFoundError("Form tidak ditemukan atau sudah ditutup.");
+
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext(${`review:${lookup.orgId}`}))`,
+    );
+
     const [form] = await tx
       .select()
       .from(reviewForms)
-      .where(eq(reviewForms.slug, slug))
+      .where(
+        and(eq(reviewForms.slug, slug), eq(reviewForms.orgId, lookup.orgId)),
+      )
       .limit(1)
       .for("update");
     if (!form || form.status !== "active")
       throw new NotFoundError("Form tidak ditemukan atau sudah ditutup.");
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`review:${form.orgId}`}))`,
-    );
 
-    const [assignment] = await tx
-      .select()
-      .from(reviewAssignments)
-      .where(
-        and(
-          eq(reviewAssignments.id, assignmentId),
-          eq(reviewAssignments.orgId, form.orgId),
-        ),
-      )
-      .limit(1)
-      .for("update");
-    if (!assignment) throw new NotFoundError("Tautan tidak valid.");
-    if (assignment.status === "submitted")
-      throw new Error("Penilaian untuk tautan ini sudah pernah dikirim.");
-
-    const [period] = await tx
-      .select()
-      .from(reviewPeriods)
-      .where(eq(reviewPeriods.id, assignment.periodId))
-      .limit(1)
-      .for("update");
-    if (!period || period.status !== "open")
-      throw new Error("Periode penilaian sudah ditutup.");
-    // Assignment wajib milik periode form ini — cegah tautan publik form A
-    // mengisi assignment periode form B di organisasi yang sama.
-    if (period.formId !== form.id)
-      throw new NotFoundError("Tautan tidak valid.");
-
-    const errors = validateAnswers(form.fields, answers);
-    if (Object.keys(errors).length > 0)
-      throw new Error(Object.values(errors).join(" "));
-
-    const [response] = await tx
-      .insert(reviewResponses)
-      .values({ orgId: form.orgId, assignmentId, answers })
-      .returning();
-    await tx
-      .update(reviewAssignments)
-      .set({ status: "submitted" })
-      .where(eq(reviewAssignments.id, assignmentId));
-    return response;
+    return submitAssignmentInTx(tx, {
+      orgId: form.orgId,
+      assignmentId,
+      answers,
+      submittedByUserId: null,
+      expectedForm: form,
+    });
   });
 }
 
@@ -691,170 +733,6 @@ export async function closePeriod(
   });
 }
 
-// ---------------- LMS: kursus ----------------
-
-export async function createCourse(
-  userId: string,
-  orgId: string,
-  input: { title: string; description?: string | null },
-) {
-  await requireOrgRole(userId, orgId, "member");
-  const [row] = await db
-    .insert(courses)
-    .values({
-      orgId,
-      title: input.title,
-      description: input.description ?? null,
-      createdBy: userId,
-    })
-    .onConflictDoNothing({ target: [courses.orgId, courses.title] })
-    .returning();
-  if (!row) throw new Error("Kursus dengan judul itu sudah ada.");
-  await recordAudit({
-    orgId,
-    userId,
-    action: "lms.course.create",
-    entity: "course",
-    entityId: row.id,
-  });
-  return row;
-}
-
-export async function addMaterial(
-  userId: string,
-  orgId: string,
-  input: { courseId: string; title: string; content: string },
-) {
-  await requireOrgRole(userId, orgId, "member");
-  const [course] = await db
-    .select({ id: courses.id })
-    .from(courses)
-    .where(and(eq(courses.id, input.courseId), eq(courses.orgId, orgId)))
-    .limit(1);
-  if (!course) throw new NotFoundError("Kursus tidak ditemukan.");
-  const [row] = await db
-    .insert(courseMaterials)
-    .values({
-      orgId,
-      courseId: input.courseId,
-      title: input.title,
-      content: input.content,
-    })
-    .returning();
-  await recordAudit({
-    orgId,
-    userId,
-    action: "lms.material.create",
-    entity: "course_material",
-    entityId: row.id,
-  });
-  return row;
-}
-
-/** Satu penyelesaian per (org, kursus, user); idempoten. */
-export async function completeCourse(
-  userId: string,
-  orgId: string,
-  courseId: string,
-) {
-  await requireOrgRole(userId, orgId, "member");
-  const [course] = await db
-    .select({ id: courses.id })
-    .from(courses)
-    .where(and(eq(courses.id, courseId), eq(courses.orgId, orgId)))
-    .limit(1);
-  if (!course) throw new NotFoundError("Kursus tidak ditemukan.");
-  const inserted = await db
-    .insert(courseCompletions)
-    .values({ orgId, courseId, userId })
-    .onConflictDoNothing({
-      target: [
-        courseCompletions.orgId,
-        courseCompletions.courseId,
-        courseCompletions.userId,
-      ],
-    })
-    .returning();
-  if (inserted.length > 0) {
-    await recordAudit({
-      orgId,
-      userId,
-      action: "lms.course.complete",
-      entity: "course_completion",
-      entityId: courseId,
-    });
-  }
-}
-
-export async function listCourses(orgId: string) {
-  return db
-    .select()
-    .from(courses)
-    .where(eq(courses.orgId, orgId))
-    .orderBy(desc(courses.createdAt));
-}
-
-export async function listMaterials(orgId: string, courseId: string) {
-  const [course] = await db
-    .select({ id: courses.id })
-    .from(courses)
-    .where(and(eq(courses.id, courseId), eq(courses.orgId, orgId)))
-    .limit(1);
-  if (!course) throw new NotFoundError("Kursus tidak ditemukan.");
-  return db
-    .select()
-    .from(courseMaterials)
-    .where(eq(courseMaterials.courseId, courseId))
-    .orderBy(courseMaterials.createdAt);
-}
-
-export async function listCompletions(orgId: string, userId: string) {
-  return db
-    .select()
-    .from(courseCompletions)
-    .where(
-      and(
-        eq(courseCompletions.orgId, orgId),
-        eq(courseCompletions.userId, userId),
-      ),
-    );
-}
-
-// ---------------- Pengumuman ----------------
-
-export async function createAnnouncement(
-  userId: string,
-  orgId: string,
-  input: { title: string; body: string },
-) {
-  await requireOrgRole(userId, orgId, "admin");
-  const [row] = await db
-    .insert(announcements)
-    .values({ orgId, title: input.title, body: input.body, createdBy: userId })
-    .returning();
-  await recordAudit({
-    orgId,
-    userId,
-    action: "announcement.create",
-    entity: "announcement",
-    entityId: row.id,
-  });
-  return row;
-}
-
-export async function listAnnouncements(
-  orgId: string,
-  opts?: { limit?: number },
-) {
-  const query = db
-    .select()
-    .from(announcements)
-    .where(eq(announcements.orgId, orgId))
-    .orderBy(desc(announcements.createdAt));
-  // Without a limit: the whole history, as before this option existed.
-  return opts?.limit === undefined ? query : query.limit(opts.limit);
-}
-
 export async function listResponsesForPeriod(orgId: string, periodId: string) {
   return db
     .select({
@@ -874,3 +752,11 @@ export async function listResponsesForPeriod(orgId: string, periodId: string) {
     )
     .orderBy(desc(reviewResponses.submittedAt));
 }
+
+// Compatibility re-exports until Wave 2 migrates dashboard/laporan/lms/pelatihan + test mocks.
+export { listAnnouncements } from "@/lib/announcements/service";
+export {
+  listCompletions,
+  listCourses,
+  listMaterials,
+} from "@/lib/lms/service";

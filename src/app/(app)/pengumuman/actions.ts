@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
-import { createAnnouncement } from "@/lib/review/service";
+import { createAnnouncement } from "@/lib/announcements/service";
 
 export interface ActionResult {
   ok: boolean;

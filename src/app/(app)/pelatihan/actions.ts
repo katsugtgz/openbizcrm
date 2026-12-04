@@ -8,7 +8,7 @@ import {
   addMaterial,
   completeCourse,
   createCourse,
-} from "@/lib/review/service";
+} from "@/lib/lms/service";
 
 export interface ActionResult {
   ok: boolean;

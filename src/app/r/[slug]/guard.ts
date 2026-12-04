@@ -1,6 +1,4 @@
-import { and, eq } from "drizzle-orm";
-import { db } from "@/db";
-import { reviewAssignments, reviewPeriods } from "@/db/schema";
+export { verifyAssignmentToken } from "@/lib/review/service";
 
 /**
  * Throttle in-memory untuk endpoint publik (bughunt batch1 app:16/17).
@@ -81,41 +79,4 @@ export async function checkPublicThrottle(
     ? checkThrottle(`${ip}:${requesterBase}`, requesterLimit, windowMs)
     : true;
   return requesterOk && checkThrottle(globalBase, globalLimit, windowMs);
-}
-
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/**
- * Token ?a= valid hanya jika assignment-nya terikat ke form+org yang sama
- * (assignment -> period -> form). UUID tak valid langsung false (tanpa
- * query, cegah PG 22P02). Dipakai /r/[slug] + /f/[slug] agar slug
- * tebak-tebakan (slugify judul) tidak membocorkan form lintas-org
- * (bughunt batch1 app:3).
- */
-export async function verifyAssignmentToken(
-  assignmentId: string,
-  formId: string,
-  orgId: string,
-): Promise<boolean> {
-  if (!UUID_RE.test(assignmentId)) return false;
-  const [row] = await db
-    .select({ id: reviewAssignments.id })
-    .from(reviewAssignments)
-    .innerJoin(
-      reviewPeriods,
-      and(
-        eq(reviewPeriods.id, reviewAssignments.periodId),
-        eq(reviewPeriods.orgId, reviewAssignments.orgId),
-      ),
-    )
-    .where(
-      and(
-        eq(reviewAssignments.id, assignmentId),
-        eq(reviewAssignments.orgId, orgId),
-        eq(reviewPeriods.formId, formId),
-      ),
-    )
-    .limit(1);
-  return !!row;
 }

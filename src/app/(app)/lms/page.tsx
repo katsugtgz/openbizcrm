@@ -4,6 +4,7 @@ import { BookOpen } from "lucide-react";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
+// TODO(wave-2): switch to listCoursesWithMaterials + listCompletions from "@/lib/lms/service" when updating src/__tests__/batch6-ui-a11y.test.tsx
 import {
   listCompletions,
   listCourses,

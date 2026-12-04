@@ -1,4 +1,10 @@
-import { requireOrgRole } from "@/lib/org-scope";
+import type { ReviewForm, ReviewPeriod } from "@/db/schema";
+import {
+  hasRole,
+  OrgScopeError,
+  requireOrgRole,
+  type Role,
+} from "@/lib/org-scope";
 import { listMembers } from "@/lib/repos/member-repo";
 import {
   listForms,
@@ -21,21 +27,43 @@ import {
 export async function AggregateSection({
   orgId,
   userId,
+  role,
+  forms: preloadedForms,
+  periods: preloadedPeriods,
+  members: preloadedMembers,
 }: {
   orgId: string;
   userId: string;
+  role?: Role;
+  forms?: ReviewForm[];
+  periods?: ReviewPeriod[];
+  members?: Awaited<ReturnType<typeof listMembers>>;
 }) {
   // Agregat penilaian sensitif (rating antar-orang): admin+ saja.
-  await requireOrgRole(userId, orgId, "admin");
-  const [periods, members] = await Promise.all([
-    listPeriods(orgId),
-    listMembers(userId, orgId),
+  // Non-admin mengembalikan null (bukan throw di dalam <Suspense>).
+  if (role !== undefined) {
+    if (!hasRole(role, "admin")) return null;
+  } else {
+    try {
+      await requireOrgRole(userId, orgId, "admin");
+    } catch (error) {
+      if (error instanceof OrgScopeError && error.code === "INSUFFICIENT_ROLE") {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  const [periods, members, forms] = await Promise.all([
+    preloadedPeriods ?? listPeriods(orgId),
+    preloadedMembers ?? listMembers(userId, orgId),
+    preloadedForms ?? listForms(orgId),
   ]);
   const nameById = new Map(
     members.map((m) => [m.user.id, m.user.name ?? m.user.email]),
   );
   const numericKeysByPeriod = new Map(
-    (await listForms(orgId)).map((f) => [
+    forms.map((f) => [
       f.id,
       new Set(f.fields.filter((x) => x.type === "number").map((x) => x.key)),
     ]),
