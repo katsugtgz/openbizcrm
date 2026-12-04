@@ -6,7 +6,7 @@ import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
 import { invoiceStatusMeta } from "@/lib/invoicing/labels";
 import { getInvoice, listInvoicePayments } from "@/lib/invoicing/service";
-import { listCompanies } from "@/lib/repos/crm-repo";
+import { getCompany } from "@/lib/repos/crm-repo";
 import { jakartaDateISO } from "@/lib/attendance/rules";
 import { formatIDR } from "@/lib/money";
 import { Badge } from "@/components/ui/badge";
@@ -51,9 +51,7 @@ async function InvoiceDetail({
   if (!data) notFound();
   const { invoice, items } = data;
   const [company, payments] = await Promise.all([
-    listCompanies(orgId).then((cs) =>
-      cs.find((c) => c.id === invoice.companyId),
-    ),
+    getCompany(orgId, invoice.companyId),
     listInvoicePayments(orgId, invoiceId),
   ]);
   const remaining = invoice.total - invoice.paidAmount;

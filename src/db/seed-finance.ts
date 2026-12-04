@@ -7,20 +7,21 @@
  * seed yang sama. Idempoten: rerun tidak menambah baris maupun duplikat.
  */
 
-import { and, eq, sql } from "drizzle-orm";
-import type { db } from "@/db";
+import { and, eq } from "drizzle-orm";
+import type { DbTx } from "@/db";
 import {
   accounts,
   budgets,
   fixedAssets,
   journalEntries,
-  journalLines,
   type JournalEntry,
 } from "@/db/schema";
 import type { JournalLineInput } from "@/lib/accounting/engine";
+import {
+  ensureSystemAccount,
+  postJournalEntry,
+} from "@/lib/accounting/service";
 import { monthlyDepreciation } from "@/lib/assets/service";
-
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** Akun tambahan; disisipkan onConflictDoNothing di atas CoA dasar seed. */
 export const SEED_FINANCE_COA = [
@@ -235,7 +236,7 @@ export function buildSeedOperatingExpense(seedNow: number): SeedEntry {
  * service.ts; entri yang dilewati tidak pernah mengambil nomor.
  */
 async function insertPostedEntryIfMissing(
-  tx: Tx,
+  tx: DbTx,
   {
     orgId,
     ownerId,
@@ -262,36 +263,19 @@ async function insertPostedEntryIfMissing(
     )
     .limit(1);
   if (existing) return;
-  const [{ nextNum }] = await tx
-    .select({
-      nextNum: sql<number>`coalesce(max(${journalEntries.entryNumber}), 0) + 1`,
-    })
-    .from(journalEntries)
-    .where(eq(journalEntries.orgId, orgId));
-  const [row] = await tx
-    .insert(journalEntries)
-    .values({
-      orgId,
-      entryNumber: nextNum,
-      date: entry.date,
-      description: entry.description,
-      status: "posted",
-      source: entry.source,
-      paymentMethod: entry.paymentMethod,
-      createdBy: ownerId,
-      postedAt: new Date(seedNow),
-    })
-    .returning();
-  await tx.insert(journalLines).values(
-    entry.lines.map((l) => ({
-      orgId,
-      entryId: row.id,
+  const { entry: posted } = await postJournalEntry(tx, orgId, ownerId, {
+    date: entry.date,
+    description: entry.description,
+    source: entry.source,
+    paymentMethod: entry.paymentMethod ?? null,
+    postedAt: new Date(seedNow),
+    lines: entry.lines.map((l) => ({
       accountId: accountId(l.accountCode),
       debit: l.debit,
       credit: l.credit,
     })),
-  );
-  console.log(`+ journal entry #${nextNum} ${entry.description}`);
+  });
+  console.log(`+ journal entry #${posted.entryNumber} ${entry.description}`);
 }
 
 /**
@@ -302,7 +286,7 @@ async function insertPostedEntryIfMissing(
  * description). Bergantung pada akun dasar blok CoA di seed.ts.
  */
 export async function seedFinanceAssetsAndBudgets(
-  tx: Tx,
+  tx: DbTx,
   {
     orgId,
     ownerId,
@@ -311,10 +295,7 @@ export async function seedFinanceAssetsAndBudgets(
 ): Promise<void> {
   for (const a of SEED_FINANCE_COA) {
     // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
-    await tx
-      .insert(accounts)
-      .values({ orgId, ...a })
-      .onConflictDoNothing({ target: [accounts.orgId, accounts.code] });
+    await ensureSystemAccount(tx, orgId, a);
     console.log(`+ account ${a.code} ${a.name}`);
   }
   const accountRows = await tx

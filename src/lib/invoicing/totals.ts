@@ -81,3 +81,47 @@ export function computeLineTotals(
   const total = assertSafeInt(subtotal + taxAmount, "Total");
   return { lineTotal: subtotal, subtotal, taxAmount, total };
 }
+
+export interface DocumentItemInput {
+  qty: number;
+  unitPrice: number;
+}
+
+export interface DocumentTotalsResult {
+  lineTotals: number[];
+  subtotal: number;
+  taxAmount: number;
+  total: number;
+}
+
+/**
+ * Hitung total dokumen multi-baris (invoice / checkout POS): validasi setiap
+ * baris, akumulasi aman via BigInt, hitung `floorTax`, dan cek batas safe int.
+ */
+export function computeDocumentTotals(
+  items: readonly DocumentItemInput[],
+  taxPct = 0,
+): DocumentTotalsResult {
+  const lineTotals: number[] = [];
+  let subtotalBig = 0n;
+  for (const item of items) {
+    const line = computeLineTotals(item.qty, item.unitPrice, 0);
+    lineTotals.push(line.lineTotal);
+    subtotalBig += BigInt(line.lineTotal);
+    if (subtotalBig > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new TotalsError("Subtotal melebihi Number.MAX_SAFE_INTEGER.");
+    }
+  }
+  const subtotal = Number(subtotalBig);
+  const taxAmount = floorTax(subtotal, taxPct);
+  const totalBig = subtotalBig + BigInt(taxAmount);
+  if (totalBig > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new TotalsError("Total melebihi Number.MAX_SAFE_INTEGER.");
+  }
+  return {
+    lineTotals,
+    subtotal,
+    taxAmount,
+    total: Number(totalBig),
+  };
+}

@@ -1,3 +1,4 @@
+import type { SQLWrapper } from "drizzle-orm";
 import { drizzle as drizzlePostgres } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { drizzle as drizzleNeon } from "drizzle-orm/neon-serverless";
@@ -104,7 +105,9 @@ function createDb() {
   return drizzlePostgres(client, { schema });
 }
 
-type Db = ReturnType<typeof createDb>;
+export type Db = ReturnType<typeof createDb>;
+export type DbTx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+export type DbExecutor = Db | DbTx;
 
 let realDb: Db | null = null;
 
@@ -135,4 +138,32 @@ export const dbDriver: "neon" | "postgres" = shouldUseNeon(
 )
   ? "neon"
   : "postgres";
+
+/**
+ * Execute a raw SQL query across either driver (`postgres-js` returns an array
+ * of rows; `@neondatabase/serverless` returns `{ rows }`) and normalize to
+ * `T[]`. Fails closed with `TypeError` on unexpected driver shapes.
+ */
+export async function executeRows<
+  T extends Record<string, unknown> = Record<string, unknown>,
+>(exec: DbExecutor, query: SQLWrapper): Promise<T[]> {
+  const result: unknown = await (
+    exec as { execute(q: SQLWrapper): Promise<unknown> }
+  ).execute(query);
+  if (Array.isArray(result)) {
+    return result as T[];
+  }
+  if (
+    result !== null &&
+    typeof result === "object" &&
+    "rows" in result &&
+    Array.isArray((result as { rows: unknown }).rows)
+  ) {
+    return (result as { rows: T[] }).rows;
+  }
+  throw new TypeError(
+    "Unexpected execute() result shape from database driver.",
+  );
+}
+
 export { schema };

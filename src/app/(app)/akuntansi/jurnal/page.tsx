@@ -1,12 +1,9 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
-import { and, desc, eq, inArray } from "drizzle-orm";
-import { db } from "@/db";
-import { journalEntries, journalLines } from "@/db/schema";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { hasRole, requireOrgRole } from "@/lib/org-scope";
-import { listAccounts } from "@/lib/accounting/service";
+import { listAccounts, listJournalEntries } from "@/lib/accounting/service";
 import { jakartaDateISO } from "@/lib/attendance/rules";
 import { formatIDR } from "@/lib/money";
 import { Badge } from "@/components/ui/badge";
@@ -37,12 +34,7 @@ export const metadata = { title: "Jurnal" };
 async function Entries({ orgId, userId }: { orgId: string; userId: string }) {
   await requireOrgRole(userId, orgId, "member");
   const [entries, accounts] = await Promise.all([
-    db
-      .select()
-      .from(journalEntries)
-      .where(eq(journalEntries.orgId, orgId))
-      .orderBy(desc(journalEntries.entryNumber))
-      .limit(50),
+    listJournalEntries(orgId),
     listAccounts(orgId),
   ]);
   const accountName = new Map(
@@ -55,81 +47,58 @@ async function Entries({ orgId, userId }: { orgId: string; userId: string }) {
       </p>
     );
   }
-  // Baris satu query, dikelompokkan di memori (hindari N+1). Filter ke id
-  // entri halaman — jangan muat seluruh ledger org (cubic pr8 jurnal:54).
-  const entryIds = entries.map((e) => e.id);
-  const lines = entryIds.length
-    ? await db
-        .select()
-        .from(journalLines)
-        .where(
-          and(
-            eq(journalLines.orgId, orgId),
-            inArray(journalLines.entryId, entryIds),
-          ),
-        )
-    : [];
-  const byEntry = new Map<string, typeof lines>();
-  for (const l of lines) {
-    const arr = byEntry.get(l.entryId) ?? [];
-    arr.push(l);
-    byEntry.set(l.entryId, arr);
-  }
   return (
     <div className="space-y-3">
-      {entries.map((e) => {
-        const entryLines = byEntry.get(e.id) ?? [];
-        return (
-          <Card key={e.id}>
-            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-2">
-              <div>
-                <CardTitle className="text-sm font-medium">
-                  #{String(e.entryNumber).padStart(3, "0")} · {e.date}
-                </CardTitle>
-                <CardDescription>
-                  {e.description ?? "(tanpa keterangan)"}
-                  {e.paymentMethod ? ` · ${e.paymentMethod}` : ""}
-                </CardDescription>
-              </div>
-              <div className="flex items-center gap-2">
-                <Badge
-                  variant={e.status === "posted" ? "success" : "neutral"}
-                  dot
-                >
-                  {e.status === "posted" ? "Diposting" : "Draf"}
-                </Badge>
-                {e.status === "draft" && <PostEntryButton entryId={e.id} />}
-              </div>
-            </CardHeader>
-            <CardContent>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Akun</TableHead>
-                    <TableHead className="text-right">Debit</TableHead>
-                    <TableHead className="text-right">Kredit</TableHead>
+      {entries.map(({ entry: e, lines: entryLines }) => (
+        <Card key={e.id}>
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-2">
+            <div>
+              <CardTitle className="text-sm font-medium">
+                #{String(e.entryNumber).padStart(3, "0")} · {e.date}
+              </CardTitle>
+              <CardDescription>
+                {e.description ?? "(tanpa keterangan)"}
+                {e.paymentMethod ? ` · ${e.paymentMethod}` : ""}
+              </CardDescription>
+            </div>
+            <div className="flex items-center gap-2">
+              <Badge
+                variant={e.status === "posted" ? "success" : "neutral"}
+                dot
+              >
+                {e.status === "posted" ? "Diposting" : "Draf"}
+              </Badge>
+              {e.status === "draft" && <PostEntryButton entryId={e.id} />}
+            </div>
+          </CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Akun</TableHead>
+                  <TableHead className="text-right">Debit</TableHead>
+                  <TableHead className="text-right">Kredit</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {entryLines.map((l) => (
+                  <TableRow key={l.id}>
+                    <TableCell className="text-xs">
+                      {accountName.get(l.accountId) ?? l.accountId}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {l.debit ? formatIDR(l.debit) : "—"}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {l.credit ? formatIDR(l.credit) : "—"}
+                    </TableCell>
                   </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {entryLines.map((l) => (
-                    <TableRow key={l.id}>
-                      <TableCell className="text-xs">
-                        {accountName.get(l.accountId) ?? l.accountId}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {l.debit ? formatIDR(l.debit) : "—"}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {l.credit ? formatIDR(l.credit) : "—"}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
-        );
-      })}
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      ))}
     </div>
   );
 }

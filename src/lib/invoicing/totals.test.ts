@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { computeLineTotals, floorTax } from "./totals";
+import { computeDocumentTotals, computeLineTotals, floorTax } from "./totals";
 
 const MAX = Number.MAX_SAFE_INTEGER;
 
@@ -94,5 +94,94 @@ describe("qty integer cap (cubic pr8 totals:60)", () => {
     expect(() => computeLineTotals(INT_MAX + 1, 1)).toThrow(
       /2.147.483.647|kolom|integer/i,
     );
+  });
+});
+
+describe("computeDocumentTotals", () => {
+  it("accumulates multiple lines and applies BigInt floorTax", () => {
+    expect(
+      computeDocumentTotals(
+        [
+          { qty: 2, unitPrice: 1_000_000 },
+          { qty: 1, unitPrice: 500_000 },
+        ],
+        11,
+      ),
+    ).toEqual({
+      lineTotals: [2_000_000, 500_000],
+      subtotal: 2_500_000,
+      taxAmount: 275_000,
+      total: 2_775_000,
+    });
+  });
+
+  it("handles empty items as zero and still validates taxPct", () => {
+    expect(computeDocumentTotals([], 11)).toEqual({
+      lineTotals: [],
+      subtotal: 0,
+      taxAmount: 0,
+      total: 0,
+    });
+    expect(() => computeDocumentTotals([], 101)).toThrow(/0\.\.100/);
+  });
+
+  it("preserves exact BigInt tax arithmetic for accumulated subtotals", () => {
+    expect(computeDocumentTotals([{ qty: 1, unitPrice: 29 }], 100)).toEqual({
+      lineTotals: [29],
+      subtotal: 29,
+      taxAmount: 29,
+      total: 58,
+    });
+    expect(
+      computeDocumentTotals(
+        [
+          { qty: 1, unitPrice: 30 },
+          { qty: 1, unitPrice: 28 },
+        ],
+        50,
+      ),
+    ).toEqual({
+      lineTotals: [30, 28],
+      subtotal: 58,
+      taxAmount: 29,
+      total: 87,
+    });
+  });
+
+  it("allows MAX_SAFE_INTEGER subtotal at 0% tax and rejects multi-line subtotal or total overflow", () => {
+    expect(
+      computeDocumentTotals([{ qty: 1, unitPrice: MAX }], 0),
+    ).toEqual({
+      lineTotals: [MAX],
+      subtotal: MAX,
+      taxAmount: 0,
+      total: MAX,
+    });
+
+    expect(() =>
+      computeDocumentTotals(
+        [
+          { qty: 1, unitPrice: 5_000_000_000_000_000 },
+          { qty: 1, unitPrice: 5_000_000_000_000_000 },
+        ],
+        0,
+      ),
+    ).toThrow(/MAX_SAFE/);
+
+    expect(() =>
+      computeDocumentTotals([{ qty: 1, unitPrice: MAX }], 11),
+    ).toThrow(/MAX_SAFE/);
+  });
+
+  it("rejects invalid item qty or unitPrice", () => {
+    expect(() =>
+      computeDocumentTotals([{ qty: 0, unitPrice: 1_000 }], 0),
+    ).toThrow();
+    expect(() =>
+      computeDocumentTotals([{ qty: 1.5, unitPrice: 1_000 }], 0),
+    ).toThrow();
+    expect(() =>
+      computeDocumentTotals([{ qty: 1, unitPrice: -100 }], 0),
+    ).toThrow();
   });
 });

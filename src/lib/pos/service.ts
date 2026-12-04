@@ -1,10 +1,7 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
-  accounts,
   inventoryMovements,
-  journalEntries,
-  journalLines,
   posSaleItems,
   posSales,
   products,
@@ -15,9 +12,17 @@ import {
 import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
 import { assertSafeAmount } from "@/lib/money";
-import { AccountingError, assertISODate } from "@/lib/accounting/engine";
-import { computeLineTotals, floorTax } from "@/lib/invoicing/totals";
-import { nextDocNumber, PPN_OUT_CODE } from "@/lib/invoicing/service";
+import { assertISODate } from "@/lib/accounting/engine";
+import {
+  acquireAccountingLock,
+  assertPeriodOpen,
+  ensureSystemAccount,
+  postJournalEntry,
+  PPN_OUT_ACCOUNT,
+  resolveAccountByCode,
+} from "@/lib/accounting/service";
+import { nextDocNumber } from "@/lib/doc-number";
+import { computeDocumentTotals } from "@/lib/invoicing/totals";
 
 export class PosError extends Error {
   constructor(message: string) {
@@ -180,22 +185,17 @@ export async function checkout(
     // Satu lock family dengan accounting + invoicing (cubic P1 invoicing:294
     // dan P2 pos:164): checkout menulis journal_entries.entryNumber, jadi
     // alokasi nomor jurnal wajib serialized dengan semua penulis jurnal lain.
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`acct:${orgId}`}))`,
-    );
+    await acquireAccountingLock(tx, orgId);
 
     // Baca + lock produk; insufficient stock => throw (rollback semua).
-    const productRows: Product[] = [];
-    let subtotal = 0;
-    const itemValues: {
+    const draftItems: {
       productId: string;
       productName: string;
       qty: number;
       unitPrice: number;
-      lineTotal: number;
     }[] = [];
     for (const [productId, qty] of qtyByProduct) {
-      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- kunci FOR UPDATE per produk di satu transaksi + subtotal berjalan: berurutan by design
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- kunci FOR UPDATE per produk di satu transaksi: berurutan by design
       const [product] = await tx
         .select()
         .from(products)
@@ -208,25 +208,21 @@ export async function checkout(
           `Stok tidak cukup: ${product.name} sisa ${product.stockQty}, diminta ${qty}.`,
         );
       }
-      const line = computeLineTotals(qty, product.price, 0);
-      subtotal += line.lineTotal;
-      if (subtotal > Number.MAX_SAFE_INTEGER) {
-        throw new PosError("Subtotal melebihi Number.MAX_SAFE_INTEGER.");
-      }
-      productRows.push(product);
-      itemValues.push({
+      draftItems.push({
         productId,
         productName: product.name,
         qty,
         unitPrice: product.price,
-        lineTotal: line.lineTotal,
       });
     }
-    const taxAmount = floorTax(subtotal, taxPct);
-    const total = subtotal + taxAmount;
-    if (total > Number.MAX_SAFE_INTEGER) {
-      throw new PosError("Total melebihi Number.MAX_SAFE_INTEGER.");
-    }
+    const { lineTotals, subtotal, taxAmount, total } = computeDocumentTotals(
+      draftItems,
+      taxPct,
+    );
+    const itemValues = draftItems.map((item, i) => ({
+      ...item,
+      lineTotal: lineTotals[i],
+    }));
 
     // Receipt number max+1 via nextDocNumber (same pattern as invoices);
     // serialized by the org advisory lock this tx already holds.
@@ -234,115 +230,34 @@ export async function checkout(
 
     // Periode fiskal bulan tanggal jurnal harus terbuka (cubic P1 pos:252)
     // — assert dalam tx yang sama, sama dengan accounting/invoicing.
-    const closed = await tx.execute(
-      sql`SELECT 1 FROM fiscal_periods WHERE org_id = ${orgId} AND period_start = date_trunc('month', ${input.date}::text::date)::date AND closed = true LIMIT 1`,
-    );
-    const closedRows =
-      Array.isArray(closed) === false && "rows" in closed
-        ? closed.rows
-        : (closed as unknown as Record<string, unknown>[]);
-    if (closedRows.length > 0) {
-      throw new AccountingError(
-        `Periode fiskal ${input.date.slice(0, 7)} sudah ditutup.`,
-      );
-    }
+    await assertPeriodOpen(tx, orgId, input.date);
 
     // Jurnal: debit kas/bank gross, credit Revenue subtotal, credit PPN
     // keluaran taxAmount (PPN bukan pendapatan — cubic P1 invoicing:312).
     const cashCode = input.paymentMethod === "cash" ? "1-1000" : "1-1100";
-    const [cashAccount] = await tx
-      .select({ id: accounts.id })
-      .from(accounts)
-      .where(and(eq(accounts.orgId, orgId), eq(accounts.code, cashCode)))
-      .limit(1);
+    const cashAccount = await resolveAccountByCode(tx, orgId, cashCode);
     // react-doctor-disable-next-line react-doctor/server-sequential-independent-await -- dua baca akun di koneksi transaksi yang sama: paralel tanpa gain
-    const [revenueAccount] = await tx
-      .select({ id: accounts.id })
-      .from(accounts)
-      .where(and(eq(accounts.orgId, orgId), eq(accounts.code, "4-1000")))
-      .limit(1);
-    if (!cashAccount || !revenueAccount) {
-      throw new NotFoundError(
-        `Akun ${!cashAccount ? cashCode : "4-1000"} tidak ditemukan di org ini.`,
-      );
-    }
+    const revenueAccount = await resolveAccountByCode(tx, orgId, "4-1000");
+
     // Total 0 (item gratis): tanpa jurnal — baris (0,0) melanggar CHECK
     // journal_lines_amounts_check. Stok tetap dipotong + audit tetap dicatat.
     let journalEntryId: string | null = null;
     if (total > 0) {
-      const [{ nextNum }] = await tx
-        .select({
-          nextNum: sql<number>`coalesce(max(${journalEntries.entryNumber}), 0) + 1`,
-        })
-        .from(journalEntries)
-        .where(eq(journalEntries.orgId, orgId));
-      const [entry] = await tx
-        .insert(journalEntries)
-        .values({
-          orgId,
-          entryNumber: nextNum,
-          date: input.date,
-          description: `Penjualan POS ${saleNumber}`,
-          status: "posted",
-          source: "pos",
-          paymentMethod: input.paymentMethod,
-          postedAt: new Date(),
-          createdBy: userId,
-        })
-        .returning();
-      const posJournalLines: {
-        orgId: string;
-        entryId: string;
-        accountId: string;
-        debit: number;
-        credit: number;
-      }[] = [
-        {
-          orgId,
-          entryId: entry.id,
-          accountId: cashAccount.id,
-          debit: total,
-          credit: 0,
-        },
-        {
-          orgId,
-          entryId: entry.id,
-          accountId: revenueAccount.id,
-          debit: 0,
-          credit: subtotal,
-        },
+      const posLines: { accountId: string; debit: number; credit: number }[] = [
+        { accountId: cashAccount.id, debit: total, credit: 0 },
+        { accountId: revenueAccount.id, debit: 0, credit: subtotal },
       ];
       if (taxAmount > 0) {
-        let [ppnAccount] = await tx
-          .select({ id: accounts.id })
-          .from(accounts)
-          .where(and(eq(accounts.orgId, orgId), eq(accounts.code, PPN_OUT_CODE)))
-          .limit(1);
-        if (!ppnAccount) {
-          // Auto-create akun PPN keluaran (liability) per org, seperti invoicing.
-          [ppnAccount] = await tx
-            .insert(accounts)
-            .values({
-              orgId,
-              code: PPN_OUT_CODE,
-              name: "PPN Keluaran",
-              type: "liability",
-            })
-            .onConflictDoUpdate({
-              target: [accounts.orgId, accounts.code],
-              set: { name: "PPN Keluaran" },
-            })
-            .returning();
-        }
-        posJournalLines.push({
-          orgId,
-          entryId: entry.id,
-          accountId: ppnAccount.id,
-          debit: 0,
-          credit: taxAmount,
-        });
+        const ppnAccount = await ensureSystemAccount(tx, orgId, PPN_OUT_ACCOUNT);
+        posLines.push({ accountId: ppnAccount.id, debit: 0, credit: taxAmount });
       }
-      await tx.insert(journalLines).values(posJournalLines);
+      const { entry } = await postJournalEntry(tx, orgId, userId, {
+        date: input.date,
+        description: `Penjualan POS ${saleNumber}`,
+        source: "pos",
+        paymentMethod: input.paymentMethod,
+        lines: posLines,
+      });
       journalEntryId = entry.id;
     }
 
@@ -430,10 +345,10 @@ export async function recentSales(
     .where(
       and(
         eq(posSaleItems.orgId, orgId),
-        sql`${posSaleItems.saleId} IN (${sql.join(
-          sales.map((s) => sql`${s.id}`),
-          sql`, `,
-        )})`,
+        inArray(
+          posSaleItems.saleId,
+          sales.map((s) => s.id),
+        ),
       ),
     );
   return sales.map((sale) => ({

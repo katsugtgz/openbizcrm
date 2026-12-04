@@ -1,25 +1,29 @@
 import { and, asc, desc, eq, sql } from "drizzle-orm";
-import { db } from "@/db";
+import { db, type DbExecutor } from "@/db";
 import {
-  accounts,
   crmCompanies,
   crmContacts,
   invoiceItems,
   invoicePayments,
   invoices,
-  journalEntries,
-  journalLines,
   type Invoice,
   type InvoiceItem,
   type InvoicePayment,
 } from "@/db/schema";
-import { NotFoundError, OrgScopeError, requireOrgRole } from "@/lib/org-scope";
+import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
 import { assertSafeAmount } from "@/lib/money";
-import { AccountingError, assertISODate } from "@/lib/accounting/engine";
-import { computeLineTotals, floorTax } from "./totals";
-
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+import { assertISODate } from "@/lib/accounting/engine";
+import {
+  acquireAccountingLock,
+  assertPeriodOpen,
+  ensureSystemAccount,
+  postJournalEntry,
+  PPN_OUT_ACCOUNT,
+  resolveAccountByCode,
+} from "@/lib/accounting/service";
+import { nextDocNumber } from "@/lib/doc-number";
+import { computeDocumentTotals } from "./totals";
 
 export type InvoiceStatus = Invoice["status"];
 
@@ -30,113 +34,10 @@ export class InvoiceError extends Error {
   }
 }
 
-/** Tolak kalau periode fiskal (bulan kalender tanggal) sudah ditutup. */
-async function assertPeriodOpen(
-  exec: Tx | typeof db,
-  orgId: string,
-  dateISO: string,
-): Promise<void> {
-  const closed = await exec.execute(
-    sql`SELECT 1 FROM fiscal_periods WHERE org_id = ${orgId} AND period_start = date_trunc('month', ${dateISO}::text::date)::date AND closed = true LIMIT 1`,
-  );
-  const rows =
-    Array.isArray(closed) === false && "rows" in closed
-      ? closed.rows
-      : (closed as unknown as Record<string, unknown>[]);
-  if (rows.length > 0) {
-    throw new AccountingError(
-      `Periode fiskal ${dateISO.slice(0, 7)} sudah ditutup.`,
-    );
-  }
-}
-
-/** Map kode akun -> id UUID org ini (throw kalau kode tak ada). */
-export async function accountByCode(
-  orgId: string,
-  code: string,
-  exec: Tx | typeof db = db,
-): Promise<string> {
-  const [row] = await exec
-    .select({ id: accounts.id })
-    .from(accounts)
-    .where(and(eq(accounts.orgId, orgId), eq(accounts.code, code)))
-    .limit(1);
-  if (!row) {
-    throw new NotFoundError(`Akun ${code} tidak ditemukan di org ini.`);
-  }
-  return row.id;
-}
-
-/** Kode akun PPN keluaran (liability), auto-create per org saat dipakai. */
-export const PPN_OUT_CODE = "2-2000";
-
-/** Ambil id akun PPN keluaran; auto-create liability kalau belum ada. */
-async function ppnOutAccountId(exec: Tx, orgId: string): Promise<string> {
-  const [existing] = await exec
-    .select({ id: accounts.id })
-    .from(accounts)
-    .where(and(eq(accounts.orgId, orgId), eq(accounts.code, PPN_OUT_CODE)))
-    .limit(1);
-  if (existing) return existing.id;
-  const [created] = await exec
-    .insert(accounts)
-    .values({
-      orgId,
-      code: PPN_OUT_CODE,
-      name: "PPN Keluaran",
-      type: "liability",
-    })
-    .onConflictDoUpdate({
-      target: [accounts.orgId, accounts.code],
-      set: { name: "PPN Keluaran" },
-    })
-    .returning();
-  return created.id;
-}
-
-/**
- * Allowlist tertutup sumber nomor dokumen. Nama tabel + kolom ditulis sebagai
- * literal di sini (bukan masukan pemanggil), jadi sql.raw tidak pernah
- * menerima nilai dinamis.
- */
-const DOC_NUMBER_SOURCES = {
-  invoices: { table: sql.raw("invoices"), column: sql.raw("invoice_number") },
-  pos_sales: { table: sql.raw("pos_sales"), column: sql.raw("sale_number") },
-} as const;
-
-/** Nomor dokumen "INV-001" / "SLS-001" per org, max numeric suffix + 1
- * (pola nextProjectCode), diserialisasi advisory lock per org. */
-export async function nextDocNumber(
-  exec: Tx | typeof db,
-  orgId: string,
-  table: keyof typeof DOC_NUMBER_SOURCES,
-  prefix: string,
-): Promise<string> {
-  // hasOwn menolak kunci prototipe ("constructor" dsb.) yang bukan milik
-  // allowlist.
-  if (!Object.hasOwn(DOC_NUMBER_SOURCES, table)) {
-    throw new InvoiceError("Tabel nomor dokumen tidak valid.");
-  }
-  const { table: tableName, column } = DOC_NUMBER_SOURCES[table];
-  const prefixDash = `${prefix}-`;
-  const pattern = `^${prefix}-[0-9]+$`;
-  const result = await exec.execute<{ maxseq: number }>(sql`
-    SELECT coalesce(max((regexp_replace(${column}, ${prefixDash}, ''))::int), 0) AS maxseq
-    FROM ${tableName}
-    WHERE org_id = ${orgId} AND ${column} ~ ${pattern}
-  `);
-  const rows: { maxseq: number }[] =
-    Array.isArray(result) === false && "rows" in (result as object)
-      ? (result as unknown as { rows: { maxseq: number }[] }).rows
-      : (result as unknown as { maxseq: number }[]);
-  const next = (rows[0]?.maxseq ?? 0) + 1;
-  return `${prefix}-${String(next).padStart(3, "0")}`;
-}
-
 async function requireInvoice(
   orgId: string,
   invoiceId: string,
-  exec: Tx | typeof db = db,
+  exec: DbExecutor = db,
 ): Promise<Invoice> {
   const [row] = await exec
     .select()
@@ -146,52 +47,6 @@ async function requireInvoice(
     .for("update");
   if (!row) throw new NotFoundError("Invoice tidak ditemukan.");
   return row;
-}
-
-async function postJournal(
-  exec: Tx,
-  orgId: string,
-  userId: string,
-  input: {
-    date: string;
-    description: string;
-    source: "invoice" | "payment";
-    paymentMethod: "cash" | "transfer" | "qris";
-    lines: { accountId: string; debit: number; credit: number }[];
-  },
-): Promise<string> {
-  // Nomor jurnal max+1 di bawah advisory lock org yang SAMA dengan caller
-  // (invoicing tx sudah memegang `acct:<orgId>` — wait-for reentrant aman).
-  const [{ nextNum }] = await exec
-    .select({
-      nextNum: sql<number>`coalesce(max(${journalEntries.entryNumber}), 0) + 1`,
-    })
-    .from(journalEntries)
-    .where(eq(journalEntries.orgId, orgId));
-  const [entry] = await exec
-    .insert(journalEntries)
-    .values({
-      orgId,
-      entryNumber: nextNum,
-      date: input.date,
-      description: input.description,
-      status: "posted",
-      source: input.source,
-      paymentMethod: input.paymentMethod,
-      postedAt: new Date(),
-      createdBy: userId,
-    })
-    .returning();
-  await exec.insert(journalLines).values(
-    input.lines.map((l) => ({
-      orgId,
-      entryId: entry.id,
-      accountId: l.accountId,
-      debit: l.debit,
-      credit: l.credit,
-    })),
-  );
-  return entry.id;
 }
 
 // ---------------- createInvoice ----------------
@@ -250,25 +105,16 @@ export async function createInvoice(
   if (input.dueDate < input.issueDate) {
     throw new InvoiceError("Jatuh tempo tidak boleh sebelum tanggal terbit.");
   }
-  const taxPct = input.taxPct ?? 0;
-
-  let subtotal = 0;
-  const rows = input.items.map((item) => {
+  for (const item of input.items) {
     if (!item.description.trim()) {
       throw new InvoiceError("Deskripsi item wajib diisi.");
     }
-    const t = computeLineTotals(item.qty, item.unitPrice, 0); // pajak per invoice
-    subtotal += t.lineTotal;
-    if (subtotal > Number.MAX_SAFE_INTEGER) {
-      throw new InvoiceError("Total item melebihi Number.MAX_SAFE_INTEGER.");
-    }
-    return { ...item, lineTotal: t.lineTotal };
-  });
-  const taxAmount = floorTax(subtotal, taxPct);
-  const total = subtotal + taxAmount;
-  if (total > Number.MAX_SAFE_INTEGER) {
-    throw new InvoiceError("Total invoice melebihi Number.MAX_SAFE_INTEGER.");
   }
+  const taxPct = input.taxPct ?? 0;
+  const { lineTotals, subtotal, taxAmount, total } = computeDocumentTotals(
+    input.items,
+    taxPct,
+  );
 
   return db.transaction(async (tx) => {
     await tx.execute(
@@ -296,13 +142,13 @@ export async function createInvoice(
     const itemRows = await tx
       .insert(invoiceItems)
       .values(
-        rows.map((r) => ({
+        input.items.map((item, i) => ({
           orgId,
           invoiceId: invoice.id,
-          description: r.description,
-          qty: r.qty,
-          unitPrice: r.unitPrice,
-          lineTotal: r.lineTotal,
+          description: item.description,
+          qty: item.qty,
+          unitPrice: item.unitPrice,
+          lineTotal: lineTotals[i],
         })),
       )
       .returning();
@@ -335,9 +181,7 @@ export async function sendInvoice(
 ): Promise<Invoice> {
   await requireOrgRole(userId, orgId, "member");
   return db.transaction(async (tx) => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`acct:${orgId}`}))`,
-    );
+    await acquireAccountingLock(tx, orgId);
     const invoice = await requireInvoice(orgId, invoiceId, tx);
     if (invoice.status !== "draft") {
       throw new InvoiceError(
@@ -362,25 +206,26 @@ export async function sendInvoice(
       // lunas (tak ada yang bisa dibayar/ditagih).
       status = "paid";
     } else {
-      const arId = await accountByCode(orgId, "1-1300", tx); // Piutang usaha
-      const revId = await accountByCode(orgId, "4-1000", tx); // Pendapatan
+      const ar = await resolveAccountByCode(tx, orgId, "1-1300"); // Piutang usaha
+      const rev = await resolveAccountByCode(tx, orgId, "4-1000"); // Pendapatan
       // PPN keluaran = liability, BUKAN pendapatan (cubic P1 invoicing:312):
       // debit AR gross, credit Revenue subtotal, credit PPN keluaran tax.
       const lines: { accountId: string; debit: number; credit: number }[] = [
-        { accountId: arId, debit: invoice.total, credit: 0 },
-        { accountId: revId, debit: 0, credit: invoice.subtotal },
+        { accountId: ar.id, debit: invoice.total, credit: 0 },
+        { accountId: rev.id, debit: 0, credit: invoice.subtotal },
       ];
       if (invoice.taxAmount > 0) {
-        const ppnId = await ppnOutAccountId(tx, orgId);
-        lines.push({ accountId: ppnId, debit: 0, credit: invoice.taxAmount });
+        const ppn = await ensureSystemAccount(tx, orgId, PPN_OUT_ACCOUNT);
+        lines.push({ accountId: ppn.id, debit: 0, credit: invoice.taxAmount });
       }
-      journalEntryId = await postJournal(tx, orgId, userId, {
+      const { entry } = await postJournalEntry(tx, orgId, userId, {
         date: invoice.issueDate,
         description: `Invoice ${invoice.invoiceNumber}`,
         source: "invoice",
         paymentMethod: "transfer",
         lines,
       });
+      journalEntryId = entry.id;
     }
     // Expected-state predicate: status masih draft saat UPDATE.
     const [updated] = await tx
@@ -442,9 +287,7 @@ export async function recordPayment(
   }
   assertISODate(input.paidAt, "Tanggal bayar");
   return db.transaction(async (tx) => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`acct:${orgId}`}))`,
-    );
+    await acquireAccountingLock(tx, orgId);
     const invoice = await requireInvoice(orgId, invoiceId, tx);
     if (invoice.status !== "sent" && invoice.status !== "overdue") {
       throw new InvoiceError(
@@ -459,19 +302,20 @@ export async function recordPayment(
     }
     await assertPeriodOpen(tx, orgId, input.paidAt);
     const cashCode = input.method === "cash" ? "1-1000" : "1-1100"; // kas / bank
-    const cashId = await accountByCode(orgId, cashCode, tx);
+    const cash = await resolveAccountByCode(tx, orgId, cashCode);
     // react-doctor-disable-next-line react-doctor/server-sequential-independent-await -- dua baca akun di koneksi transaksi yang sama: paralel tanpa gain
-    const arId = await accountByCode(orgId, "1-1300", tx);
-    const journalEntryId = await postJournal(tx, orgId, userId, {
+    const ar = await resolveAccountByCode(tx, orgId, "1-1300");
+    const { entry } = await postJournalEntry(tx, orgId, userId, {
       date: input.paidAt,
-      description: `Pembayaran invoice`,
+      description: "Pembayaran invoice",
       source: "payment",
       paymentMethod: input.method,
       lines: [
-        { accountId: cashId, debit: input.amount, credit: 0 },
-        { accountId: arId, debit: 0, credit: input.amount },
+        { accountId: cash.id, debit: input.amount, credit: 0 },
+        { accountId: ar.id, debit: 0, credit: input.amount },
       ],
     });
+    const journalEntryId = entry.id;
     const [payment] = await tx
       .insert(invoicePayments)
       .values({
@@ -674,5 +518,3 @@ export async function listInvoicePayments(
     )
     .orderBy(asc(invoicePayments.createdAt));
 }
-
-void OrgScopeError;

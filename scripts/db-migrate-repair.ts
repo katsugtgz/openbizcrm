@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import postgres, { type Sql } from "postgres";
+import { shouldRequireSsl } from "@/db";
 
 export interface JournalEntry {
   idx: number;
@@ -902,18 +903,11 @@ export function parseFlags(args: string[]): "dry-run" | "apply" {
 }
 
 /**
- * Same rule as src/db/index.ts: a remote host is encrypted unless the
- * connection string names sslmode itself.
+ * Same rule as src/db/index.ts: remote hosts require TLS unless an explicit
+ * recognized sslmode overrides it in the connection string.
  */
-function tlsOptions(url: string): { ssl?: "require" } {
-  const local = ["localhost", "127.0.0.1", "::1"];
-  try {
-    return !/[?&]sslmode=/.test(url) && !local.includes(new URL(url).hostname)
-      ? { ssl: "require" }
-      : {};
-  } catch {
-    return {};
-  }
+export function tlsOptions(url: string): { ssl?: "require" } {
+  return shouldRequireSsl(url) ? { ssl: "require" } : {};
 }
 
 async function main(args: string[]): Promise<number> {

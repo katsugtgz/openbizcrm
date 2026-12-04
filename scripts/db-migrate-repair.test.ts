@@ -15,6 +15,7 @@ import {
   buildRepairPlan,
   computeMigrationHash,
   loadMigrations,
+  tlsOptions,
   validateJournalMonotonicity,
   type Journal,
   type MigrationRow,
@@ -773,3 +774,36 @@ describe("buildRepairPlan", () => {
 function heads(sql: SqlStep[]): string[] {
   return sql.map((step) => head(step.sql));
 }
+
+describe("tlsOptions (reuses shouldRequireSsl)", () => {
+  it("requires SSL for remote hosts and leaves loopback plaintext", () => {
+    expect(tlsOptions("postgres://u:p@db.internal:5432/db")).toEqual({
+      ssl: "require",
+    });
+    expect(tlsOptions("postgres://u:p@localhost:5432/db")).toEqual({});
+    expect(tlsOptions("postgres://u:p@127.0.0.1:5432/db")).toEqual({});
+    expect(tlsOptions("postgres://u:p@[::1]:5432/db")).toEqual({});
+  });
+
+  it("respects ?host= overrides and unix socket paths", () => {
+    expect(
+      tlsOptions("postgres://u:p@localhost:5432/db?host=db.internal"),
+    ).toEqual({ ssl: "require" });
+    expect(
+      tlsOptions("postgres://u:p@localhost:5432/db?host=/var/run/postgresql"),
+    ).toEqual({});
+  });
+
+  it("handles recognized vs unknown sslmode and unparseable URLs", () => {
+    expect(
+      tlsOptions("postgres://u:p@db.internal/db?sslmode=prefer"),
+    ).toEqual({ ssl: "require" });
+    expect(
+      tlsOptions("postgres://u:p@db.internal/db?sslmode=disable"),
+    ).toEqual({});
+    expect(
+      tlsOptions("postgres://u:p@db.internal/db?sslmode=require"),
+    ).toEqual({});
+    expect(tlsOptions("not-a-url")).toEqual({});
+  });
+});

@@ -4,8 +4,8 @@ import { useMemo, useRef, useState } from "react";
 import { useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { computeLineTotals, floorTax } from "@/lib/invoicing/totals";
-import { formatIDR } from "@/lib/money";
+import { computeDocumentTotals, floorTax } from "@/lib/invoicing/totals";
+import { formatIDRTotal } from "@/lib/money";
 import { jakartaDateISO } from "@/lib/attendance/rules";
 import { useOpenTimeValue } from "@/hooks/use-open-time-value";
 import { Button } from "@/components/ui/button";
@@ -39,11 +39,6 @@ interface Item {
 const EMPTY: Omit<Item, "key"> = { description: "", qty: "1", unitPrice: "" };
 const INITIAL_ITEMS: Item[] = [{ key: "0", ...EMPTY }];
 
-/** formatIDR melempar untuk angka di atas batas aman number; total seperti itu tampil "—". */
-function idrOrDash(amount: number): string {
-  return Number.isSafeInteger(amount) ? formatIDR(amount) : "—";
-}
-
 /** Live totals via totals.ts (pure) — angka identik dengan server. */
 export function NewInvoiceDialog({
   companies,
@@ -64,8 +59,7 @@ export function NewInvoiceDialog({
   const issueDate = useOpenTimeValue(today, () => jakartaDateISO(new Date()));
 
   const totals = useMemo(() => {
-    let subtotal = 0;
-    let ok = items.length > 0;
+    const parsedItems: { qty: number; unitPrice: number }[] = [];
     // Ada item yang belum lengkap (dibedakan dari total yang terlalu besar
     // supaya pesan kesalahan saat simpan tidak menyesatkan).
     let incomplete = items.length === 0;
@@ -83,33 +77,46 @@ export function NewInvoiceDialog({
         Number(it.qty) < 1 ||
         !/^\d+$/.test(it.unitPrice)
       ) {
-        ok = false;
         incomplete = true;
         continue;
       }
-      const qty = Number(it.qty);
-      try {
-        subtotal += computeLineTotals(qty, Number(it.unitPrice), 0).lineTotal;
-      } catch {
-        // Numbers too large: unit price, qty above the DB column limit, or
-        // qty × price: the "batas aman" message is meant for exactly this.
-        ok = false;
-      }
+      parsedItems.push({ qty: Number(it.qty), unitPrice: Number(it.unitPrice) });
     }
+    const parsedTax = Number(taxPct || "0");
     try {
-      const taxAmount = floorTax(subtotal, Number(taxPct || "0"));
-      // cubic r2: total melebihi MAX_SAFE → formatIDR melempar; tampilkan
-      // sebagai invalid, bukan crash
-      if (!Number.isSafeInteger(subtotal + taxAmount)) ok = false;
+      const doc = computeDocumentTotals(parsedItems, parsedTax);
       return {
-        subtotal,
-        taxAmount,
-        total: subtotal + taxAmount,
-        ok,
+        subtotal: doc.subtotal,
+        taxAmount: doc.taxAmount,
+        total: doc.total,
+        ok: !incomplete && parsedItems.length > 0,
         incomplete,
       };
     } catch {
-      return { subtotal, taxAmount: 0, total: subtotal, ok: false, incomplete };
+      try {
+        const sub = computeDocumentTotals(parsedItems, 0);
+        let taxAmount = Number.NaN;
+        try {
+          taxAmount = floorTax(sub.subtotal, parsedTax);
+        } catch {
+          taxAmount = Number.NaN;
+        }
+        return {
+          subtotal: sub.subtotal,
+          taxAmount,
+          total: Number.NaN,
+          ok: false,
+          incomplete,
+        };
+      } catch {
+        return {
+          subtotal: Number.NaN,
+          taxAmount: parsedTax === 0 ? 0 : Number.NaN,
+          total: Number.NaN,
+          ok: false,
+          incomplete,
+        };
+      }
     }
   }, [items, taxPct]);
 
@@ -305,15 +312,15 @@ export function NewInvoiceDialog({
           >
             <p className="flex justify-between tabular-nums">
               <span>Subtotal</span>
-              <span>{idrOrDash(totals.subtotal)}</span>
+              <span>{formatIDRTotal(totals.subtotal)}</span>
             </p>
             <p className="flex justify-between tabular-nums">
               <span>PPN {taxPct || 0}%</span>
-              <span>{idrOrDash(totals.taxAmount)}</span>
+              <span>{formatIDRTotal(totals.taxAmount)}</span>
             </p>
             <p className="flex justify-between border-t pt-1 font-semibold tabular-nums">
               <span>Total</span>
-              <span>{idrOrDash(totals.total)}</span>
+              <span>{formatIDRTotal(totals.total)}</span>
             </p>
           </div>
           <div className="space-y-2">
