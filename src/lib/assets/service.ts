@@ -191,6 +191,7 @@ export async function runMonthlyDepreciation(
 
       // Periode fiskal: bulan mana pun dalam rentang yang ditutup = blokir.
       const monthsToRun = monthsBetweenExclusive(startPeriod, periodEnd);
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi dengan advisory lock: urutan update aset dan nomor jurnal wajib serial
       await assertPeriodRangeOpen(tx, orgId, startPeriod, periodEnd);
 
       // Jumlah: floor per bulan kali bulan berjalan; saat periodEnd mencapai

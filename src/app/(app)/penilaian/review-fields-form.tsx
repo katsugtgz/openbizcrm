@@ -13,7 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
  * Number kosong dipertahankan "" (bukan Number("") === 0) agar validasi
  * min/required tidak tertipu oleh angka nol palsu.
  */
-export function collectFieldAnswers(
+function collectFieldAnswers(
   fields: ReviewFormField[],
   fd: FormData,
 ): Record<string, unknown> {

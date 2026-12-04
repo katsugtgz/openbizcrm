@@ -351,6 +351,7 @@ export async function decideLeave(
       input.approvalId,
       tx,
     );
+    // react-doctor-disable-next-line react-doctor/server-sequential-independent-await -- both reads share one transaction connection, and the FOR UPDATE lock above must come first
     const [leave] = await tx
       .select({
         employeeId: leaveRequests.employeeId,
