@@ -57,6 +57,12 @@ import {
 } from "@/components/palette/command-palette";
 import { BrandMark } from "@/components/brand-mark";
 import { ThemeToggle } from "@/components/theme-toggle";
+import {
+  NAV_GROUPS,
+  findActiveNav,
+  isNavItemActive,
+  type NavIconName,
+} from "@/lib/nav-manifest";
 
 export interface ShellUser {
   name: string;
@@ -65,77 +71,29 @@ export interface ShellUser {
   organizationName?: string | null;
 }
 
-interface NavItem {
-  label: string;
-  href: string;
-  icon: React.ComponentType<{ className?: string }>;
-  soon?: boolean;
-}
-
-interface NavGroup {
-  title: string;
-  items: readonly NavItem[];
-}
-
-const NAV_GROUPS: readonly NavGroup[] = [
+const NAV_ICONS: Record<NavIconName, React.ComponentType<{ className?: string }>> =
   {
-    title: "Utama",
-    items: [
-      { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
-      { label: "Laporan", href: "/laporan", icon: BarChart3 },
-    ],
-  },
-  {
-    title: "SDM & Tim",
-    items: [
-      { label: "Karyawan", href: "/karyawan", icon: Users },
-      { label: "Presensi", href: "/presensi", icon: Fingerprint },
-      { label: "Cuti", href: "/cuti", icon: CalendarDaysIcon },
-      { label: "Penggajian", href: "/penggajian", icon: Wallet },
-      { label: "Pelatihan", href: "/pelatihan", icon: GraduationCap },
-      { label: "LMS", href: "/lms", icon: BookOpen },
-      { label: "Penilaian 360", href: "/penilaian", icon: Award },
-      { label: "Poin Penalti", href: "/penalti", icon: ShieldAlert },
-    ],
-  },
-  {
-    title: "Operasi & Penjualan",
-    items: [
-      { label: "CRM", href: "/crm", icon: Handshake },
-      { label: "Proyek", href: "/proyek", icon: Kanban },
-      { label: "Faktur", href: "/faktur", icon: Receipt },
-      { label: "POS", href: "/pos", icon: ShoppingCart },
-    ],
-  },
-  {
-    title: "Keuangan",
-    items: [{ label: "Akuntansi", href: "/akuntansi", icon: Landmark }],
-  },
-  {
-    title: "Ruang Kerja",
-    items: [
-      { label: "Obrolan", href: "/obrolan", icon: MessageSquare },
-      { label: "Pengumuman", href: "/pengumuman", icon: Megaphone },
-      { label: "Formulir", href: "/formulir", icon: FileSpreadsheet },
-      { label: "Cloud", href: "/cloud", icon: CloudIcon },
-      { label: "Pengaturan", href: "#", icon: Settings, soon: true },
-    ],
-  },
-] as const;
-
-const ALL_NAV_ITEMS: readonly NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
-
-function findActiveNav(pathname: string | null) {
-  if (!pathname) return null;
-  for (const group of NAV_GROUPS) {
-    for (const item of group.items) {
-      if (item.href !== "#" && pathname.startsWith(item.href)) {
-        return { group: group.title, item };
-      }
-    }
-  }
-  return null;
-}
+    "layout-dashboard": LayoutDashboard,
+    "bar-chart-3": BarChart3,
+    users: Users,
+    fingerprint: Fingerprint,
+    "calendar-days": CalendarDaysIcon,
+    wallet: Wallet,
+    "graduation-cap": GraduationCap,
+    "book-open": BookOpen,
+    award: Award,
+    "shield-alert": ShieldAlert,
+    handshake: Handshake,
+    kanban: Kanban,
+    receipt: Receipt,
+    "shopping-cart": ShoppingCart,
+    landmark: Landmark,
+    "message-square": MessageSquare,
+    megaphone: Megaphone,
+    "file-spreadsheet": FileSpreadsheet,
+    cloud: CloudIcon,
+    settings: Settings,
+  };
 
 function NavLinks({
   onNavigate,
@@ -152,7 +110,9 @@ function NavLinks({
           <p className="px-2.5 pb-0.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
             {group.title}
           </p>
-          {group.items.map(({ label, href, icon: Icon, soon }) => {
+          {group.items.map((item) => {
+            const { label, href, icon, soon } = item;
+            const Icon = NAV_ICONS[icon];
             if (soon) {
               return (
                 <span
@@ -178,8 +138,7 @@ function NavLinks({
               );
             }
 
-            const active =
-              href !== "#" && pathname !== null && pathname.startsWith(href);
+            const active = isNavItemActive(pathname, item);
             return (
               <Link
                 key={label}
@@ -322,6 +281,7 @@ export function AppShell({
   children: React.ReactNode;
 }) {
   const [mobileOpen, setMobileOpen] = React.useState(false);
+  const [paletteOpen, setPaletteOpen] = React.useState(false);
   const pathname = usePathname();
   const activeNav = findActiveNav(pathname);
 
@@ -412,7 +372,9 @@ export function AppShell({
           )}
 
           <div className="ml-auto flex items-center gap-1 sm:gap-2">
-            <CommandPaletteTrigger />
+            <CommandPaletteTrigger
+              onOpen={() => setPaletteOpen((open) => !open)}
+            />
             <ThemeToggle />
             <UserMenu user={user} />
           </div>
@@ -427,9 +389,7 @@ export function AppShell({
           <div className="mx-auto w-full max-w-7xl">{children}</div>
         </main>
       </div>
-      <CommandPalette />
+      <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
     </div>
   );
 }
-
-export { ALL_NAV_ITEMS };

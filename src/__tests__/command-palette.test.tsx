@@ -1,3 +1,4 @@
+import * as React from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -30,15 +31,20 @@ function flushFrames() {
   });
 }
 
-function openFromTrigger() {
-  render(
+function PaletteHarness() {
+  const [open, setOpen] = React.useState(false);
+  return (
     <>
-      <CommandPaletteTrigger />
+      <CommandPaletteTrigger onOpen={() => setOpen(true)} />
       {/* Same markup as the main region in app-shell.tsx. */}
       <main id="main-content" tabIndex={-1} />
-      <CommandPalette />
-    </>,
+      <CommandPalette open={open} onOpenChange={setOpen} />
+    </>
   );
+}
+
+function openFromTrigger() {
+  render(<PaletteHarness />);
   const trigger = screen.getByRole("button", { name: /Buka pencarian cepat/ });
   trigger.focus();
   fireEvent.click(trigger);

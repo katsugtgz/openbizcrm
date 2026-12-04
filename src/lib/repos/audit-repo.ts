@@ -1,6 +1,6 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { auditLogs, orgMemberships } from "@/db/schema";
+import { auditLogs } from "@/db/schema";
 import { OrgScopeError, requireOrgRole } from "@/lib/org-scope";
 
 export type AuditLog = typeof auditLogs.$inferSelect;
@@ -27,22 +27,7 @@ export async function recordAudit(
   // The attributed user must actually belong to the org, or any caller could
   // fabricate cross-tenant / falsely attributed audit history
   // (cubic P2 audit-repo:16).
-  const [membership] = await exec
-    .select({ id: orgMemberships.id })
-    .from(orgMemberships)
-    .where(
-      and(
-        eq(orgMemberships.orgId, input.orgId),
-        eq(orgMemberships.userId, input.userId),
-      ),
-    )
-    .limit(1);
-  if (!membership) {
-    throw new OrgScopeError(
-      "NO_MEMBERSHIP",
-      "Pengguna bukan anggota organisasi ini.",
-    );
-  }
+  await requireOrgRole(input.userId, input.orgId, "member", exec);
   const [log] = await exec
     .insert(auditLogs)
     .values({
@@ -90,19 +75,7 @@ export async function recordAuditBatch(
     );
   }
   // Same reason as recordAudit: the recorded user is truly an org member.
-  const [membership] = await exec
-    .select({ id: orgMemberships.id })
-    .from(orgMemberships)
-    .where(
-      and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.userId, userId)),
-    )
-    .limit(1);
-  if (!membership) {
-    throw new OrgScopeError(
-      "NO_MEMBERSHIP",
-      "Pengguna bukan anggota organisasi ini.",
-    );
-  }
+  await requireOrgRole(userId, orgId, "member", exec);
   // Same clock as the createdAt default of recordAudit: now() is fixed for
   // the whole transaction, and the offset counts rows of the whole batch, so
   // the order keeps rising from one chunk to the next.

@@ -7,7 +7,8 @@ import { cn } from "@/lib/utils";
 import { searchPaletteAction } from "@/app/actions/palette-search";
 import {
   NAV_COMMANDS,
-  filterPalette,
+  combinePaletteResults,
+  normalizePaletteQuery,
   type PaletteItem,
 } from "@/lib/palette/filter";
 import { Button } from "@/components/ui/button";
@@ -15,16 +16,35 @@ import { Button } from "@/components/ui/button";
 /** Jeda debounce pencarian record sisi server per keystroke. */
 const SEARCH_DEBOUNCE_MS = 200;
 
+export interface CommandPaletteProps {
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}
+
+export interface CommandPaletteTriggerProps {
+  onOpen: () => void;
+}
+
 /**
  * Command palette Ctrl+K (SPEC #40, CRM P1) — dependency-free: tanpa cmdk,
  * dialog + navigasi keyboard hand-rolled. Mount sekali di app-shell.
  */
-export function CommandPalette() {
-  const router = useRouter();
-  const [open, setOpen] = React.useState(false);
-  const [query, setQuery] = React.useState("");
-  const [records, setRecords] = React.useState<PaletteItem[]>([]);
-  const [active, setActive] = React.useState(0);
+export function CommandPalette({
+  open,
+  onOpenChange,
+}: CommandPaletteProps = {}) {
+  const isControlled = open !== undefined;
+  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(false);
+  const isOpen = isControlled ? open : uncontrolledOpen;
+
+  const setOpen = React.useCallback(
+    (next: boolean) => {
+      if (!isControlled) setUncontrolledOpen(next);
+      onOpenChange?.(next);
+    },
+    [isControlled, onOpenChange],
+  );
+
   const inputRef = React.useRef<HTMLInputElement>(null);
   const previousFocusRef = React.useRef<HTMLElement | null>(null);
 
@@ -33,21 +53,21 @@ export function CommandPalette() {
    * (Escape, backdrop, Ctrl+K). After a page is picked, focus belongs to
    * the new page.
    */
-  const close = React.useCallback((restoreFocus = true) => {
-    setOpen(false);
-    setQuery("");
-    setRecords([]);
-    setActive(0);
-    const prev = previousFocusRef.current;
-    previousFocusRef.current = null;
-    if (restoreFocus && prev && prev.isConnected) {
-      requestAnimationFrame(() => prev.focus());
-    }
-  }, []);
+  const close = React.useCallback(
+    (restoreFocus = true) => {
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      setOpen(false);
+      if (restoreFocus && prev && prev.isConnected) {
+        requestAnimationFrame(() => prev.focus());
+      }
+    },
+    [setOpen],
+  );
 
   React.useEffect(() => {
     function toggleOpen() {
-      if (open) {
+      if (isOpen) {
         close();
         return;
       }
@@ -71,47 +91,94 @@ export function CommandPalette() {
       toggleOpen();
     }
     document.addEventListener("keydown", onKey);
-    document.addEventListener("palette:toggle", toggleOpen);
+    // Backwards-compat listener solely for legacy uncontrolled callers/tests.
+    if (!isControlled) {
+      document.addEventListener("palette:toggle", toggleOpen);
+    }
     return () => {
       document.removeEventListener("keydown", onKey);
-      document.removeEventListener("palette:toggle", toggleOpen);
+      if (!isControlled) {
+        document.removeEventListener("palette:toggle", toggleOpen);
+      }
     };
-  }, [open, close]);
+  }, [isControlled, isOpen, close, setOpen]);
 
   React.useEffect(() => {
-    if (!open) return;
+    if (!isOpen) {
+      previousFocusRef.current = null;
+      return;
+    }
+    if (
+      !previousFocusRef.current &&
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement !== inputRef.current
+    ) {
+      previousFocusRef.current = document.activeElement;
+    }
     const raf = requestAnimationFrame(() => inputRef.current?.focus());
     return () => cancelAnimationFrame(raf);
-  }, [open]);
+  }, [isOpen]);
+
+  if (!isOpen) return null;
+
+  return <CommandPaletteDialog inputRef={inputRef} onClose={close} />;
+}
+
+function CommandPaletteDialog({
+  inputRef,
+  onClose,
+}: {
+  inputRef: React.RefObject<HTMLInputElement | null>;
+  onClose: (restoreFocus?: boolean) => void;
+}) {
+  const router = useRouter();
+  const [query, setQuery] = React.useState("");
+  const [recordsState, setRecordsState] = React.useState<{
+    query: string;
+    items: PaletteItem[];
+  }>({ query: "", items: [] });
+  const [active, setActive] = React.useState(0);
+
+  const normalizedQuery = normalizePaletteQuery(query);
 
   React.useEffect(() => {
-    if (!open || !query.trim()) return;
+    if (!normalizedQuery) return;
     let cancelled = false;
     const id = setTimeout(async () => {
       try {
-        const items = await searchPaletteAction(query);
+        const items = await searchPaletteAction(normalizedQuery);
         if (!cancelled) {
-          setRecords(items);
+          setRecordsState({ query: normalizedQuery, items });
           setActive(0);
         }
       } catch {
-        if (!cancelled) setRecords([]);
+        if (!cancelled) {
+          setRecordsState({ query: normalizedQuery, items: [] });
+        }
       }
     }, SEARCH_DEBOUNCE_MS);
     return () => {
       cancelled = true;
       clearTimeout(id);
     };
-  }, [open, query]);
+  }, [normalizedQuery]);
+
+  const activeRecords = React.useMemo(
+    () =>
+      normalizedQuery && recordsState.query === normalizedQuery
+        ? recordsState.items
+        : [],
+    [normalizedQuery, recordsState],
+  );
 
   const results = React.useMemo(
-    () => filterPalette(NAV_COMMANDS, records, query),
-    [records, query],
+    () => combinePaletteResults(NAV_COMMANDS, activeRecords, query),
+    [activeRecords, query],
   );
   const clamped = results.length === 0 ? 0 : active % results.length;
 
   function go(item: PaletteItem) {
-    close(false);
+    onClose(false);
     // The search field unmounts here, so park focus on the page region. The
     // shell's <main> persists across route changes; a null (no shell) is a no-op.
     document.getElementById("main-content")?.focus();
@@ -132,7 +199,7 @@ export function CommandPalette() {
       if (item) go(item);
     } else if (e.key === "Escape") {
       e.preventDefault();
-      close();
+      onClose();
     } else if (e.key === "Tab") {
       // Modal focus trap: keep keyboard focus on combobox while open.
       e.preventDefault();
@@ -149,8 +216,6 @@ export function CommandPalette() {
     [results],
   );
 
-  if (!open) return null;
-
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center p-4 pt-[12vh]">
       {/* Backdrop sebagai tombol sungguhan, bukan div ber-handler. tabindex -1
@@ -163,10 +228,10 @@ export function CommandPalette() {
         className="absolute inset-0 cursor-default bg-black/40 backdrop-blur-xs dark:bg-black/65"
         onMouseDown={(e) => {
           e.preventDefault();
-          close();
+          onClose();
         }}
         // click tanpa mousedown (element.click(), teknologi bantuan) juga menutup.
-        onClick={() => close()}
+        onClick={() => onClose()}
       />
       <div
         role="dialog"
@@ -190,10 +255,8 @@ export function CommandPalette() {
             ref={inputRef}
             value={query}
             onChange={(e) => {
-              const value = e.target.value;
-              setQuery(value);
+              setQuery(e.target.value);
               setActive(0);
-              if (!value.trim()) setRecords([]);
             }}
             onKeyDown={onInputKey}
             placeholder="Cari halaman atau record…"
@@ -296,13 +359,13 @@ export function CommandPalette() {
 }
 
 /** Tombol pemicu di header — setara menekan Ctrl+K. */
-export function CommandPaletteTrigger() {
+export function CommandPaletteTrigger({ onOpen }: CommandPaletteTriggerProps) {
   return (
     <Button
       type="button"
       variant="outline"
       size="sm"
-      onClick={() => document.dispatchEvent(new CustomEvent("palette:toggle"))}
+      onClick={onOpen}
       aria-label="Buka pencarian cepat (Ctrl+K)"
       className="size-10 rounded-full border-transparent bg-transparent p-0 text-foreground/75 shadow-none hover:bg-accent hover:text-foreground md:h-9 md:w-60 md:justify-between md:border-border md:bg-card md:px-3.5 md:text-muted-foreground md:shadow-2xs md:hover:border-border-strong md:hover:bg-card md:hover:text-foreground"
     >
