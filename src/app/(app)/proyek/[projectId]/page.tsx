@@ -1,13 +1,12 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
-import { and, asc, eq } from "drizzle-orm";
-import { db } from "@/db";
-import { tasks as tasksTable, users as schemaUsers } from "@/db/schema";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
+import { hasRole, requireOrgRole } from "@/lib/org-scope";
 import { getProject } from "@/lib/repos/project-repo";
+import { listProjectTasks } from "@/lib/tasks/service";
+import { projectStatusMeta } from "@/lib/tasks/labels";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,34 +18,14 @@ import { NewTaskDialog, GenerateTodayButton } from "./task-dialogs";
 
 export const metadata = { title: "Detail Proyek" };
 
-const STATUS_VARIANT: Record<
-  string,
-  "warning" | "success" | "orange" | "info" | "destructive"
-> = {
-  planning: "warning",
-  active: "success",
-  on_hold: "orange",
-  done: "info",
-  cancelled: "destructive",
-};
-
 async function TaskSection({
   orgId,
   projectId,
 }: {
   orgId: string;
-  userId: string;
   projectId: string;
 }) {
-  const rows = await db
-    .select({ task: tasksTable, assigneeName: schemaUsers.name })
-    .from(tasksTable)
-    .leftJoin(schemaUsers, eq(tasksTable.assigneeId, schemaUsers.id))
-    .where(
-      and(eq(tasksTable.projectId, projectId), eq(tasksTable.orgId, orgId)),
-    )
-    .orderBy(asc(tasksTable.position));
-  const tasks = rows.map((r) => ({ ...r.task, assigneeName: r.assigneeName }));
+  const tasks = await listProjectTasks(orgId, projectId);
 
   return (
     <>
@@ -117,7 +96,8 @@ export default async function ProjectDetailPage({
   const ids = await resolveSessionIds(user);
   if (!ids) redirect("/dashboard");
   const { userId, orgId } = ids;
-  await requireOrgRole(userId, orgId, "member");
+  const { role } = await requireOrgRole(userId, orgId, "member");
+  const isAdmin = hasRole(role, "admin");
 
   const project = await getProject(orgId, projectId);
   if (!project) notFound();
@@ -130,7 +110,7 @@ export default async function ProjectDetailPage({
             <h1 className="text-2xl font-semibold tracking-tight">
               {project.name}
             </h1>
-            <Badge variant={STATUS_VARIANT[project.status] ?? "info"} dot>
+            <Badge variant={projectStatusMeta(project.status).variant} dot>
               {project.code}
             </Badge>
           </div>
@@ -150,13 +130,20 @@ export default async function ProjectDetailPage({
             <Link href="/proyek">Kembali</Link>
           </Button>
           <GenerateTodayButton projectId={project.id} />
-          <ProjectStatusSelect projectId={project.id} status={project.status} />
-          <DeleteProjectButton projectId={project.id} />
+          {isAdmin && (
+            <>
+              <ProjectStatusSelect
+                projectId={project.id}
+                status={project.status}
+              />
+              <DeleteProjectButton projectId={project.id} />
+            </>
+          )}
         </div>
       </div>
 
       <Suspense fallback={<TaskSkeleton />}>
-        <TaskSection orgId={orgId} userId={userId} projectId={projectId} />
+        <TaskSection orgId={orgId} projectId={projectId} />
       </Suspense>
     </div>
   );

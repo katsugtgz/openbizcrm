@@ -38,6 +38,8 @@ vi.mock("@/lib/repos/crm-repo", () => ({
   // Limit 2, not 500: the slicing logic is the same.
   CRM_LIST_DEFAULT_LIMIT: 2,
   listCompanies: wire.listCompanies,
+}));
+vi.mock("@/lib/deals/service", () => ({
   countDealsByCompany: wire.countDealsByCompany,
   getOrCreateDefaultPipeline: wire.getOrCreateDefaultPipeline,
   listDeals: wire.listDeals,

@@ -26,14 +26,7 @@ import {
   deleteProjectAction,
   updateProjectStatusAction,
 } from "@/app/(app)/proyek/actions";
-
-const STATUS_OPTIONS = [
-  { value: "planning", label: "Perencanaan" },
-  { value: "active", label: "Aktif" },
-  { value: "on_hold", label: "Ditahan" },
-  { value: "done", label: "Selesai" },
-  { value: "cancelled", label: "Dibatalkan" },
-] as const;
+import { PROJECT_STATUS_OPTIONS } from "@/lib/tasks/labels";
 
 export function NewProjectDialog({
   companies,
@@ -153,7 +146,7 @@ export function ProjectStatusSelect({
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        {STATUS_OPTIONS.map((s) => (
+        {PROJECT_STATUS_OPTIONS.map((s) => (
           <SelectItem key={s.value} value={s.value}>
             {s.label}
           </SelectItem>

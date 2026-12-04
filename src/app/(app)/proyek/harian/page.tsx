@@ -1,12 +1,11 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
-import { asc, eq } from "drizzle-orm";
-import { db } from "@/db";
-import { taskTemplates } from "@/db/schema";
-import { resolveSessionIds } from "@/lib/auth/ids";
 import { session } from "@/lib/auth";
+import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
 import { listProjects } from "@/lib/repos/project-repo";
+import { listTaskTemplates } from "@/lib/tasks/service";
+import { taskPriorityMeta } from "@/lib/tasks/labels";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -26,30 +25,9 @@ import {
 
 export const metadata = { title: "Tugas Harian" };
 
-const PRIORITY_VARIANT: Record<
-  string,
-  "neutral" | "info" | "orange" | "destructive"
-> = {
-  low: "neutral",
-  medium: "info",
-  high: "orange",
-  urgent: "destructive",
-};
-
-const PRIORITY_LABEL: Record<string, string> = {
-  low: "Rendah",
-  medium: "Sedang",
-  high: "Tinggi",
-  urgent: "Mendesak",
-};
-
 async function TemplateSection({ orgId }: { orgId: string; userId: string }) {
   const [templates, projects] = await Promise.all([
-    db
-      .select()
-      .from(taskTemplates)
-      .where(eq(taskTemplates.orgId, orgId))
-      .orderBy(asc(taskTemplates.name)),
+    listTaskTemplates(orgId),
     listProjects(orgId),
   ]);
   const projectOptions = projects.map((p) => ({
@@ -92,19 +70,22 @@ async function TemplateSection({ orgId }: { orgId: string; userId: string }) {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {templates.map((t) => (
-                  <TableRow key={t.id}>
-                    <TableCell className="font-medium">{t.name}</TableCell>
-                    <TableCell>
-                      <Badge variant={PRIORITY_VARIANT[t.priority] ?? "neutral"} dot>
-                        {PRIORITY_LABEL[t.priority] ?? t.priority}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <DeleteTemplateButton templateId={t.id} />
-                    </TableCell>
-                  </TableRow>
-                ))}
+                {templates.map((t) => {
+                  const meta = taskPriorityMeta(t.priority);
+                  return (
+                    <TableRow key={t.id}>
+                      <TableCell className="font-medium">{t.name}</TableCell>
+                      <TableCell>
+                        <Badge variant={meta.variant} dot>
+                          {meta.label}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <DeleteTemplateButton templateId={t.id} />
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           )}

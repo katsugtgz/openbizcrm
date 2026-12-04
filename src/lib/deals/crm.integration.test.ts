@@ -3,12 +3,12 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { eq } from "drizzle-orm";
 import { organizations, users, crmDeals as dealsTable } from "@/db/schema";
 import { NotFoundError } from "@/lib/org-scope";
+import { ValidationError } from "@/lib/safe-redirect-error";
 
 // DB-touching modules load ONLY when RUN_DB_TESTS=1 (same lazy-import pattern
 // as hrm.integration.test.ts:4).
 type CrmRepo = typeof import("@/lib/repos/crm-repo");
 type DealsService = typeof import("@/lib/deals/service");
-type QuotationMod = typeof import("@/lib/deals/quotation");
 
 const itDb = process.env.RUN_DB_TESTS === "1" ? it : it.skip;
 
@@ -17,14 +17,12 @@ describe("crm integration", () => {
   let db!: Awaited<ReturnType<() => Promise<typeof import("@/db")>>>["db"];
   let crm!: CrmRepo;
   let deals!: DealsService;
-  let calculateQuotationTotals!: QuotationMod["calculateQuotationTotals"];
 
   beforeAll(async () => {
     if (process.env.RUN_DB_TESTS !== "1") return;
     ({ db } = await import("@/db"));
     crm = await import("@/lib/repos/crm-repo");
     deals = await import("@/lib/deals/service");
-    ({ calculateQuotationTotals } = await import("@/lib/deals/quotation"));
   });
 
   const createdUserIds: string[] = [];
@@ -68,7 +66,7 @@ describe("crm integration", () => {
         email: "budi@uji.id",
       });
 
-      const { pipeline, stages } = await crm.getOrCreateDefaultPipeline(
+      const { pipeline, stages } = await deals.getOrCreateDefaultPipeline(
         orgA.id,
         company.id,
       );
@@ -81,7 +79,7 @@ describe("crm integration", () => {
         "Close Lost",
       ]);
 
-      const deal = await crm.createDeal(ownerA.id, orgA.id, {
+      const deal = await deals.createDeal(ownerA.id, orgA.id, {
         pipelineId: pipeline.id,
         stageId: stages[0].id,
         companyId: company.id,
@@ -93,7 +91,7 @@ describe("crm integration", () => {
       expect(deal.quotationStatus).toBe("draft");
 
       // --- moveDeal: Leads Baru -> Quotation Dikirim (tetap open) ---
-      const moved = await crm.moveDeal(
+      const moved = await deals.moveDeal(
         ownerA.id,
         orgA.id,
         deal.id,
@@ -106,10 +104,10 @@ describe("crm integration", () => {
       // --- satu jalur close: drag/pindah ke Close Won ditolak, wajib
       // lewat closeDeal (outcome + kopling quotation + idempotensi) ---
       await expect(
-        crm.moveDeal(ownerA.id, orgA.id, deal.id, stages[4].id),
+        deals.moveDeal(ownerA.id, orgA.id, deal.id, stages[4].id),
       ).rejects.toThrow(/tutup deal lewat tombol/);
       await expect(
-        crm.moveDeal(ownerA.id, orgA.id, deal.id, stages[5].id),
+        deals.moveDeal(ownerA.id, orgA.id, deal.id, stages[5].id),
       ).rejects.toThrow(/tutup deal lewat tombol/);
 
       // --- won mensyaratkan quotation accepted (deal/quote terkopling) ---
@@ -117,7 +115,7 @@ describe("crm integration", () => {
         deals.closeDeal(ownerA.id, orgA.id, deal.id, "won"),
       ).rejects.toThrow(/accepted/);
 
-      // --- quotation: status flow + total (di deal open) ---
+      // --- quotation: status flow (di deal open) ---
       const sent = await deals.setQuotationStatus(
         ownerA.id,
         orgA.id,
@@ -136,20 +134,6 @@ describe("crm integration", () => {
       await expect(
         deals.setQuotationStatus(ownerA.id, orgA.id, deal.id, "sent"),
       ).rejects.toThrow(/tidak valid/);
-      expect(
-        calculateQuotationTotals([
-          {
-            description: "Lisensi",
-            quantity: 2,
-            unitPrice: 2_500_000,
-            discountPercent: 10,
-          },
-        ]),
-      ).toEqual({
-        subtotal: 5_000_000,
-        discountTotal: 500_000,
-        total: 4_500_000,
-      });
 
       // --- close via satu-satunya jalur; quotation lalu membeku ---
       const won = await deals.closeDeal(ownerA.id, orgA.id, deal.id, "won");
@@ -181,14 +165,14 @@ describe("crm integration", () => {
       ).createOrg({ name: "CRM Org B", slug: `it-crm-b-${suffix}` }, ownerB.id);
       createdOrgIds.push(orgB.id);
 
-      expect(await crm.getDeal(orgB.id, deal.id)).toBeNull();
-      expect(await crm.listDeals(orgB.id)).toHaveLength(0);
+      expect(await deals.getDeal(orgB.id, deal.id)).toBeNull();
+      expect(await deals.listDeals(orgB.id)).toHaveLength(0);
       expect(await crm.getCompany(orgB.id, company.id)).toBeNull();
       await expect(crm.listActivities(orgB.id, deal.id)).rejects.toThrow(
         NotFoundError,
       );
       await expect(
-        crm.moveDeal(ownerB.id, orgB.id, deal.id, stages[0].id),
+        deals.moveDeal(ownerB.id, orgB.id, deal.id, stages[0].id),
       ).rejects.toThrow(NotFoundError);
       await expect(
         deals.closeDeal(ownerB.id, orgB.id, deal.id, "lost"),
@@ -231,11 +215,11 @@ describe("crm integration", () => {
       companyId: company.id,
       name: "Kontak Close",
     });
-    const { pipeline, stages } = await crm.getOrCreateDefaultPipeline(
+    const { pipeline, stages } = await deals.getOrCreateDefaultPipeline(
       org.id,
       company.id,
     );
-    const deal = await crm.createDeal(owner.id, org.id, {
+    const deal = await deals.createDeal(owner.id, org.id, {
       pipelineId: pipeline.id,
       stageId: stages[0].id,
       companyId: company.id,
@@ -282,7 +266,7 @@ describe("crm integration", () => {
     // Transisi quotation double-call sekuensial di deal open KEDUA (deal
     // pertama sudah closed → quotation-nya beku): panggilan kedua dari
     // status yang sama harus gagal (guard WHERE quotationStatus).
-    const deal2 = await crm.createDeal(owner.id, org.id, {
+    const deal2 = await deals.createDeal(owner.id, org.id, {
       pipelineId: pipeline.id,
       stageId: stages[0].id,
       companyId: company.id,
@@ -296,8 +280,7 @@ describe("crm integration", () => {
     ).rejects.toThrow(/tidak valid/);
   });
 
-  itDb("createDeal dari stage Close Won langsung -> status won", async () => {
-    // Pin cubic P2 crm-repo:329.
+  itDb("createDeal menolak stage Close Won atau Close Lost langsung", async () => {
     const owner = await (
       await import("@/lib/repos/user-repo")
     ).createUser({
@@ -315,20 +298,30 @@ describe("crm integration", () => {
     const company = await crm.createCompany(owner.id, org.id, {
       name: `PT Direct ${suffix}`,
     });
-    const { pipeline, stages } = await crm.getOrCreateDefaultPipeline(
+    const { pipeline, stages } = await deals.getOrCreateDefaultPipeline(
       org.id,
       company.id,
     );
     const closeWon = stages.find((s) => s.name === "Close Won")!;
-    const deal = await crm.createDeal(owner.id, org.id, {
-      pipelineId: pipeline.id,
-      stageId: closeWon.id,
-      companyId: company.id,
-      title: "Deal Langsung Won",
-      value: 2_000_000,
-    });
-    expect(deal.status).toBe("won");
-    expect(deal.closedAt).not.toBeNull();
+    const closeLost = stages.find((s) => s.name === "Close Lost")!;
+    await expect(
+      deals.createDeal(owner.id, org.id, {
+        pipelineId: pipeline.id,
+        stageId: closeWon.id,
+        companyId: company.id,
+        title: "Deal Langsung Won",
+        value: 2_000_000,
+      }),
+    ).rejects.toThrow(ValidationError);
+    await expect(
+      deals.createDeal(owner.id, org.id, {
+        pipelineId: pipeline.id,
+        stageId: closeLost.id,
+        companyId: company.id,
+        title: "Deal Langsung Lost",
+        value: 2_000_000,
+      }),
+    ).rejects.toThrow(ValidationError);
   });
 
   itDb(
@@ -358,11 +351,11 @@ describe("crm integration", () => {
         companyId: company.id,
         name: "Kontak MoveClosed",
       });
-      const { pipeline, stages } = await crm.getOrCreateDefaultPipeline(
+      const { pipeline, stages } = await deals.getOrCreateDefaultPipeline(
         org.id,
         company.id,
       );
-      const deal = await crm.createDeal(owner.id, org.id, {
+      const deal = await deals.createDeal(owner.id, org.id, {
         pipelineId: pipeline.id,
         stageId: stages[0].id,
         companyId: company.id,
@@ -377,7 +370,7 @@ describe("crm integration", () => {
       // Simulasi move antrean yang membaca deal sebelum close: ditolak.
       const target = stages[1];
       await expect(
-        crm.moveDeal(owner.id, org.id, deal.id, target.id),
+        deals.moveDeal(owner.id, org.id, deal.id, target.id),
       ).rejects.toThrow(/basi|sudah won/);
 
       // Deal tetap closed: status + stage hasil close tidak berubah.
@@ -452,7 +445,7 @@ describe("crm integration", () => {
       crm.deleteContact(owner.id, org.id, contact2.id),
     ).rejects.toThrow(/tidak ditemukan/);
 
-    const { pipeline, stages } = await crm.getOrCreateDefaultPipeline(
+    const { pipeline, stages } = await deals.getOrCreateDefaultPipeline(
       org.id,
       company.id,
       { userId: owner.id },
@@ -465,7 +458,7 @@ describe("crm integration", () => {
       .where(eq(auditLogs.entityId, pipeline.id));
     expect(pipeAudits.map((a) => a.action)).toContain("crm.pipeline.create");
 
-    const deal = await crm.createDeal(owner.id, org.id, {
+    const deal = await deals.createDeal(owner.id, org.id, {
       pipelineId: pipeline.id,
       stageId: stages[0].id,
       companyId: company.id,
@@ -473,7 +466,7 @@ describe("crm integration", () => {
       title: "Deal CRUD",
       value: 1_000_000,
     });
-    const updDeal = await crm.updateDeal(owner.id, org.id, deal.id, {
+    const updDeal = await deals.updateDeal(owner.id, org.id, deal.id, {
       title: "Deal CRUD Revisi",
       value: 2_000_000,
     });
@@ -490,24 +483,24 @@ describe("crm integration", () => {
     await deals.setQuotationStatus(owner.id, org.id, deal.id, "sent");
     await deals.closeDeal(owner.id, org.id, deal.id, "lost");
     await expect(
-      crm.updateDeal(owner.id, org.id, deal.id, { title: "Ubah Histori" }),
+      deals.updateDeal(owner.id, org.id, deal.id, { title: "Ubah Histori" }),
     ).rejects.toThrow(/tidak bisa diubah/);
     await expect(
-      crm.deleteDeal(owner.id, org.id, deal.id),
+      deals.deleteDeal(owner.id, org.id, deal.id),
     ).rejects.toThrow(/tidak bisa dihapus/);
 
     // Another open deal can be deleted; then an empty company can be
     // deleted. (The lost deal above still blocks it: pin its guard, then
     // done.)
-    const dealOpen = await crm.createDeal(owner.id, org.id, {
+    const dealOpen = await deals.createDeal(owner.id, org.id, {
       pipelineId: pipeline.id,
       stageId: stages[0].id,
       companyId: company.id,
       title: "Deal Sementara",
       value: 10_000,
     });
-    await crm.deleteDeal(owner.id, org.id, dealOpen.id);
-    expect(await crm.getDeal(org.id, dealOpen.id)).toBeNull();
+    await deals.deleteDeal(owner.id, org.id, dealOpen.id);
+    expect(await deals.getDeal(org.id, dealOpen.id)).toBeNull();
     await expect(
       crm.deleteCompany(owner.id, org.id, company.id),
     ).rejects.toThrow(/masih memiliki deal/);
@@ -538,12 +531,12 @@ describe("crm integration", () => {
       companyId: companyB.id,
       name: "Kontak B",
     });
-    const { pipeline, stages } = await crm.getOrCreateDefaultPipeline(
+    const { pipeline, stages } = await deals.getOrCreateDefaultPipeline(
       org.id,
       companyA.id,
     );
     await expect(
-      crm.createDeal(owner.id, org.id, {
+      deals.createDeal(owner.id, org.id, {
         pipelineId: pipeline.id,
         stageId: stages[0].id,
         companyId: companyA.id,
@@ -577,10 +570,10 @@ describe("crm integration", () => {
     });
     // Each company has its own pipeline: a company B deal in company A's
     // pipeline is a relation that createDeal rejects.
-    const flowA = await crm.getOrCreateDefaultPipeline(org.id, companyA.id);
-    const flowB = await crm.getOrCreateDefaultPipeline(org.id, companyB.id);
+    const flowA = await deals.getOrCreateDefaultPipeline(org.id, companyA.id);
+    const flowB = await deals.getOrCreateDefaultPipeline(org.id, companyB.id);
     const row = (
-      flow: Awaited<ReturnType<typeof crm.getOrCreateDefaultPipeline>>,
+      flow: Awaited<ReturnType<typeof deals.getOrCreateDefaultPipeline>>,
       companyId: string,
       title: string,
     ) => ({
@@ -599,8 +592,8 @@ describe("crm integration", () => {
     ]);
 
     // The list is cut at 500; the count is not.
-    expect(await crm.listDeals(org.id)).toHaveLength(500);
-    expect(await crm.countDealsByCompany(org.id)).toEqual(
+    expect(await deals.listDeals(org.id)).toHaveLength(500);
+    expect(await deals.countDealsByCompany(org.id)).toEqual(
       new Map([
         [companyA.id, 501],
         [companyB.id, 1],
@@ -608,7 +601,7 @@ describe("crm integration", () => {
     );
     // Pipeline value also comes from the aggregate: 502 deals x Rp1, not
     // 500 from the list.
-    expect(await crm.getDealStats(org.id)).toEqual({
+    expect(await deals.getDealStats(org.id)).toEqual({
       open: { count: 502, value: 502 },
       won: { count: 0, value: 0 },
       lost: { count: 0, value: 0 },

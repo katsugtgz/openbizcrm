@@ -2,30 +2,24 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { and, asc, eq, isNull, max } from "drizzle-orm";
-import { db } from "@/db";
-import {
-  projects,
-  tasks as tasksTable,
-  taskTemplates,
-  timesheets,
-} from "@/db/schema";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
 import { jakartaDateISO } from "@/lib/attendance/rules";
-import { assertProjectInOrg, TASK_TITLE_MAX } from "@/lib/tasks/service";
-import { recordAuditBatch } from "@/lib/repos/audit-repo";
 import {
   createProject,
   updateProject,
   deleteProject,
+  type ProjectStatus,
 } from "@/lib/repos/project-repo";
 import {
   createTask,
   updateTask,
   deleteTask,
   reorderTask,
+  createTaskTemplate,
+  deleteTaskTemplate,
+  generateDailyTasks,
+  type TaskPriority,
   type TaskStatus,
 } from "@/lib/tasks/service";
 import { startTimer, stopTimer } from "@/lib/timesheet/service";
@@ -78,8 +72,7 @@ export async function updateProjectStatusAction(
   const { userId, orgId } = await requireSession();
   try {
     await updateProject(userId, orgId, projectId, {
-      status: status as
-        "planning" | "active" | "on_hold" | "done" | "cancelled",
+      status: status as ProjectStatus,
     });
   } catch (error) {
     return { ok: false, error: errMessage(error) };
@@ -116,7 +109,7 @@ export async function createTaskAction(
     if (!title) throw new Error("Judul task wajib diisi.");
     await createTask(userId, orgId, projectId, {
       title,
-      priority: priority as "low" | "medium" | "high" | "urgent",
+      priority: priority as TaskPriority,
       dueDate,
     });
   } catch (error) {
@@ -209,28 +202,14 @@ export async function stopTimerAction(): Promise<ActionResult> {
 
 // ---------------- Tugas Harian (templates) ----------------
 
-const TEMPLATE_PRIORITIES = ["low", "medium", "high", "urgent"] as const;
-
 export async function createTemplateAction(
   formData: FormData,
 ): Promise<ActionResult> {
   const { userId, orgId } = await requireSession();
-  const name = String(formData.get("name") ?? "").trim();
-  const priorityRaw = String(formData.get("priority") ?? "medium");
-  const priority = (TEMPLATE_PRIORITIES as readonly string[]).includes(
-    priorityRaw,
-  )
-    ? (priorityRaw as (typeof TEMPLATE_PRIORITIES)[number])
-    : "medium";
+  const name = String(formData.get("name") ?? "");
+  const priority = String(formData.get("priority") ?? "medium") as TaskPriority;
   try {
-    if (!name) throw new Error("Nama template wajib diisi.");
-    // Nama jadi title task daily — ikut batas b-tree index (cubic P2 0012:3),
-    // sama dengan TASK_TITLE_MAX di task service.
-    if (name.length > TASK_TITLE_MAX)
-      throw new Error(`Nama template maksimal ${TASK_TITLE_MAX} karakter.`);
-    // createProject membutuhkan role admin; template dibatasi admin juga.
-    await requireOrgRole(userId, orgId, "admin");
-    await db.insert(taskTemplates).values({ orgId, name, priority });
+    await createTaskTemplate(userId, orgId, { name, priority });
   } catch (error) {
     return { ok: false, error: errMessage(error) };
   }
@@ -243,12 +222,7 @@ export async function deleteTemplateAction(
 ): Promise<ActionResult> {
   const { userId, orgId } = await requireSession();
   try {
-    await requireOrgRole(userId, orgId, "admin");
-    await db
-      .delete(taskTemplates)
-      .where(
-        and(eq(taskTemplates.id, templateId), eq(taskTemplates.orgId, orgId)),
-      );
+    await deleteTaskTemplate(userId, orgId, templateId);
   } catch (error) {
     return { ok: false, error: errMessage(error) };
   }
@@ -265,125 +239,18 @@ export async function generateTodayAction(
 ): Promise<ActionResult & { created: number }> {
   const { userId, orgId } = await requireSession();
   try {
-    const templates = await db
-      .select()
-      .from(taskTemplates)
-      .where(eq(taskTemplates.orgId, orgId))
-      .orderBy(asc(taskTemplates.name));
-    if (templates.length === 0) throw new Error("Belum ada template tugas.");
-
     // WIB kalender, bukan UTC — 00:00–06:59 WIB UTC masih hari sebelumnya
     // (cubic P2 proyek-actions:266).
     const today = jakartaDateISO(new Date());
-    await requireOrgRole(userId, orgId, "member");
-    await assertProjectInOrg(orgId, projectId);
-    // Atomic check-and-create: partial unique index (org, project,
-    // dailyForDate, title) WHERE source='daily' + onConflictDoNothing menutup
-    // duplikat template & request konkuren. Pre-read hanya optimasi counter.
-    const existing = await db
-      .select({ title: tasksTable.title })
-      .from(tasksTable)
-      .where(
-        and(
-          eq(tasksTable.orgId, orgId),
-          eq(tasksTable.projectId, projectId),
-          eq(tasksTable.source, "daily"),
-          eq(tasksTable.dailyForDate, today),
-        ),
-      );
-    const existingTitles = new Set(existing.map((r) => r.title));
-
-    // Posisi kolom "todo" dialokasikan berurutan, bukan 0 semua —
-    // posisi 0 berganda bikin urutan kanban tidak stabil
-    // (cubic P2 proyek-actions:298). Max-read TANPA filter dueDate: posisi
-    // kanban dialokasikan lintas seluruh kolom status, bukan hanya task hari
-    // ini (cubic P2 proyek-actions:299). Race-safety (cubic P2
-    // proyek-actions:318): FOR UPDATE baris project + max-read + insert
-    // dalam satu transaksi, seperti createTask.
-    let nextPos = -1;
-    let created = 0;
-    const createdRows: { id: string; title: string }[] = [];
-    await db.transaction(async (tx) => {
-      await tx
-        .select({ id: projects.id })
-        .from(projects)
-        .where(and(eq(projects.id, projectId), eq(projects.orgId, orgId)))
-        .for("update");
-      const [{ maxPos }] = await tx
-        .select({ maxPos: max(tasksTable.position) })
-        .from(tasksTable)
-        .where(
-          and(
-            eq(tasksTable.orgId, orgId),
-            eq(tasksTable.projectId, projectId),
-            eq(tasksTable.status, "todo"),
-          ),
-        );
-      nextPos = (maxPos ?? -1) + 1;
-      for (const t of templates) {
-        if (existingTitles.has(t.name)) continue;
-        // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi; nextPos bergantung pada hasil sisipan sebelumnya (onConflictDoNothing)
-        const [row] = await tx
-          .insert(tasksTable)
-          .values({
-            orgId,
-            projectId,
-            title: t.name,
-            description: t.description,
-            priority: t.priority,
-            dueDate: today,
-            source: "daily",
-            dailyForDate: today,
-            position: nextPos,
-          })
-          // onConflictDoNothing({ target }) tak bisa menyebut partial index —
-          // tanpa target = DO NOTHING untuk semua constraint/index.
-          .onConflictDoNothing()
-          .returning();
-        if (row) {
-          created++;
-          nextPos++;
-          createdRows.push({ id: row.id, title: row.title });
-        }
-      }
-      // One audit row per new task, written INSIDE the transaction: if the
-      // audit fails, the newly created daily tasks roll back too, so no
-      // task is stored without an audit.
-      await recordAuditBatch(
-        createdRows.map((row) => ({
-          orgId,
-          userId,
-          action: "task.create",
-          entity: "task",
-          entityId: row.id,
-          metadata: { projectId, title: row.title, daily: true },
-        })),
-        tx,
-      );
-    });
+    const { created } = await generateDailyTasks(
+      userId,
+      orgId,
+      projectId,
+      today,
+    );
     revalidatePath(`/proyek/${projectId}`);
     return { ok: true, created };
   } catch (error) {
     return { ok: false, created: 0, error: errMessage(error) };
   }
-}
-
-/** Timer terbuka milik user (untuk banner). */
-export async function getOpenTimerAction(): Promise<{
-  ok: boolean;
-  timer: { id: string; taskId: string } | null;
-}> {
-  const { userId, orgId } = await requireSession();
-  const [open] = await db
-    .select({ id: timesheets.id, taskId: timesheets.taskId })
-    .from(timesheets)
-    .where(
-      and(
-        eq(timesheets.userId, userId),
-        eq(timesheets.orgId, orgId),
-        isNull(timesheets.endedAt),
-      ),
-    )
-    .limit(1);
-  return { ok: true, timer: open ?? null };
 }

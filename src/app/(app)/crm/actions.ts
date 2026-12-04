@@ -8,18 +8,22 @@ import {
   createActivity,
   createCompany,
   createContact,
-  createDeal,
   deleteCompany,
   deleteContact,
-  deleteDeal,
-  getOrCreateDefaultPipeline,
   listContacts,
-  moveDeal,
   updateCompany,
   updateContact,
-  updateDeal,
 } from "@/lib/repos/crm-repo";
-import { closeDeal, setQuotationStatus } from "@/lib/deals/service";
+import {
+  closeDeal,
+  createDeal,
+  deleteDeal,
+  getOrCreateDefaultPipeline,
+  moveDeal,
+  setQuotationStatus,
+  updateDeal,
+  type QuotationStatus,
+} from "@/lib/deals/service";
 import { parseIDRInput } from "@/lib/money";
 
 export interface ActionResult {
@@ -150,7 +154,7 @@ export async function setQuotationAction(
       userId,
       orgId,
       dealId,
-      next as "draft" | "sent" | "accepted" | "rejected",
+      next as QuotationStatus,
     );
   } catch (error) {
     return {

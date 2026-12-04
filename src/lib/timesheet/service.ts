@@ -1,8 +1,9 @@
 import { and, asc, desc, eq, gte, isNull, lte } from "drizzle-orm";
 import { db } from "@/db";
 import { tasks, timesheets, users } from "@/db/schema";
-import { NotFoundError, OrgScopeError, requireOrgRole } from "@/lib/org-scope";
+import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
+import { ValidationError } from "@/lib/safe-redirect-error";
 import { requireTask } from "@/lib/tasks/service";
 
 export type Timesheet = typeof timesheets.$inferSelect;
@@ -10,6 +11,46 @@ export type Timesheet = typeof timesheets.$inferSelect;
 export interface TimeRange {
   from: string; // "YYYY-MM-DD" inclusive
   to: string; // "YYYY-MM-DD" inclusive
+}
+
+export interface OpenTimer {
+  id: string;
+  taskId: string;
+  taskTitle: string;
+  projectId: string;
+  startedAt: Date;
+}
+
+/**
+ * Timer berjalan milik user pada organisasi ini (atau null jika tidak ada).
+ */
+export async function getOpenTimer(
+  userId: string,
+  orgId: string,
+): Promise<OpenTimer | null> {
+  await requireOrgRole(userId, orgId, "member");
+  const [row] = await db
+    .select({
+      id: timesheets.id,
+      taskId: timesheets.taskId,
+      taskTitle: tasks.title,
+      projectId: tasks.projectId,
+      startedAt: timesheets.startedAt,
+    })
+    .from(timesheets)
+    .innerJoin(
+      tasks,
+      and(eq(timesheets.taskId, tasks.id), eq(tasks.orgId, timesheets.orgId)),
+    )
+    .where(
+      and(
+        eq(timesheets.orgId, orgId),
+        eq(timesheets.userId, userId),
+        isNull(timesheets.endedAt),
+      ),
+    )
+    .limit(1);
+  return row ?? null;
 }
 
 /**
@@ -47,8 +88,7 @@ export async function startTimer(
       .where(and(eq(timesheets.userId, userId), isNull(timesheets.endedAt)))
       .limit(1);
     if (open) {
-      throw new OrgScopeError(
-        "INSUFFICIENT_ROLE",
+      throw new ValidationError(
         "Masih ada timer yang berjalan. Hentikan dulu sebelum memulai yang baru.",
       );
     }
@@ -92,8 +132,7 @@ export async function stopTimer(
     throw new NotFoundError("Tidak ada timer yang berjalan.");
   }
   if (open.orgId !== orgId) {
-    throw new OrgScopeError(
-      "INSUFFICIENT_ROLE",
+    throw new ValidationError(
       "Timer masih berjalan di organisasi lain. Hentikan dari organisasi tersebut.",
     );
   }
