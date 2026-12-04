@@ -5,9 +5,9 @@ import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
 import {
-  listConversations,
-  listMembers as listConvMembers,
+  listConversationsWithPeers,
   listMessages,
+  listVoiceAttachments,
 } from "@/lib/chat/service";
 import { listMembers } from "@/lib/repos/member-repo";
 import { cn } from "@/lib/utils";
@@ -17,7 +17,6 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Card } from "@/components/ui/card";
 import { ChatRoom } from "./chat-room";
 import { NewChatDialogs } from "./new-chat-dialogs";
-import { voiceAttachmentsForMessages } from "./voice";
 
 export const metadata = { title: "Obrolan" };
 
@@ -45,11 +44,10 @@ function formatWIB(date: Date): {
 }
 
 function directLabel(
-  conversationId: string,
-  othersByConv: Map<string, string[]>,
+  peerUserIds: string[],
   nameById: Map<string, string>,
 ): string {
-  for (const uid of othersByConv.get(conversationId) ?? []) {
+  for (const uid of peerUserIds) {
     const name = nameById.get(uid);
     if (name) return name;
   }
@@ -80,31 +78,18 @@ export default async function ObrolanPage({
   await requireOrgRole(ids.userId, ids.orgId, "member");
   const [{ c: requestedId }, conversations, members] = await Promise.all([
     searchParams,
-    listConversations(ids.userId, ids.orgId),
+    listConversationsWithPeers(ids.userId, ids.orgId),
     listMembers(ids.userId, ids.orgId),
   ]);
   const nameById = new Map(
     members.map((m) => [m.user.id, m.user.name ?? m.user.email]),
-  );
-  const directIds = new Set(
-    conversations.filter((c) => c.kind === "direct").map((c) => c.id),
-  );
-  const othersByConv = new Map<string, string[]>();
-  await Promise.all(
-    [...directIds].map(async (convId) => {
-      const ms = await listConvMembers(ids.userId, ids.orgId, convId);
-      othersByConv.set(
-        convId,
-        ms.map((m) => m.userId).filter((u) => u !== ids.userId),
-      );
-    }),
   );
   const active =
     conversations.find((c) => c.id === requestedId) ?? conversations[0] ?? null;
   const activeTitle = active
     ? active.kind === "group"
       ? (active.name ?? "Grup")
-      : directLabel(active.id, othersByConv, nameById)
+      : directLabel(active.peerUserIds, nameById)
     : null;
   const activeSubtitle = active
     ? active.kind === "group"
@@ -116,7 +101,7 @@ export default async function ObrolanPage({
     ? await listMessages(ids.userId, ids.orgId, active.id)
     : [];
   const voiceByMessage = active
-    ? await voiceAttachmentsForMessages(
+    ? await listVoiceAttachments(
         ids.userId,
         ids.orgId,
         active.id,
@@ -161,7 +146,7 @@ export default async function ObrolanPage({
               const label =
                 c.kind === "group"
                   ? (c.name ?? "Grup")
-                  : directLabel(c.id, othersByConv, nameById);
+                  : directLabel(c.peerUserIds, nameById);
               const isSelected = active?.id === c.id;
               return (
                 <Link

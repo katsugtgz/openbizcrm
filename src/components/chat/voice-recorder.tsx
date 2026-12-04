@@ -2,7 +2,7 @@
 
 import { Mic, Square, Trash2, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { formatVoiceDuration } from "./voice-format";
+import { formatVoiceDuration } from "@/lib/chat/voice-format";
 import { useVoiceRecorder } from "./use-voice-recorder";
 
 /** Baris kontrol saat merekam: pil durasi + berhenti + batal. */

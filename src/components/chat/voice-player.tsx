@@ -1,6 +1,6 @@
 "use client";
 
-import { formatVoiceDuration } from "./voice-format";
+import { formatVoiceDuration } from "@/lib/chat/voice-format";
 
 /**
  * Pemutar voice note: elemen <audio> bawaan browser (tanpa dep) +

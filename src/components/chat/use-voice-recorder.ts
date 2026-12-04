@@ -10,7 +10,7 @@ import {
   clampVoiceDuration,
   newVoiceClientMsgId,
   voiceFileExtension,
-} from "./voice-format";
+} from "@/lib/chat/voice-format";
 
 type RecorderState = "idle" | "recording" | "preview" | "sending";
 
