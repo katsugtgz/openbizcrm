@@ -3,7 +3,7 @@ import { ShieldAlert } from "lucide-react";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { OrgScopeError, requireOrgRole } from "@/lib/org-scope";
-import { requireSession } from "@/lib/whatsapp/service";
+import { isWorkerHeartbeatFresh, requireSession } from "@/lib/whatsapp/service";
 import { PageHeader } from "@/components/page-header";
 import { EmptyState } from "@/components/empty-state";
 import { Card, CardContent } from "@/components/ui/card";
@@ -51,12 +51,29 @@ export default async function WhatsappPage() {
   }
 
   const row = await requireSession(ids.orgId);
-  const workerConfigured = Boolean(
-    process.env.WA_AUTH_DIR?.trim() && process.env.WORKER_USER_ID?.trim(),
-  );
-  const workerHint = workerConfigured
-    ? "Worker WhatsApp terkonfigurasi. Klik Mulai Pairing QR lalu pindai QR dari aplikasi WhatsApp."
-    : "Worker WhatsApp (WA_AUTH_DIR / WORKER_USER_ID) belum dikonfigurasi di server ini. Jalankan worker `bun run wa:worker` di host persisten untuk memunculkan QR pairing.";
+  const hasRecentHeartbeat = isWorkerHeartbeatFresh(row.workerHeartbeatAt);
+  const configuredOrgs = (
+    process.env.WORKER_ORG_IDS ??
+    process.env.WORKER_ORG_ID ??
+    ""
+  )
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const orgMatchesLocalWorker =
+    configuredOrgs.length === 0 || configuredOrgs.includes(ids.orgId);
+  const workerConfigured =
+    hasRecentHeartbeat ||
+    Boolean(
+      process.env.WA_AUTH_DIR?.trim() &&
+      process.env.WORKER_USER_ID?.trim() &&
+      orgMatchesLocalWorker,
+    );
+  const workerHint = hasRecentHeartbeat
+    ? "Worker WhatsApp aktif dan terhubung ke database. Klik Mulai Pairing QR lalu pindai QR dari aplikasi WhatsApp."
+    : workerConfigured
+      ? "Worker WhatsApp terkonfigurasi. Klik Mulai Pairing QR lalu pindai QR dari aplikasi WhatsApp."
+      : "Worker WhatsApp belum terdeteksi aktif untuk organisasi ini. Jalankan worker `bun run wa:worker` di host persisten untuk memunculkan QR pairing.";
 
   return (
     <div className="flex flex-col gap-6">
@@ -66,6 +83,7 @@ export default async function WhatsappPage() {
         description="Tautkan nomor WhatsApp organisasi melalui QR pairing dan pantau status antrean outbox."
       />
       <WaSessionPanel
+        key={ids.orgId}
         initialSession={{
           status: row.status,
           qrCode: row.qrCode,

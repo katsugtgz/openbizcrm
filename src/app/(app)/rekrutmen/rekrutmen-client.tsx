@@ -383,7 +383,9 @@ export function CandidatePipelineActions({
                 </DialogDescription>
               </DialogHeader>
               <div className="space-y-1.5">
-                <Label htmlFor={`int-${candidateId}`}>Waktu Wawancara</Label>
+                <Label htmlFor={`int-${candidateId}`}>
+                  Waktu Wawancara (WIB)
+                </Label>
                 <Input
                   id={`int-${candidateId}`}
                   name="interviewAt"

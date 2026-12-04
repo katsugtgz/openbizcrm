@@ -1,3 +1,4 @@
+import { isUuid } from "@/app/api/_lib/guards";
 import { getFormBySlug } from "@/lib/review/service";
 import {
   checkPublicThrottle,
@@ -18,14 +19,13 @@ export default async function PublicFormPage({
   searchParams,
 }: {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ a?: string }>;
+  searchParams: Promise<{ a?: string | string[] }>;
 }) {
   const { slug } = await params;
   const { a: publicToken } = await searchParams;
-  // Tanpa token tak ada DB yang disentuh — jangan bakar budget throttle
-  // (cubic pr10 r2: tokenless flood bisa menghabiskan backstop global dan
-  // memblokir penilai sah). Throttle hanya untuk request ber-token.
-  if (!publicToken) {
+  // Tanpa token (atau token bukan UUID tunggal) tak ada DB yang disentuh —
+  // jangan bakar budget throttle atau polusi globalBackstopBuckets (M38).
+  if (typeof publicToken !== "string" || !isUuid(publicToken)) {
     return (
       <main className="mx-auto max-w-xl space-y-6 px-4 py-10">
         <p className="text-sm text-muted-foreground">

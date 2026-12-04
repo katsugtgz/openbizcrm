@@ -17,11 +17,29 @@ describe("jitsi config (pure)", () => {
     ).toEqual({ configured: false });
   });
 
-  it("normalizes bare domain and strips trailing slashes", () => {
+  it("M18: falls back to NEXT_PUBLIC_JITSI_DOMAIN when JITSI_DOMAIN is blank", () => {
+    expect(
+      resolveJitsiConfig({
+        JITSI_DOMAIN: "",
+        NEXT_PUBLIC_JITSI_DOMAIN: "meet.contoh.id",
+      }),
+    ).toEqual({
+      configured: true,
+      domain: "meet.contoh.id",
+      baseUrl: "https://meet.contoh.id",
+    });
+  });
+
+  it("normalizes bare domain, host:port (L7), and strips trailing slashes", () => {
     expect(resolveJitsiConfig({ JITSI_DOMAIN: "meet.jit.si/" })).toEqual({
       configured: true,
       domain: "meet.jit.si",
       baseUrl: "https://meet.jit.si",
+    });
+    expect(resolveJitsiConfig({ JITSI_DOMAIN: "jitsi.local:8443" })).toEqual({
+      configured: true,
+      domain: "jitsi.local:8443",
+      baseUrl: "https://jitsi.local:8443",
     });
     expect(
       resolveJitsiConfig({
@@ -34,7 +52,7 @@ describe("jitsi config (pure)", () => {
     });
   });
 
-  it("rejects insecure http in production and dangerous/invalid values", () => {
+  it("rejects insecure http in production and dangerous/invalid values (L7)", () => {
     expect(
       resolveJitsiConfig({
         JITSI_DOMAIN: "http://jitsi.contoh.id",
@@ -52,10 +70,17 @@ describe("jitsi config (pure)", () => {
       baseUrl: "http://localhost:8443",
     });
     expect(resolveJitsiConfig({ JITSI_DOMAIN: "javascript:alert(1)" })).toEqual(
-      {
-        configured: false,
-      },
+      { configured: false },
     );
+    expect(resolveJitsiConfig({ JITSI_DOMAIN: "//evil.com" })).toEqual({
+      configured: false,
+    });
+    expect(resolveJitsiConfig({ JITSI_DOMAIN: "https://." })).toEqual({
+      configured: false,
+    });
+    expect(resolveJitsiConfig({ JITSI_DOMAIN: "https://.evil.com" })).toEqual({
+      configured: false,
+    });
     expect(resolveJitsiConfig({ JITSI_DOMAIN: "bad domain" })).toEqual({
       configured: false,
     });
@@ -64,15 +89,20 @@ describe("jitsi config (pure)", () => {
     ).toEqual({ configured: false });
   });
 
-  it("builds deterministic URL-safe room names and meeting URLs", () => {
+  it("M15: builds high-entropy unguessable room names that rotate with meetingToken", () => {
     const orgId = "11111111-aaaa-4111-8111-111111111111";
     const convId = "22222222-bbbb-4222-8222-222222222222";
-    const room = buildJitsiRoomName(orgId, convId);
-    expect(room).toBe("openbizcrm-11111111-22222222");
-    expect(buildJitsiRoomName(orgId, convId)).toBe(room);
+    const room1 = buildJitsiRoomName(orgId, convId, "token-v1");
+    const room2 = buildJitsiRoomName(orgId, convId, "token-v2");
+
+    expect(room1).toMatch(/^openbizcrm-[0-9a-f]{32}$/);
+    expect(room1).not.toContain("11111111");
+    expect(room1).not.toContain("22222222");
+    expect(buildJitsiRoomName(orgId, convId, "token-v1")).toBe(room1);
+    expect(room2).not.toBe(room1);
 
     expect(
-      buildJitsiMeetingUrl({ configured: false }, orgId, convId),
+      buildJitsiMeetingUrl({ configured: false }, orgId, convId, "token-v1"),
     ).toBeNull();
     expect(
       buildJitsiMeetingUrl(
@@ -83,24 +113,31 @@ describe("jitsi config (pure)", () => {
         },
         orgId,
         convId,
+        "token-v1",
       ),
-    ).toBe("https://meet.jit.si/openbizcrm-11111111-22222222");
+    ).toBe(`https://meet.jit.si/${room1}`);
   });
 
   it("resolveJitsiClientConfig returns serializable config for client components", () => {
     const orgId = "org-12345678";
     const convId = "conv-abcdef12";
-    expect(resolveJitsiClientConfig(orgId, convId, {})).toEqual({
+    const expectedRoom = buildJitsiRoomName(orgId, convId, "tok-1", {});
+    expect(resolveJitsiClientConfig(orgId, convId, {}, "tok-1")).toEqual({
       configured: false,
       meetingUrl: null,
-      roomName: "openbizcrm-org12345-convabcd",
+      roomName: expectedRoom,
     });
     expect(
-      resolveJitsiClientConfig(orgId, convId, { JITSI_DOMAIN: "meet.jit.si" }),
+      resolveJitsiClientConfig(
+        orgId,
+        convId,
+        { JITSI_DOMAIN: "meet.jit.si" },
+        "tok-1",
+      ),
     ).toEqual({
       configured: true,
-      meetingUrl: "https://meet.jit.si/openbizcrm-org12345-convabcd",
-      roomName: "openbizcrm-org12345-convabcd",
+      meetingUrl: `https://meet.jit.si/${expectedRoom}`,
+      roomName: expectedRoom,
     });
   });
 });

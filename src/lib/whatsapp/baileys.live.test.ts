@@ -59,6 +59,7 @@ vi.mock("./service", () => ({
         lastError: null,
         sentAt: null,
         claimedAt: null,
+        claimToken: null,
         dedupeKey: null,
         createdAt: new Date(),
       };
@@ -250,7 +251,15 @@ describe("baileys live WebSocketServer integration", () => {
     });
   });
 
+  const activeSessions: Array<{ stop: () => Promise<void> }> = [];
+
   afterEach(async () => {
+    // L9: Always stop any created Baileys sessions even if a test fails mid-way,
+    // preventing leaked WebSocket reconnect loops.
+    while (activeSessions.length > 0) {
+      const s = activeSessions.pop()!;
+      await s.stop().catch(() => {});
+    }
     vi.restoreAllMocks();
     for (const c of serverClients) {
       c.terminate();
@@ -270,6 +279,7 @@ describe("baileys live WebSocketServer integration", () => {
       reconnectBaseMs: 50,
       reconnectMaxMs: 100,
     });
+    activeSessions.push(session);
 
     await waitFor(() => serverClients.length === 1);
     const peer = serverClients[0]!;
@@ -349,6 +359,7 @@ describe("baileys live WebSocketServer integration", () => {
       reconnectBaseMs: 30,
       reconnectMaxMs: 60,
     });
+    activeSessions.push(session);
 
     await waitFor(() => serverClients.length === 1);
     serverClients[0]!.send(
@@ -384,6 +395,37 @@ describe("baileys live WebSocketServer integration", () => {
     await session.stop();
   });
 
+  it("H12: startPaused menahan pembuatan socket saat restart sampai resume() dipanggil", async () => {
+    const session = await createBaileysSession({
+      orgId: "org-live-paused",
+      userId: "worker-u1",
+      authDir: ".wa-auth-test",
+      createSocket: createLiveWsSocketFactory(`ws://127.0.0.1:${serverPort}`),
+      reconnectBaseMs: 30,
+      reconnectMaxMs: 60,
+      startPaused: true,
+    });
+    activeSessions.push(session);
+
+    await new Promise((r) => setTimeout(r, 80));
+    expect(serverClients.length).toBe(0);
+    expect(session.isConnected()).toBe(false);
+
+    await session.resume();
+    await waitFor(() => serverClients.length === 1);
+    serverClients[0]!.send(
+      JSON.stringify({
+        type: "connection.update",
+        userId: "6281234567890:1@s.whatsapp.net",
+        update: { connection: "open" },
+      }),
+    );
+    await waitFor(() => session.isConnected());
+
+    await session.pause();
+    expect(session.isConnected()).toBe(false);
+  });
+
   const itRealWa = process.env.RUN_WA_LIVE_TEST === "1" ? it : it.skip;
   itRealWa(
     "smoke test socket Baileys nyata (opt-in RUN_WA_LIVE_TEST=1)",
@@ -395,7 +437,19 @@ describe("baileys live WebSocketServer integration", () => {
         throw new Error("Set WA_AUTH_DIR, WORKER_ORG_ID, dan WORKER_USER_ID.");
       }
       const session = await createBaileysSession({ authDir, orgId, userId });
+      activeSessions.push(session);
+      // L9: Assert the live Baileys socket actually reaches QR or connected state.
+      await waitFor(
+        () =>
+          session.isConnected() ||
+          state.status === "qr" ||
+          state.status === "connecting" ||
+          state.status === "connected",
+        15_000,
+      );
+      expect(["qr", "connecting", "connected"]).toContain(state.status);
       await session.stop();
+      expect(session.isConnected()).toBe(false);
     },
   );
 });

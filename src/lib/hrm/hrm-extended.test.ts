@@ -25,15 +25,19 @@ import {
 import {
   assertOnboardReady,
   canAdvanceCandidate,
+  parseInterviewAt,
   RECRUITMENT_STAGE_TRANSITIONS,
   validateCandidateInput,
 } from "./recruitment-service";
 import {
   assertWithdrawBalance,
   computeMonthlyInstallment,
+  computeNextLoanInstallment,
+  computeRemainingLoanPrincipal,
   computeSavingsBalance,
   nextLoanStateAfterInstallment,
 } from "./savings-loans-service";
+import { validateOptionalIsoDate } from "@/lib/repos/hrm-repo";
 import { ValidationError } from "@/lib/safe-redirect-error";
 import { MoneyError } from "@/lib/money";
 
@@ -67,6 +71,30 @@ describe("shifts pure validation", () => {
     expect(validateIsoDate("2026-10-18")).toBe("2026-10-18");
     expect(() => validateIsoDate("2026-02-30")).toThrow(ValidationError);
     expect(() => validateIsoDate("18-10-2026")).toThrow(ValidationError);
+    // L17: reject year 0000 and out-of-range years
+    expect(() => validateIsoDate("0000-01-01")).toThrow(ValidationError);
+    expect(() => validateIsoDate("1899-12-31")).toThrow(ValidationError);
+    expect(() => validateIsoDate("2101-01-01")).toThrow(ValidationError);
+  });
+
+  it("M47: validates employee hireDate strictly (blocks PG infinity / invalid calendar)", () => {
+    expect(validateOptionalIsoDate(null, "Tanggal masuk")).toBeNull();
+    expect(validateOptionalIsoDate("", "Tanggal masuk")).toBeNull();
+    expect(validateOptionalIsoDate("2026-06-15", "Tanggal masuk")).toBe(
+      "2026-06-15",
+    );
+    expect(() => validateOptionalIsoDate("infinity", "Tanggal masuk")).toThrow(
+      ValidationError,
+    );
+    expect(() => validateOptionalIsoDate("-infinity", "Tanggal masuk")).toThrow(
+      ValidationError,
+    );
+    expect(() =>
+      validateOptionalIsoDate("0000-01-01", "Tanggal masuk"),
+    ).toThrow(ValidationError);
+    expect(() =>
+      validateOptionalIsoDate("2026-02-30", "Tanggal masuk"),
+    ).toThrow(ValidationError);
   });
 });
 
@@ -270,13 +298,24 @@ describe("recruitment pure pipeline transitions", () => {
       validateCandidateInput({ name: "Dewi", email: "not-an-email" }),
     ).toThrow(ValidationError);
   });
+
+  it("M35: parses naive datetime-local interviewAt as WIB (+07:00), preserves explicit offsets", () => {
+    const naive = parseInterviewAt("2026-12-10T10:00");
+    expect(naive.toISOString()).toBe("2026-12-10T03:00:00.000Z");
+    const withSec = parseInterviewAt("2026-12-10T14:30:00");
+    expect(withSec.toISOString()).toBe("2026-12-10T07:30:00.000Z");
+    const explicit = parseInterviewAt("2026-12-10T10:00:00Z");
+    expect(explicit.toISOString()).toBe("2026-12-10T10:00:00.000Z");
+    expect(() => parseInterviewAt("not-a-date")).toThrow(ValidationError);
+  });
 });
 
 describe("savings & loans pure calculations", () => {
-  it("computes integer ceiling monthly installment and guards bounds", () => {
+  it("computes integer ceiling monthly installment and guards bounds (M32)", () => {
     expect(computeMonthlyInstallment(10_000_000, 10)).toBe(1_000_000);
     expect(computeMonthlyInstallment(1_000_000, 3)).toBe(333_334);
     expect(() => computeMonthlyInstallment(0, 12)).toThrow(ValidationError);
+    expect(() => computeMonthlyInstallment(5, 12)).toThrow(ValidationError);
     expect(() => computeMonthlyInstallment(1_000_000, 0)).toThrow(
       ValidationError,
     );
@@ -286,6 +325,16 @@ describe("savings & loans pure calculations", () => {
     expect(() => computeMonthlyInstallment(1_000_000.5, 10)).toThrow(
       MoneyError,
     );
+
+    // M32: Final installment clamps to exact remaining principal (no overcharge)
+    const monthly = computeMonthlyInstallment(1_000_000, 3); // 333_334
+    const p1 = computeNextLoanInstallment(1_000_000, monthly, 0, 3);
+    const p2 = computeNextLoanInstallment(1_000_000, monthly, 1, 3);
+    const p3 = computeNextLoanInstallment(1_000_000, monthly, 2, 3);
+    expect([p1, p2, p3]).toEqual([333_334, 333_334, 333_332]);
+    expect(p1 + p2 + p3).toBe(1_000_000);
+    expect(computeRemainingLoanPrincipal(1_000_000, monthly, 2)).toBe(333_332);
+    expect(computeRemainingLoanPrincipal(1_000_000, monthly, 3)).toBe(0);
   });
 
   it("enforces withdraw balance and computes ledger sum", () => {

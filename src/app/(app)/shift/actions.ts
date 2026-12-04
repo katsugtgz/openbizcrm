@@ -4,7 +4,12 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
-import { assignShift, createValidatedShift } from "@/lib/hrm/shifts-service";
+import {
+  assignShift,
+  createValidatedShift,
+  deleteShiftAssignment,
+  updateShiftAssignment,
+} from "@/lib/hrm/shifts-service";
 import { safeActionError, ValidationError } from "@/lib/safe-redirect-error";
 
 export interface ActionResult {
@@ -60,6 +65,46 @@ export async function assignShiftAction(
     return {
       ok: false,
       error: safeActionError(error, "Gagal menetapkan shift karyawan."),
+    };
+  }
+}
+
+export async function updateShiftAssignmentAction(
+  formData: FormData,
+): Promise<ActionResult> {
+  try {
+    const { userId, orgId } = await requireSession();
+    const assignmentId = String(formData.get("assignmentId") ?? "").trim();
+    const shiftId = String(formData.get("shiftId") ?? "");
+    const branchId = String(formData.get("branchId") ?? "").trim() || null;
+    const effectiveDate = String(formData.get("effectiveDate") ?? "");
+    await updateShiftAssignment(userId, orgId, assignmentId, {
+      shiftId,
+      branchId,
+      effectiveDate,
+    });
+    revalidatePath("/shift");
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      error: safeActionError(error, "Gagal memperbarui jadwal shift."),
+    };
+  }
+}
+
+export async function deleteShiftAssignmentAction(
+  assignmentId: string,
+): Promise<ActionResult> {
+  try {
+    const { userId, orgId } = await requireSession();
+    await deleteShiftAssignment(userId, orgId, assignmentId);
+    revalidatePath("/shift");
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      error: safeActionError(error, "Gagal menghapus jadwal shift."),
     };
   }
 }

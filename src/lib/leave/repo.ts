@@ -4,7 +4,7 @@
  * for leave requests and balances. Approval state lives in approval_requests
  * (via approval store) — leaveRequests.approvalId points at that row.
  */
-import { and, desc, eq, gte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, lte, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   approvalRequests,
@@ -12,6 +12,7 @@ import {
   leaveBalances,
   leaveRequests,
 } from "@/db/schema";
+import { pgErrorParts } from "@/lib/db-errors";
 import { requireOrgRole } from "@/lib/org-scope";
 import { currentState, type ApprovalRequest } from "@/lib/approval";
 import { ValidationError } from "@/lib/safe-redirect-error";
@@ -136,19 +137,52 @@ export async function createLeave(
   },
 ): Promise<LeaveRow> {
   await requireOrgRole(actorId, orgId, "member");
-  const [row] = await db
-    .insert(leaveRequests)
-    .values({
-      orgId,
-      employeeId: input.employeeId,
-      type: input.type,
-      startDate: input.startDate,
-      endDate: input.endDate,
-      reason: input.reason ?? null,
-      approvalId: input.approvalId,
-    })
-    .returning();
-  return row;
+  return db.transaction(async (tx) => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext(${`leave:${orgId}:${input.employeeId}`}))`,
+    );
+    const overlapping = await tx
+      .select({ id: leaveRequests.id })
+      .from(leaveRequests)
+      .where(
+        and(
+          eq(leaveRequests.orgId, orgId),
+          eq(leaveRequests.employeeId, input.employeeId),
+          eq(leaveRequests.isActive, true),
+          lte(leaveRequests.startDate, input.endDate),
+          gte(leaveRequests.endDate, input.startDate),
+        ),
+      )
+      .limit(1);
+    if (overlapping.length > 0) {
+      throw new ValidationError(
+        "Tanggal cuti/izin bertumpang tindih dengan pengajuan lain yang masih aktif atau sudah disetujui.",
+      );
+    }
+    try {
+      const [row] = await tx
+        .insert(leaveRequests)
+        .values({
+          orgId,
+          employeeId: input.employeeId,
+          type: input.type,
+          startDate: input.startDate,
+          endDate: input.endDate,
+          reason: input.reason ?? null,
+          approvalId: input.approvalId,
+          isActive: true,
+        })
+        .returning();
+      return row;
+    } catch (err) {
+      if (pgErrorParts(err).code === "23P01") {
+        throw new ValidationError(
+          "Tanggal cuti/izin bertumpang tindih dengan pengajuan lain yang masih aktif atau sudah disetujui.",
+        );
+      }
+      throw err;
+    }
+  });
 }
 
 export async function getOrCreateBalance(

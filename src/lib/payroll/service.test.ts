@@ -70,6 +70,9 @@ vi.mock("@/db", () => {
           select: () => ({
             from: () => ({
               where: () => ({
+                orderBy: () => ({
+                  for: async () => fake.loans,
+                }),
                 for: async () => fake.loans,
               }),
             }),

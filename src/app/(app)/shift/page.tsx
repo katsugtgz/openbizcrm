@@ -28,7 +28,11 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { AssignShiftForm, CreateShiftDialog } from "./shift-client";
+import {
+  AssignShiftForm,
+  CreateShiftDialog,
+  ShiftAssignmentRowActions,
+} from "./shift-client";
 
 export const metadata = { title: "Shift Kerja" };
 export const instant = false;
@@ -49,6 +53,11 @@ async function ShiftSection({
     isAdmin ? listBranches(userId, orgId) : Promise.resolve([]),
   ]);
   const todayISO = jakartaDateISO(new Date());
+  const shiftOptions = shifts.map((s) => ({
+    id: s.id,
+    label: `${s.name} (${s.startTime}–${s.endTime})`,
+  }));
+  const branchOptions = branches.map((b) => ({ id: b.id, label: b.name }));
 
   return (
     <div className="flex flex-col gap-6">
@@ -160,6 +169,9 @@ async function ShiftSection({
                       Cabang
                     </TableHead>
                     <TableHead>Efektif</TableHead>
+                    {isAdmin && (
+                      <TableHead className="text-right">Aksi</TableHead>
+                    )}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -183,6 +195,19 @@ async function ShiftSection({
                       <TableCell className="tabular-nums">
                         {a.effectiveDate}
                       </TableCell>
+                      {isAdmin && (
+                        <TableCell className="text-right">
+                          <ShiftAssignmentRowActions
+                            assignmentId={a.id}
+                            employeeName={a.employeeName}
+                            currentShiftId={a.shiftId}
+                            currentBranchId={a.branchId}
+                            currentEffectiveDate={a.effectiveDate}
+                            shifts={shiftOptions}
+                            branches={branchOptions}
+                          />
+                        </TableCell>
+                      )}
                     </TableRow>
                   ))}
                 </TableBody>
@@ -206,11 +231,8 @@ async function ShiftSection({
                 id: e.id,
                 label: `${e.name} (${e.employeeNo})`,
               }))}
-              shifts={shifts.map((s) => ({
-                id: s.id,
-                label: `${s.name} (${s.startTime}–${s.endTime})`,
-              }))}
-              branches={branches.map((b) => ({ id: b.id, label: b.name }))}
+              shifts={shiftOptions}
+              branches={branchOptions}
               todayISO={todayISO}
             />
           </CardContent>

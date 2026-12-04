@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   approvalRequests,
@@ -12,6 +12,7 @@ import {
   OrgScopeError,
   requireOrgRole,
 } from "@/lib/org-scope";
+import { pgErrorParts } from "@/lib/db-errors";
 import { ValidationError } from "@/lib/safe-redirect-error";
 import { recordAudit } from "@/lib/repos/audit-repo";
 import {
@@ -43,6 +44,11 @@ function assertDate(value: string): string {
   const trimmed = value.trim();
   if (!ISO_DATE_RE.test(trimmed)) {
     throw new ValidationError("Tanggal harus berformat YYYY-MM-DD.");
+  }
+  const year = Number(trimmed.slice(0, 4));
+  // L17: Reject year 0000 / out-of-range years that trigger PG 22008.
+  if (year < 1900 || year > 2100) {
+    throw new ValidationError("Tahun tanggal harus antara 1900 dan 2100.");
   }
   const d = new Date(`${trimmed}T00:00:00Z`);
   if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== trimmed) {
@@ -148,6 +154,17 @@ export async function listRemoteRequests(
       .where(and(eq(employees.orgId, orgId), eq(employees.userId, userId)))
       .limit(1);
     ownEmployeeId = emp?.id ?? null;
+    // M26 & M28: Non-admins only view their own requests (no stale approver read),
+    // and push the filter into SQL before LIMIT so history is never hidden.
+    if (!ownEmployeeId) return [];
+  }
+
+  const conds = [
+    eq(leaveRequests.orgId, orgId),
+    inArray(leaveRequests.type, ["wfh", "wfa"]),
+  ];
+  if (!isAdmin && ownEmployeeId) {
+    conds.push(eq(leaveRequests.employeeId, ownEmployeeId));
   }
 
   const rows = await db
@@ -172,12 +189,7 @@ export async function listRemoteRequests(
         eq(approvalRequests.organizationId, orgId),
       ),
     )
-    .where(
-      and(
-        eq(leaveRequests.orgId, orgId),
-        inArray(leaveRequests.type, ["wfh", "wfa"]),
-      ),
-    )
+    .where(and(...conds))
     .orderBy(desc(leaveRequests.startDate), desc(leaveRequests.createdAt))
     .limit(limit);
 
@@ -186,13 +198,6 @@ export async function listRemoteRequests(
     const cs = r.state ? currentState(r.state) : null;
     const status = cs?.status ?? "pending";
     const currentApproverId = cs?.currentApproverId ?? null;
-    if (
-      !isAdmin &&
-      r.leave.employeeId !== ownEmployeeId &&
-      currentApproverId !== userId
-    ) {
-      continue;
-    }
     items.push({
       id: r.leave.id,
       orgId: r.leave.orgId,
@@ -229,9 +234,21 @@ export async function listActiveRemoteStaff(
   orgId: string,
   dateISO: string = jakartaDateISO(new Date()),
 ): Promise<ActiveRemoteStaffItem[]> {
-  await requireOrgRole(userId, orgId, "member");
+  const { role } = await requireOrgRole(userId, orgId, "member");
+  const isAdmin = hasRole(role, "admin");
   const targetDate = assertDate(dateISO);
 
+  let ownEmployeeId: string | null = null;
+  if (!isAdmin) {
+    const [own] = await db
+      .select({ id: employees.id })
+      .from(employees)
+      .where(and(eq(employees.orgId, orgId), eq(employees.userId, userId)))
+      .limit(1);
+    ownEmployeeId = own?.id ?? null;
+  }
+
+  // M31: Push date overlap, active flag, approved status, and LIMIT into SQL.
   const rows = await db
     .select({
       requestId: leaveRequests.id,
@@ -263,9 +280,14 @@ export async function listActiveRemoteStaff(
       and(
         eq(leaveRequests.orgId, orgId),
         inArray(leaveRequests.type, ["wfh", "wfa"]),
+        eq(leaveRequests.isActive, true),
+        lte(leaveRequests.startDate, targetDate),
+        gte(leaveRequests.endDate, targetDate),
+        sql`${approvalRequests.state}->>'status' = 'approved'`,
       ),
     )
-    .orderBy(employees.name);
+    .orderBy(employees.name)
+    .limit(500);
 
   const active: ActiveRemoteStaffItem[] = [];
   for (const r of rows) {
@@ -280,7 +302,8 @@ export async function listActiveRemoteStaff(
       mode: r.type === "wfa" ? "wfa" : "wfh",
       startDate: r.startDate,
       endDate: r.endDate,
-      reason: r.reason,
+      // M30: Redact private WFH/WFA reason & home location note for colleagues.
+      reason: isAdmin || r.employeeId === ownEmployeeId ? r.reason : null,
     });
   }
   return active;
@@ -316,6 +339,7 @@ export async function submitRemoteRequest(
       and(
         eq(orgMemberships.orgId, orgId),
         eq(orgMemberships.userId, input.approverId),
+        isNull(orgMemberships.revokedAt),
       ),
     )
     .limit(1);
@@ -324,6 +348,7 @@ export async function submitRemoteRequest(
   }
 
   let employeeId = input.employeeId?.trim();
+  let targetEmpUserId: string | null = null;
   if (employeeId) {
     if (!isUuid(employeeId)) {
       throw new ValidationError("ID karyawan tidak valid.");
@@ -342,6 +367,7 @@ export async function submitRemoteRequest(
         "Tidak dapat mengajukan WFH/WFA untuk karyawan lain.",
       );
     }
+    targetEmpUserId = emp.userId;
   } else {
     const [own] = await db
       .select({ id: employees.id })
@@ -354,6 +380,14 @@ export async function submitRemoteRequest(
       );
     }
     employeeId = own.id;
+    targetEmpUserId = userId;
+  }
+
+  // M25: Segregation of duties — the subject employee cannot also approve their own request.
+  if (targetEmpUserId && input.approverId === targetEmpUserId) {
+    throw new ValidationError(
+      "Karyawan yang diajukan tidak boleh menjadi approver untuk pengajuannya sendiri.",
+    );
   }
 
   return db.transaction(async (tx) => {
@@ -381,6 +415,8 @@ export async function submitRemoteRequest(
         and(
           eq(leaveRequests.orgId, orgId),
           eq(leaveRequests.employeeId, employeeId),
+          lte(leaveRequests.startDate, validated.endDate),
+          gte(leaveRequests.endDate, validated.startDate),
         ),
       );
 
@@ -409,18 +445,30 @@ export async function submitRemoteRequest(
     });
     const savedApproval = await saveApprovalRequestTx(tx, orgId, approvalReq);
 
-    const [created] = await tx
-      .insert(leaveRequests)
-      .values({
-        orgId,
-        employeeId,
-        type: validated.mode,
-        startDate: validated.startDate,
-        endDate: validated.endDate,
-        reason: validated.combinedReason,
-        approvalId: savedApproval.id,
-      })
-      .returning();
+    let created;
+    try {
+      const [inserted] = await tx
+        .insert(leaveRequests)
+        .values({
+          orgId,
+          employeeId,
+          type: validated.mode,
+          startDate: validated.startDate,
+          endDate: validated.endDate,
+          reason: validated.combinedReason,
+          approvalId: savedApproval.id,
+          isActive: true,
+        })
+        .returning();
+      created = inserted;
+    } catch (error) {
+      if (pgErrorParts(error).code === "23P01") {
+        throw new ValidationError(
+          "Tanggal bertabrakan dengan pengajuan cuti/WFH/WFA yang sudah ada.",
+        );
+      }
+      throw error;
+    }
 
     await recordAudit(
       {
@@ -450,12 +498,14 @@ export async function actRemoteRequest(
   decision: "approve" | "reject",
   note?: string,
 ): Promise<{ status: "approved" | "rejected" | "pending"; requestId: string }> {
-  await requireOrgRole(actorId, orgId, "member");
   if (!isUuid(leaveOrApprovalId)) {
     throw new ValidationError("ID pengajuan tidak valid.");
   }
 
   return db.transaction(async (tx) => {
+    // M26: Require active admin/owner role at approval time (blocks demoted ex-admins).
+    await requireOrgRole(actorId, orgId, "admin", tx);
+
     const [lr] = await tx
       .select()
       .from(leaveRequests)
@@ -472,6 +522,19 @@ export async function actRemoteRequest(
       throw new NotFoundError("Pengajuan WFH/WFA tidak ditemukan.");
     }
 
+    // M25 defense-in-depth: block self-approval even if employee.userId was
+    // linked after submission or existed in a legacy pending row.
+    const [subjectEmp] = await tx
+      .select({ userId: employees.userId })
+      .from(employees)
+      .where(and(eq(employees.id, lr.employeeId), eq(employees.orgId, orgId)))
+      .limit(1);
+    if (subjectEmp?.userId && subjectEmp.userId === actorId) {
+      throw new ValidationError(
+        "Karyawan tidak boleh menyetujui atau menolak pengajuannya sendiri.",
+      );
+    }
+
     const { state: stored } = await getApprovalRequestByRowIdForUpdate(
       tx,
       orgId,
@@ -485,6 +548,16 @@ export async function actRemoteRequest(
     await saveApprovalRequestTx(tx, orgId, next);
 
     const cs = currentState(next);
+    // M12: Release exclusion-constraint slot on rejection.
+    if (cs.status === "rejected") {
+      await tx
+        .update(leaveRequests)
+        .set({ isActive: false })
+        .where(
+          and(eq(leaveRequests.id, lr.id), eq(leaveRequests.orgId, orgId)),
+        );
+    }
+
     await recordAudit(
       {
         orgId,

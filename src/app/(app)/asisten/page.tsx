@@ -53,6 +53,7 @@ export default async function AsistenPage() {
         description="Asisten bisnis interaktif dan ringkasan rapat otomatis lengkap dengan ekspor PDF."
       />
       <AiAssistantPanel
+        key={ids.orgId}
         aiConfigured={aiConfigured}
         monthSummary={monthSummary}
         initialRecaps={recaps.map((r) => ({

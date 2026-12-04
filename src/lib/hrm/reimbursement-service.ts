@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import {
   approvalRequests,
@@ -87,6 +87,13 @@ export function validateReimbursementInput(input: {
       "Tanggal pengeluaran harus berformat YYYY-MM-DD.",
     );
   }
+  const year = Number(expenseDate.slice(0, 4));
+  // L17: Reject year 0000 / out-of-range years that trigger PG 22008.
+  if (year < 1900 || year > 2100) {
+    throw new ValidationError(
+      "Tahun tanggal pengeluaran harus antara 1900 dan 2100.",
+    );
+  }
   const d = new Date(`${expenseDate}T00:00:00Z`);
   if (
     Number.isNaN(d.getTime()) ||
@@ -147,6 +154,13 @@ export async function listReimbursements(
       .where(and(eq(employees.orgId, orgId), eq(employees.userId, userId)))
       .limit(1);
     ownEmployeeId = own?.id ?? null;
+    // M26 & M28: Non-admins only view their own claims; push into SQL WHERE before LIMIT.
+    if (!ownEmployeeId) return [];
+  }
+
+  const conds = [eq(reimbursements.orgId, orgId)];
+  if (!isAdmin && ownEmployeeId) {
+    conds.push(eq(reimbursements.employeeId, ownEmployeeId));
   }
 
   const rows = await db
@@ -171,7 +185,7 @@ export async function listReimbursements(
         eq(approvalRequests.organizationId, orgId),
       ),
     )
-    .where(eq(reimbursements.orgId, orgId))
+    .where(and(...conds))
     .orderBy(desc(reimbursements.createdAt))
     .limit(limit);
 
@@ -180,13 +194,6 @@ export async function listReimbursements(
     const cs = r.state ? currentState(r.state) : null;
     const approvalStatus = cs?.status ?? "pending";
     const currentApproverId = cs?.currentApproverId ?? null;
-    if (
-      !isAdmin &&
-      r.row.employeeId !== ownEmployeeId &&
-      currentApproverId !== userId
-    ) {
-      continue;
-    }
     items.push({
       id: r.row.id,
       orgId: r.row.orgId,
@@ -239,6 +246,7 @@ export async function submitReimbursement(
       and(
         eq(orgMemberships.orgId, orgId),
         eq(orgMemberships.userId, input.approverId),
+        isNull(orgMemberships.revokedAt),
       ),
     )
     .limit(1);
@@ -247,6 +255,7 @@ export async function submitReimbursement(
   }
 
   let employeeId = input.employeeId?.trim();
+  let targetEmpUserId: string | null = null;
   if (employeeId) {
     if (!isUuid(employeeId)) {
       throw new ValidationError("ID karyawan tidak valid.");
@@ -265,6 +274,7 @@ export async function submitReimbursement(
         "Tidak dapat mengajukan klaim untuk karyawan lain.",
       );
     }
+    targetEmpUserId = emp.userId;
   } else {
     const [own] = await db
       .select({ id: employees.id })
@@ -277,6 +287,14 @@ export async function submitReimbursement(
       );
     }
     employeeId = own.id;
+    targetEmpUserId = userId;
+  }
+
+  // M25: Segregation of duties — subject employee cannot approve their own claim.
+  if (targetEmpUserId && input.approverId === targetEmpUserId) {
+    throw new ValidationError(
+      "Karyawan yang diajukan tidak boleh menjadi approver untuk klaimnya sendiri.",
+    );
   }
 
   return db.transaction(async (tx) => {
@@ -329,12 +347,14 @@ export async function actReimbursementApproval(
   action: "approve" | "reject",
   note?: string,
 ): Promise<{ status: "approved" | "rejected" | "pending"; id: string }> {
-  await requireOrgRole(actorId, orgId, "member");
   if (!isUuid(id)) {
     throw new ValidationError("ID pengajuan tidak valid.");
   }
 
   return db.transaction(async (tx) => {
+    // M26: Require active admin/owner role at approval time (blocks demoted ex-admins).
+    await requireOrgRole(actorId, orgId, "admin", tx);
+
     const [row] = await tx
       .select()
       .from(reimbursements)
@@ -344,6 +364,18 @@ export async function actReimbursementApproval(
     if (!row || !row.approvalId) {
       throw new NotFoundError(
         "Pengajuan reimbursement/kas bon tidak ditemukan.",
+      );
+    }
+
+    // M25 defense-in-depth: block self-approval at decision time too.
+    const [subjectEmp] = await tx
+      .select({ userId: employees.userId })
+      .from(employees)
+      .where(and(eq(employees.id, row.employeeId), eq(employees.orgId, orgId)))
+      .limit(1);
+    if (subjectEmp?.userId && subjectEmp.userId === actorId) {
+      throw new ValidationError(
+        "Karyawan tidak boleh menyetujui atau menolak klaimnya sendiri.",
       );
     }
 

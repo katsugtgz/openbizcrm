@@ -28,6 +28,7 @@ import {
 export interface OptionItem {
   id: string;
   label: string;
+  userId?: string | null;
 }
 
 export function SubmitReimbursementDialog({
@@ -44,6 +45,16 @@ export function SubmitReimbursementDialog({
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [pending, startTransition] = useTransition();
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState("");
+  const targetUserId = selectedEmployeeId
+    ? (employees.find((e) => e.id === selectedEmployeeId)?.userId ?? null)
+    : null;
+  // M25: Exclude the subject employee's userId from approver options.
+  const filteredApprovers = approvers.filter((a) => a.id !== targetUserId);
+  const [approverId, setApproverId] = useState(filteredApprovers[0]?.id ?? "");
+  const effectiveApproverId = filteredApprovers.some((a) => a.id === approverId)
+    ? approverId
+    : (filteredApprovers[0]?.id ?? "");
 
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -56,6 +67,7 @@ export function SubmitReimbursementDialog({
         return;
       }
       form.reset();
+      setSelectedEmployeeId("");
       setOpen(false);
       toast.success("Pengajuan reimbursement/kas bon terkirim.");
       router.refresh();
@@ -108,7 +120,12 @@ export function SubmitReimbursementDialog({
               <Label htmlFor="reimb-emp">
                 Karyawan (opsional — kosongkan untuk diri sendiri)
               </Label>
-              <NativeSelect id="reimb-emp" name="employeeId" defaultValue="">
+              <NativeSelect
+                id="reimb-emp"
+                name="employeeId"
+                value={selectedEmployeeId}
+                onChange={(e) => setSelectedEmployeeId(e.target.value)}
+              >
                 <option value="">Akun saya sendiri</option>
                 {employees.map((e) => (
                   <option key={e.id} value={e.id}>
@@ -147,12 +164,13 @@ export function SubmitReimbursementDialog({
                 id="reimb-approver"
                 name="approverId"
                 required
-                defaultValue={approvers[0]?.id ?? ""}
+                value={effectiveApproverId}
+                onChange={(e) => setApproverId(e.target.value)}
               >
-                {approvers.length === 0 ? (
+                {filteredApprovers.length === 0 ? (
                   <option value="">Tidak ada approver</option>
                 ) : (
-                  approvers.map((a) => (
+                  filteredApprovers.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.label}
                     </option>
@@ -179,7 +197,10 @@ export function SubmitReimbursementDialog({
             >
               Batal
             </Button>
-            <Button type="submit" disabled={pending || approvers.length === 0}>
+            <Button
+              type="submit"
+              disabled={pending || filteredApprovers.length === 0}
+            >
               {pending ? "Mengirim…" : "Kirim Pengajuan"}
             </Button>
           </DialogFooter>

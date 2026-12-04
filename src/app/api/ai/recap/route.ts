@@ -10,11 +10,15 @@ import { ValidationError } from "@/lib/safe-redirect-error";
 import {
   checkRateLimit,
   isAllowedOrigin,
+  PayloadTooLargeError,
+  readJsonWithLimit,
   toDomainErrorResponse,
 } from "@/app/api/_lib/guards";
 
 const RECAP_RATE_LIMIT = 10;
 const RECAP_RATE_WINDOW_MS = 60_000;
+// H15: Bound JSON payload before parsing (50k chars UTF-8 up to 4 bytes/char + framing <= 256 KB).
+const MAX_RECAP_BODY_BYTES = 256 * 1024;
 
 export async function GET() {
   const user = await session.getSession();
@@ -81,17 +85,23 @@ export async function POST(request: Request) {
   let transcript = "";
   let audioDurationSec: number | undefined;
   try {
-    const body = (await request.json()) as {
+    const body = await readJsonWithLimit<{
       title?: unknown;
       transcript?: unknown;
       audioDurationSec?: unknown;
-    };
-    title = typeof body.title === "string" ? body.title : "";
-    transcript = typeof body.transcript === "string" ? body.transcript : "";
-    if (typeof body.audioDurationSec === "number") {
+    }>(request, MAX_RECAP_BODY_BYTES);
+    title = typeof body?.title === "string" ? body.title : "";
+    transcript = typeof body?.transcript === "string" ? body.transcript : "";
+    if (typeof body?.audioDurationSec === "number") {
       audioDurationSec = body.audioDurationSec;
     }
-  } catch {
+  } catch (e) {
+    if (e instanceof PayloadTooLargeError) {
+      return Response.json(
+        { error: "Ukuran payload transkrip melebihi batas maksimum." },
+        { status: 413 },
+      );
+    }
     return Response.json({ error: "Body JSON tidak valid." }, { status: 400 });
   }
 

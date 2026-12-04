@@ -114,10 +114,33 @@ export interface JobPostingItem {
   createdAt: Date;
 }
 
+export function parseInterviewAt(input: Date | string): Date {
+  if (input instanceof Date) {
+    if (Number.isNaN(input.getTime())) {
+      throw new ValidationError("Jadwal wawancara tidak valid.");
+    }
+    return input;
+  }
+  const trimmed = input.trim();
+  // M35: Interpret naive HTML datetime-local values ("YYYY-MM-DDTHH:mm") as WIB (+07:00)
+  // rather than UTC so UI-scheduled interviews are not shifted by +7 hours.
+  const normalized =
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?$/.test(trimmed)
+      ? `${trimmed}+07:00`
+      : trimmed;
+  const parsed = new Date(normalized);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new ValidationError("Jadwal wawancara tidak valid.");
+  }
+  return parsed;
+}
+
 export async function listJobPostings(
   orgId: string,
+  opts?: { limit?: number },
 ): Promise<JobPostingItem[]> {
   assertInternalId("orgId", orgId);
+  const limit = Math.min(Math.max(opts?.limit ?? 500, 1), 1000);
   return db
     .select({
       id: jobPostings.id,
@@ -144,7 +167,8 @@ export async function listJobPostings(
       and(eq(branches.id, jobPostings.branchId), eq(branches.orgId, orgId)),
     )
     .where(eq(jobPostings.orgId, orgId))
-    .orderBy(desc(jobPostings.createdAt));
+    .orderBy(desc(jobPostings.createdAt))
+    .limit(limit);
 }
 
 export async function createJobPosting(
@@ -281,8 +305,11 @@ export async function listCandidates(
   userId: string,
   orgId: string,
   jobId?: string,
+  opts?: { limit?: number },
 ): Promise<JobCandidateItem[]> {
-  await requireOrgRole(userId, orgId, "member");
+  // H16: Candidate PII (email, phone, HR notes, interview times) is HR/admin-only.
+  await requireOrgRole(userId, orgId, "admin");
+  const limit = Math.min(Math.max(opts?.limit ?? 500, 1), 1000);
   const conds = [eq(jobCandidates.orgId, orgId)];
   if (jobId) {
     if (!isUuid(jobId)) {
@@ -315,7 +342,8 @@ export async function listCandidates(
       ),
     )
     .where(and(...conds))
-    .orderBy(desc(jobCandidates.createdAt));
+    .orderBy(desc(jobCandidates.createdAt))
+    .limit(limit);
 }
 
 export async function addCandidate(
@@ -388,20 +416,20 @@ export async function advanceCandidateStage(
   if (!isCandidateStage(nextStage)) {
     throw new ValidationError("Tahap kandidat tidak valid.");
   }
+  // M34: Moving directly to "hired" without creating an employee record bricks
+  // onboarding because assertOnboardReady requires stage === "offer".
+  if (nextStage === "hired") {
+    throw new ValidationError(
+      "Gunakan fitur Onboard menjadi Karyawan untuk memindahkan kandidat ke tahap Diterima.",
+    );
+  }
 
   let interviewAt: Date | null | undefined = undefined;
   if (meta?.interviewAt !== undefined) {
     if (meta.interviewAt === null || meta.interviewAt === "") {
       interviewAt = null;
     } else {
-      const parsed =
-        meta.interviewAt instanceof Date
-          ? meta.interviewAt
-          : new Date(meta.interviewAt);
-      if (Number.isNaN(parsed.getTime())) {
-        throw new ValidationError("Jadwal wawancara tidak valid.");
-      }
-      interviewAt = parsed;
+      interviewAt = parseInterviewAt(meta.interviewAt);
     }
   }
 
@@ -521,11 +549,35 @@ export async function onboardCandidate(
     const departmentId =
       input.departmentId?.trim() || job?.departmentId || null;
 
-    if (branchId && !isUuid(branchId)) {
-      throw new ValidationError("ID cabang tidak valid.");
+    if (branchId) {
+      if (!isUuid(branchId)) {
+        throw new ValidationError("ID cabang tidak valid.");
+      }
+      // L20: Verify org-scoped branch exists before insert.
+      const [branch] = await tx
+        .select({ id: branches.id })
+        .from(branches)
+        .where(and(eq(branches.id, branchId), eq(branches.orgId, orgId)))
+        .limit(1);
+      if (!branch) {
+        throw new NotFoundError("Cabang tidak ditemukan.");
+      }
     }
-    if (departmentId && !isUuid(departmentId)) {
-      throw new ValidationError("ID departemen tidak valid.");
+    if (departmentId) {
+      if (!isUuid(departmentId)) {
+        throw new ValidationError("ID departemen tidak valid.");
+      }
+      // L20: Verify org-scoped department exists before insert.
+      const [dept] = await tx
+        .select({ id: departments.id })
+        .from(departments)
+        .where(
+          and(eq(departments.id, departmentId), eq(departments.orgId, orgId)),
+        )
+        .limit(1);
+      if (!dept) {
+        throw new NotFoundError("Departemen tidak ditemukan.");
+      }
     }
 
     let createdEmployee;
@@ -548,9 +600,18 @@ export async function onboardCandidate(
       createdEmployee = emp;
     } catch (error) {
       const { code, constraint } = pgErrorParts(error);
-      if (code === "23505" && constraint === "employees_org_no_unique") {
+      if (
+        code === "23505" &&
+        (constraint === "employees_org_no_unique" ||
+          constraint === "employees_org_no_lower_unique")
+      ) {
         throw new ValidationError(
           "Nomor karyawan sudah dipakai di organisasi ini.",
+        );
+      }
+      if (code === "23503") {
+        throw new ValidationError(
+          "Referensi cabang atau departemen tidak valid di organisasi ini.",
         );
       }
       throw error;

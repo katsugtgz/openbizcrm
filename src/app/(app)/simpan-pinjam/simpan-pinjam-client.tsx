@@ -30,6 +30,7 @@ import {
 export interface OptionItem {
   id: string;
   label: string;
+  userId?: string | null;
 }
 
 export function SavingTransactionDialog({
@@ -160,11 +161,30 @@ export function RequestLoanDialog({
   const [pending, startTransition] = useTransition();
   const [principal, setPrincipal] = useState(3_000_000);
   const [tenor, setTenor] = useState(6);
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState("");
+  const targetUserId = selectedEmployeeId
+    ? (employees.find((e) => e.id === selectedEmployeeId)?.userId ?? null)
+    : null;
+  // M25: Exclude the subject employee's userId from approver options.
+  const filteredApprovers = approvers.filter((a) => a.id !== targetUserId);
+  const [approverId, setApproverId] = useState(filteredApprovers[0]?.id ?? "");
+  const effectiveApproverId = filteredApprovers.some((a) => a.id === approverId)
+    ? approverId
+    : (filteredApprovers[0]?.id ?? "");
 
-  const previewInstallment =
-    principal > 0 && tenor >= 1 && tenor <= 120
+  // L19: Guard safe integer bounds before calling formatIDR so oversized
+  // client input never throws MoneyError during render.
+  const validPrincipal =
+    Number.isSafeInteger(principal) &&
+    principal > 0 &&
+    principal <= Number.MAX_SAFE_INTEGER;
+  const validTenor = Number.isInteger(tenor) && tenor >= 1 && tenor <= 120;
+  const rawPreview =
+    validPrincipal && validTenor && principal >= tenor
       ? Math.ceil(principal / tenor)
       : 0;
+  const previewInstallment =
+    Number.isSafeInteger(rawPreview) && rawPreview > 0 ? rawPreview : 0;
 
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -177,6 +197,7 @@ export function RequestLoanDialog({
         return;
       }
       form.reset();
+      setSelectedEmployeeId("");
       setOpen(false);
       toast.success("Pengajuan pinjaman terkirim.");
       router.refresh();
@@ -205,7 +226,12 @@ export function RequestLoanDialog({
               <Label htmlFor="loan-emp">
                 Karyawan (opsional — kosongkan untuk diri sendiri)
               </Label>
-              <NativeSelect id="loan-emp" name="employeeId" defaultValue="">
+              <NativeSelect
+                id="loan-emp"
+                name="employeeId"
+                value={selectedEmployeeId}
+                onChange={(e) => setSelectedEmployeeId(e.target.value)}
+              >
                 <option value="">Akun saya sendiri</option>
                 {employees.map((e) => (
                   <option key={e.id} value={e.id}>
@@ -223,6 +249,7 @@ export function RequestLoanDialog({
                 name="principalAmount"
                 type="number"
                 min={1}
+                max={Number.MAX_SAFE_INTEGER}
                 step={1}
                 value={principal}
                 onChange={(e) => setPrincipal(Number(e.target.value) || 0)}
@@ -258,12 +285,13 @@ export function RequestLoanDialog({
               id="loan-approver"
               name="approverId"
               required
-              defaultValue={approvers[0]?.id ?? ""}
+              value={effectiveApproverId}
+              onChange={(e) => setApproverId(e.target.value)}
             >
-              {approvers.length === 0 ? (
+              {filteredApprovers.length === 0 ? (
                 <option value="">Tidak ada approver</option>
               ) : (
-                approvers.map((a) => (
+                filteredApprovers.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.label}
                   </option>
@@ -289,7 +317,10 @@ export function RequestLoanDialog({
             >
               Batal
             </Button>
-            <Button type="submit" disabled={pending || approvers.length === 0}>
+            <Button
+              type="submit"
+              disabled={pending || filteredApprovers.length === 0}
+            >
               {pending ? "Mengirim…" : "Kirim Pengajuan"}
             </Button>
           </DialogFooter>

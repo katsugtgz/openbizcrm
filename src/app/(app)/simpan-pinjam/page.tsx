@@ -83,6 +83,7 @@ async function SavingsLoansSection({
   const employeeOptions = employees.map((e) => ({
     id: e.id,
     label: `${e.name} (${e.employeeNo})`,
+    userId: e.userId,
   }));
 
   const activeLoans = loans.filter((l) => l.status === "active");
@@ -179,6 +180,7 @@ async function SavingsLoansSection({
                         ),
                       );
                       const canApprove =
+                        isAdmin &&
                         l.status === "pending" &&
                         l.currentApproverId === userId;
                       const canRecordInstallment =
@@ -270,7 +272,7 @@ async function SavingsLoansSection({
                         </p>
                       </div>
                       <span className="font-semibold text-foreground tabular-nums">
-                        {formatIDR(b.balance)}
+                        {formatIDRTotal(b.balance)}
                       </span>
                     </div>
                   ))}

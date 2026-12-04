@@ -8,12 +8,10 @@ import { setOrgWaNotifyEnabled } from "@/lib/repos/org-repo";
 import {
   createEmployee,
   updateEmployee,
+  validateOptionalIsoDate,
   type EmployeeInput,
 } from "@/lib/repos/hrm-repo";
-import {
-  ValidationError,
-  safeRedirectError,
-} from "@/lib/safe-redirect-error";
+import { ValidationError, safeRedirectError } from "@/lib/safe-redirect-error";
 
 const TAX_STATUSES = [
   "TK0",
@@ -59,7 +57,7 @@ function parseInput(formData: FormData): EmployeeInput {
       ? (taxRaw as EmployeeInput["taxStatus"])
       : "TK0",
     baseSalary: baseSalaryRaw ? Number(baseSalaryRaw) : NaN,
-    hireDate: String(formData.get("hireDate") ?? "") || null,
+    hireDate: String(formData.get("hireDate") ?? "").trim() || null,
     bankName: String(formData.get("bankName") ?? "").trim() || null,
     bankAccount: String(formData.get("bankAccount") ?? "").trim() || null,
     phone: String(formData.get("phone") ?? "").trim() || null,
@@ -85,6 +83,8 @@ export async function createEmployeeAction(formData: FormData): Promise<void> {
     if (!Number.isInteger(input.baseSalary)) {
       throw new ValidationError("Gaji pokok harus angka rupiah bulat.");
     }
+    // M47: Validate hireDate strictly (rejects PG "infinity", year 0000, invalid calendar dates).
+    input.hireDate = validateOptionalIsoDate(input.hireDate, "Tanggal masuk");
     await createEmployee(userId, orgId, input);
   } catch (error) {
     failBack("new", safeRedirectError(error, "Gagal menyimpan karyawan."));
@@ -107,6 +107,8 @@ export async function updateEmployeeAction(formData: FormData): Promise<void> {
     if (!Number.isInteger(input.baseSalary)) {
       throw new ValidationError("Gaji pokok harus angka rupiah bulat.");
     }
+    // M47: Validate hireDate strictly (rejects PG "infinity", year 0000, invalid calendar dates).
+    input.hireDate = validateOptionalIsoDate(input.hireDate, "Tanggal masuk");
     await updateEmployee(userId, orgId, id, input);
   } catch (error) {
     failBack("edit", safeRedirectError(error, "Gagal menyimpan karyawan."), id);

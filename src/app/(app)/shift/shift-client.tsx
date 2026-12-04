@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { CalendarPlus, Plus } from "lucide-react";
+import { CalendarPlus, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,7 +18,12 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
-import { assignShiftAction, createShiftAction } from "./actions";
+import {
+  assignShiftAction,
+  createShiftAction,
+  deleteShiftAssignmentAction,
+  updateShiftAssignmentAction,
+} from "./actions";
 
 export interface ShiftOption {
   id: string;
@@ -207,5 +212,152 @@ export function AssignShiftForm({
         </Button>
       </div>
     </form>
+  );
+}
+
+export function ShiftAssignmentRowActions({
+  assignmentId,
+  employeeName,
+  currentShiftId,
+  currentBranchId,
+  currentEffectiveDate,
+  shifts,
+  branches,
+}: {
+  assignmentId: string;
+  employeeName: string;
+  currentShiftId: string;
+  currentBranchId: string | null;
+  currentEffectiveDate: string;
+  shifts: ShiftOption[];
+  branches: ShiftOption[];
+}) {
+  const router = useRouter();
+  const [editOpen, setEditOpen] = useState(false);
+  const [pending, startTransition] = useTransition();
+
+  function handleUpdate(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    fd.set("assignmentId", assignmentId);
+    startTransition(async () => {
+      const res = await updateShiftAssignmentAction(fd);
+      if (!res.ok) {
+        toast.error(res.error ?? "Gagal memperbarui jadwal shift.");
+        return;
+      }
+      setEditOpen(false);
+      toast.success("Jadwal shift diperbarui.");
+      router.refresh();
+    });
+  }
+
+  function handleDelete() {
+    startTransition(async () => {
+      const res = await deleteShiftAssignmentAction(assignmentId);
+      if (!res.ok) {
+        toast.error(res.error ?? "Gagal menghapus jadwal shift.");
+        return;
+      }
+      toast.success("Jadwal shift dihapus.");
+      router.refresh();
+    });
+  }
+
+  return (
+    <div className="inline-flex justify-end gap-1.5">
+      <Dialog open={editOpen} onOpenChange={setEditOpen}>
+        <DialogTrigger asChild>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={pending}
+            aria-label={`Ubah shift ${employeeName}`}
+          >
+            <Pencil className="size-3.5" aria-hidden="true" />
+            Ubah
+          </Button>
+        </DialogTrigger>
+        <DialogContent>
+          <form onSubmit={handleUpdate} className="space-y-4">
+            <DialogHeader>
+              <DialogTitle>Ubah Penugasan Shift</DialogTitle>
+              <DialogDescription>
+                Perbarui shift, cabang, atau tanggal efektif untuk{" "}
+                {employeeName}.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-1.5">
+              <Label htmlFor={`edit-shift-${assignmentId}`}>Shift</Label>
+              <NativeSelect
+                id={`edit-shift-${assignmentId}`}
+                name="shiftId"
+                defaultValue={currentShiftId}
+                required
+              >
+                {shifts.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor={`edit-branch-${assignmentId}`}>
+                Cabang (opsional)
+              </Label>
+              <NativeSelect
+                id={`edit-branch-${assignmentId}`}
+                name="branchId"
+                defaultValue={currentBranchId ?? ""}
+              >
+                <option value="">Semua / Mengikuti profil karyawan</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.label}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor={`edit-date-${assignmentId}`}>
+                Tanggal Efektif
+              </Label>
+              <Input
+                id={`edit-date-${assignmentId}`}
+                name="effectiveDate"
+                type="date"
+                defaultValue={currentEffectiveDate}
+                required
+              />
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setEditOpen(false)}
+              >
+                Batal
+              </Button>
+              <Button type="submit" disabled={pending}>
+                {pending ? "Menyimpan…" : "Simpan Perubahan"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Button
+        type="button"
+        size="sm"
+        variant="destructive"
+        disabled={pending}
+        onClick={handleDelete}
+        aria-label={`Hapus shift ${employeeName}`}
+      >
+        <Trash2 className="size-3.5" aria-hidden="true" />
+      </Button>
+    </div>
   );
 }

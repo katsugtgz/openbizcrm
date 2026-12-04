@@ -11,6 +11,8 @@ import { parseIDRInput } from "@/lib/money";
 import { safeActionError, ValidationError } from "@/lib/safe-redirect-error";
 
 const PAYMENT_METHODS = new Set(["cash", "transfer", "qris"] as const);
+// L24: Safe int4 upper bound for POS stock & checkout quantities.
+const MAX_POS_QTY = 1_000_000_000;
 
 export interface ActionResult {
   ok: boolean;
@@ -22,7 +24,7 @@ async function requireSession() {
   const user = await session.getSession();
   if (!user) redirect("/login");
   const ids = await resolveSessionIds(user);
-  if (!ids) throw new Error("Tidak ada organisasi aktif.");
+  if (!ids) throw new ValidationError("Tidak ada organisasi aktif.");
   return { user, ...ids };
 }
 
@@ -40,8 +42,14 @@ export async function addProductAction(
   try {
     const initialStockRaw = String(formData.get("initialStock") ?? "").trim();
     const initialStock = initialStockRaw ? Number(initialStockRaw) : 0;
-    if (!Number.isInteger(initialStock) || initialStock < 0) {
-      throw new ValidationError("Stok awal harus integer >= 0.");
+    if (
+      !Number.isInteger(initialStock) ||
+      initialStock < 0 ||
+      initialStock > MAX_POS_QTY
+    ) {
+      throw new ValidationError(
+        "Stok awal harus integer antara 0 dan 1.000.000.000.",
+      );
     }
     await addProduct(userId, orgId, {
       name: String(formData.get("name") ?? "").trim(),
@@ -64,8 +72,10 @@ export async function restockAction(formData: FormData): Promise<ActionResult> {
     if (!isUuid(productId)) {
       throw new ValidationError("Produk tidak valid.");
     }
-    if (!Number.isInteger(qty) || qty <= 0) {
-      throw new ValidationError("Jumlah restock harus integer > 0.");
+    if (!Number.isInteger(qty) || qty <= 0 || qty > MAX_POS_QTY) {
+      throw new ValidationError(
+        "Jumlah restock harus integer antara 1 dan 1.000.000.000.",
+      );
     }
     await restock(userId, orgId, productId, qty);
   } catch (error) {
@@ -103,17 +113,20 @@ export async function checkoutAction(
         throw new ValidationError("Item checkout tidak valid.");
       }
       if (!productId) continue;
+      // L24: Validate UUID BEFORE inspecting qty so malformed productIds are never silently skipped.
+      if (!isUuid(productId)) {
+        throw new ValidationError("Produk checkout tidak valid.");
+      }
       if (typeof qty !== "string" && typeof qty !== "number") {
         throw new ValidationError("Kuantitas checkout tidak valid.");
       }
       const n = Number(qty);
-      if (n <= 0) continue;
-      if (!isUuid(productId)) {
-        throw new ValidationError("Produk checkout tidak valid.");
+      if (!Number.isInteger(n) || n < 0 || n > MAX_POS_QTY) {
+        throw new ValidationError(
+          "Kuantitas checkout harus integer antara 0 dan 1.000.000.000.",
+        );
       }
-      if (!Number.isInteger(n)) {
-        throw new ValidationError("Kuantitas checkout harus integer > 0.");
-      }
+      if (n === 0) continue;
       items.push({ productId, qty: n });
     }
     const paymentMethod = String(

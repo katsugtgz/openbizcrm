@@ -127,13 +127,15 @@ describe("payroll service integration", () => {
       // Tanpa lembur: bruto = gaji + THR = 10.380.000.
       expect(slipA.gross).toBe(10_380_000);
       expect(slipA.thr).toBe(5_190_000);
-      // TER bulanan: bruto gaji 5.19jt (bracket 1, TK/1, 25 bps) = 12.975;
-      // THR lewat TER harian; BPJS 207.600.
-      expect(slipA.taxMonthly).toBe(12_975);
-      expect(slipA.taxThr).toBe(12_975);
+      // H19 (PP 58/2023 & PMK 168/2023 Kategori A untuk TK/1):
+      // - Bruto pajak rutin = 5.190.000 + BPJS Kes pemberi kerja 207.600 = 5.397.600 (<= 5,4jt => 0%)
+      // - Bruto pajak gabungan + THR = 10.587.600 (> 10,35jt s.d. 10,7jt => 2,5% = 264.690)
+      // - BPJS pegawai = 207.600; total potongan = 472.290.
+      expect(slipA.taxMonthly).toBe(0);
+      expect(slipA.taxThr).toBe(264_690);
       expect(slipA.bpjs.employeeTotal).toBe(207_600);
-      expect(slipA.deductions).toBe(233_550);
-      expect(slipA.net).toBe(10_380_000 - 233_550);
+      expect(slipA.deductions).toBe(472_290);
+      expect(slipA.net).toBe(10_380_000 - 472_290);
 
       const slipB = payslips.find((p) => p.employeeId === empB)!.breakdown;
       // KI0 di bracket 1: 0 bps PPh; THR 3 bulan (Sep-Des) => floor(2,1jt x 3/12).

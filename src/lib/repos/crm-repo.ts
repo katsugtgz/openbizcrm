@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   crmActivities,
@@ -63,7 +63,11 @@ export async function requireOrgMember(
     .select({ id: orgMemberships.id })
     .from(orgMemberships)
     .where(
-      and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.userId, userId)),
+      and(
+        eq(orgMemberships.orgId, orgId),
+        eq(orgMemberships.userId, userId),
+        isNull(orgMemberships.revokedAt),
+      ),
     )
     .limit(1);
   if (!m) throw new NotFoundError(`${label} bukan anggota organisasi ini.`);
@@ -141,6 +145,20 @@ export async function getCompany(
   return row ?? null;
 }
 
+function throwIfCompanyConstraintError(error: unknown): never {
+  const { code, constraint } = pgErrorParts(error);
+  if (
+    code === "23505" &&
+    (constraint === "crm_companies_org_name_unique" ||
+      constraint === "crm_companies_org_lower_name_unique")
+  ) {
+    throw new ValidationError(
+      "Nama perusahaan sudah terdaftar di organisasi ini.",
+    );
+  }
+  throw error;
+}
+
 export async function createCompany(
   userId: string,
   orgId: string,
@@ -155,15 +173,21 @@ export async function createCompany(
   // eksplisit wajib anggota org ini.
   const ownerUserId = input.ownerUserId ?? userId;
   await requireOrgMember(orgId, ownerUserId, "Pemilik perusahaan");
-  const [row] = await db
-    .insert(crmCompanies)
-    .values({
-      orgId,
-      name: input.name,
-      industry: input.industry ?? null,
-      ownerUserId,
-    })
-    .returning();
+  let row: CrmCompany;
+  try {
+    const [created] = await db
+      .insert(crmCompanies)
+      .values({
+        orgId,
+        name: input.name,
+        industry: input.industry ?? null,
+        ownerUserId,
+      })
+      .returning();
+    row = created;
+  } catch (error) {
+    throwIfCompanyConstraintError(error);
+  }
   await recordAudit({
     orgId,
     userId,
@@ -189,11 +213,21 @@ export async function updateCompany(
   if (input.ownerUserId) {
     await requireOrgMember(orgId, input.ownerUserId, "Pemilik perusahaan");
   }
-  const [row] = await db
-    .update(crmCompanies)
-    .set(input)
-    .where(and(eq(crmCompanies.id, id), eq(crmCompanies.orgId, orgId)))
-    .returning();
+  let row: CrmCompany | undefined;
+  try {
+    const [updated] = await db
+      .update(crmCompanies)
+      .set(input)
+      .where(and(eq(crmCompanies.id, id), eq(crmCompanies.orgId, orgId)))
+      .returning();
+    row = updated;
+  } catch (error) {
+    throwIfCompanyConstraintError(error);
+  }
+  // L25: Guard concurrent delete between requireOrgCompany and UPDATE.
+  if (!row) {
+    throw new NotFoundError("Perusahaan tidak ditemukan.");
+  }
   await recordAudit({
     orgId,
     userId,
@@ -956,15 +990,19 @@ export async function deleteDeal(
 export async function listActivities(
   orgId: string,
   dealId: string,
+  limit = CRM_LIST_DEFAULT_LIMIT,
 ): Promise<CrmActivity[]> {
   await requireDeal(orgId, dealId);
+  // M45: Enforce bounded LIMIT on deal activity list.
+  const capped = Math.min(Math.max(Math.trunc(limit) || 1, 1), 1000);
   return db
     .select()
     .from(crmActivities)
     .where(
       and(eq(crmActivities.orgId, orgId), eq(crmActivities.dealId, dealId)),
     )
-    .orderBy(desc(crmActivities.createdAt));
+    .orderBy(desc(crmActivities.createdAt))
+    .limit(capped);
 }
 
 export async function createActivity(

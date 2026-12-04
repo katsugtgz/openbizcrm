@@ -196,6 +196,13 @@ export interface BaileysSession {
   /** Socket yang siap kirim. Null kecuali `isConnected()`. */
   readonly socket: BaileysSocketLike | null;
   /**
+   * Jeda sesi atas perintah admin (disconnect): tutup socket & tahan reconnect
+   * tanpa mematikan proses worker agar `resume()` (request_qr) bisa menyambung lagi (H12).
+   */
+  pause(): Promise<void>;
+  /** Lanjutkan / buka ulang socket saat admin meminta pairing QR (H12). */
+  resume(): Promise<void>;
+  /**
    * Hentikan tanpa logout (creds tetap tersimpan, start berikutnya
    * tersambung tanpa QR): batalkan sambung ulang, tutup socket, set status
    * sesi `disconnected`.
@@ -213,9 +220,15 @@ export interface BaileysSessionOptions {
   createSocket?: BaileysSocketFactory;
   reconnectBaseMs?: number;
   reconnectMaxMs?: number;
+  /** Mulai dalam status jeda (admin desiredStatus === 'disconnected', H12). */
+  startPaused?: boolean;
 }
 
-type ResolvedSessionOptions = Required<BaileysSessionOptions>;
+type ResolvedSessionOptions = Required<
+  Omit<BaileysSessionOptions, "startPaused">
+> & {
+  startPaused: boolean;
+};
 
 class BaileysSessionImpl implements BaileysSession {
   readonly orgId: string;
@@ -223,8 +236,11 @@ class BaileysSessionImpl implements BaileysSession {
   /** Socket hidup, termasuk yang masih connecting. Menentukan event mana yang dipercaya. */
   private sock: BaileysSocketLike | null = null;
   private open = false;
+  private adminPaused = false;
+  private connecting = false;
   private attempts = 0;
   private readonly controller = new AbortController();
+  private pauseController: AbortController | null = null;
   /**
    * Event diproses satu per satu: tiap event membaca status lalu menulis
    * (read-modify-write), jadi dua event yang tumpang tindih bisa memakai
@@ -235,6 +251,7 @@ class BaileysSessionImpl implements BaileysSession {
   constructor(opts: ResolvedSessionOptions) {
     this.opts = opts;
     this.orgId = opts.orgId;
+    this.adminPaused = opts.startPaused;
   }
 
   isConnected(): boolean {
@@ -247,11 +264,36 @@ class BaileysSessionImpl implements BaileysSession {
 
   /** Upaya sambung pertama. Selesai setelah socket dibuat atau gagal; kegagalan dicoba ulang di latar. */
   start(): Promise<void> {
+    if (this.adminPaused) return Promise.resolve();
     return this.connect();
+  }
+
+  async pause(): Promise<void> {
+    if (this.adminPaused && !this.sock) return;
+    this.adminPaused = true;
+    this.pauseController?.abort();
+    const sock = this.sock;
+    this.sock = null;
+    this.open = false;
+    if (sock) {
+      await Promise.resolve(sock.end(undefined)).catch(() => {});
+    }
+    await this.chain;
+  }
+
+  async resume(): Promise<void> {
+    if (this.controller.signal.aborted) return;
+    if (!this.adminPaused && (this.sock || this.connecting)) return;
+    this.adminPaused = false;
+    this.attempts = 0;
+    if (!this.sock && !this.connecting) {
+      await this.connect();
+    }
   }
 
   async stop(): Promise<void> {
     this.controller.abort();
+    this.pauseController?.abort();
     const sock = this.sock;
     if (sock) {
       await Promise.resolve(sock.end(undefined)).catch(() => {});
@@ -262,10 +304,14 @@ class BaileysSessionImpl implements BaileysSession {
   }
 
   private async connect(): Promise<void> {
+    if (this.controller.signal.aborted || this.adminPaused || this.connecting) {
+      return;
+    }
+    this.connecting = true;
     try {
       const sock = await this.opts.createSocket(this.opts.authDir, this.orgId);
-      if (this.controller.signal.aborted) {
-        // stop() datang saat socket sedang dibuat: jangan tinggalkan socket yatim.
+      if (this.controller.signal.aborted || this.adminPaused) {
+        // stop()/pause() datang saat socket sedang dibuat: jangan tinggalkan socket yatim.
         await Promise.resolve(sock.end(undefined)).catch(() => {});
         return;
       }
@@ -281,7 +327,9 @@ class BaileysSessionImpl implements BaileysSession {
         `[wa-baileys] socket gagal dibuat org=${this.orgId}:`,
         error,
       );
-      void this.reconnect();
+      if (!this.adminPaused) void this.reconnect();
+    } finally {
+      this.connecting = false;
     }
   }
 
@@ -289,7 +337,7 @@ class BaileysSessionImpl implements BaileysSession {
     sock: BaileysSocketLike,
     update: Partial<ConnectionState>,
   ): void {
-    if (sock !== this.sock) return; // event dari socket yang sudah diganti
+    if (sock !== this.sock || this.adminPaused) return; // event dari socket yang sudah diganti/dipause
     const { qr, connection, lastDisconnect } = update;
     if (qr) {
       this.enqueue(() => this.saveQr(qr));
@@ -335,11 +383,14 @@ class BaileysSessionImpl implements BaileysSession {
       );
       return;
     }
-    if (!this.controller.signal.aborted) void this.reconnect();
+    if (!this.controller.signal.aborted && !this.adminPaused) {
+      void this.reconnect();
+    }
   }
 
   /** Jeda eksponensial (dibatasi), lalu sambung lagi. */
   private async reconnect(): Promise<void> {
+    if (this.adminPaused || this.controller.signal.aborted) return;
     this.attempts += 1;
     const delayMs = computeRetryBackoffMs(
       this.attempts,
@@ -349,8 +400,17 @@ class BaileysSessionImpl implements BaileysSession {
     console.warn(
       `[wa-baileys] org=${this.orgId}: menyambung ulang (percobaan ${this.attempts}) dalam ${delayMs}ms`,
     );
-    await sleep(delayMs, this.controller.signal);
-    if (!this.controller.signal.aborted) await this.connect();
+    this.pauseController = new AbortController();
+    const onStop = () => this.pauseController?.abort();
+    this.controller.signal.addEventListener("abort", onStop, { once: true });
+    try {
+      await sleep(delayMs, this.pauseController.signal);
+    } finally {
+      this.controller.signal.removeEventListener("abort", onStop);
+    }
+    if (!this.controller.signal.aborted && !this.adminPaused) {
+      await this.connect();
+    }
   }
 
   /** Antre tugas async; gagal diproses dicatat, event berikutnya tetap jalan. */
@@ -370,8 +430,11 @@ class BaileysSessionImpl implements BaileysSession {
     target: WhatsappStatus,
     extra?: { qrCode?: string; phone?: string | null },
   ): Promise<void> {
-    const { status } = await requireSession(this.orgId);
-    for (const step of transitionPath(status, target)) {
+    const current = await requireSession(this.orgId);
+    if (target !== "disconnected" && current.desiredStatus === "disconnected") {
+      return;
+    }
+    for (const step of transitionPath(current.status, target)) {
       // react-doctor-disable-next-line react-doctor/async-await-in-loop -- transisi status berantai: tiap langkah mensyaratkan status hasil langkah sebelumnya
       await transitionWhatsappSession(
         this.opts.userId,
@@ -385,7 +448,9 @@ class BaileysSessionImpl implements BaileysSession {
   private async saveQr(qrCode: string): Promise<void> {
     // QR diperbarui tiap ~20 detik selama menunggu scan. `qr` ke `qr` bukan
     // transisi sah, jadi saat status sudah `qr` hanya payload QR yang ditulis.
-    if ((await requireSession(this.orgId)).status === "qr") {
+    const current = await requireSession(this.orgId);
+    if (current.desiredStatus === "disconnected") return;
+    if (current.status === "qr") {
       await updateSessionQr(this.orgId, qrCode);
       return;
     }
@@ -435,6 +500,7 @@ export async function createBaileysSession(
     createSocket: opts.createSocket ?? createRealBaileysSocket,
     reconnectBaseMs: opts.reconnectBaseMs ?? RECONNECT_BASE_MS,
     reconnectMaxMs: opts.reconnectMaxMs ?? RECONNECT_MAX_MS,
+    startPaused: opts.startPaused ?? false,
   });
   await session.start();
   return session;

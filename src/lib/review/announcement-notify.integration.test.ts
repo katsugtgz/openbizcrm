@@ -148,6 +148,25 @@ describe("createAnnouncement -> notifyAnnouncement integration", () => {
           waNotifyOptIn: true,
           baseSalary: 5_000_000,
         },
+        // H18: resigned & suspended opt-in employees must NOT receive WA announcements
+        {
+          orgId: org.id,
+          employeeNo: "EMP-5",
+          name: "Resigned Staff",
+          status: "resigned",
+          phone: "081200005555",
+          waNotifyOptIn: true,
+          baseSalary: 5_000_000,
+        },
+        {
+          orgId: org.id,
+          employeeNo: "EMP-6",
+          name: "Suspended Staff",
+          status: "suspended",
+          phone: "081200006666",
+          waNotifyOptIn: true,
+          baseSalary: 5_000_000,
+        },
       ]);
 
       const ann = await reviewSvc.createAnnouncement(owner.id, org.id, {
@@ -164,9 +183,10 @@ describe("createAnnouncement -> notifyAnnouncement integration", () => {
         "+6281200004444",
         "6281200001111",
       ]);
+      // M22: canonical digits-only dedupe key prevents +62/08 duplicate sends
       expect(outbox.map((r) => r.dedupeKey).sort()).toEqual([
-        `ann:${ann.id}:+6281200004444`,
         `ann:${ann.id}:6281200001111`,
+        `ann:${ann.id}:6281200004444`,
       ]);
       expect(outbox[0]!.message).toContain("*Libur Nasional*");
 

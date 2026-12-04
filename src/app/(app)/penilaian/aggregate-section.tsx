@@ -67,7 +67,7 @@ export async function AggregateSection({
               revieweeUserId: r.assignment.revieweeUserId,
               answers: r.response.answers,
             })),
-            numericKeysByPeriod.get(p.formId),
+            numericKeysByPeriod.get(p.formId) ?? new Set(),
           );
           return (
             <div key={p.id} className="rounded-md border p-3">

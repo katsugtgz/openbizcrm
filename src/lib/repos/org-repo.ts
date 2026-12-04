@@ -1,5 +1,5 @@
 import { cache } from "react";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import { organizations, orgMemberships } from "@/db/schema";
 import {
@@ -30,7 +30,9 @@ export async function listUserOrgs(userId: string): Promise<UserOrgSummary[]> {
     })
     .from(orgMemberships)
     .innerJoin(organizations, eq(organizations.id, orgMemberships.orgId))
-    .where(eq(orgMemberships.userId, userId))
+    .where(
+      and(eq(orgMemberships.userId, userId), isNull(orgMemberships.revokedAt)),
+    )
     .orderBy(asc(organizations.name));
 }
 

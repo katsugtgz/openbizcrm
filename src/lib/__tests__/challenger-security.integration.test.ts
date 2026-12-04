@@ -21,7 +21,6 @@ describe("Gate 2 Challenger: Security & Bughunt Batch-2 DB Probes", () => {
   let verifyAssignmentToken!: (typeof import("@/app/r/[slug]/guard"))["verifyAssignmentToken"];
   let NotFoundError!: (typeof import("@/lib/org-scope"))["NotFoundError"];
   let OrgScopeError!: (typeof import("@/lib/org-scope"))["OrgScopeError"];
-  let ValidationError!: (typeof import("@/lib/safe-redirect-error"))["ValidationError"];
 
   const createdUserIds: string[] = [];
   const createdOrgIds: string[] = [];
@@ -40,7 +39,6 @@ describe("Gate 2 Challenger: Security & Bughunt Batch-2 DB Probes", () => {
     reviewSvc = await import("@/lib/review/service");
     ({ verifyAssignmentToken } = await import("@/app/r/[slug]/guard"));
     ({ NotFoundError, OrgScopeError } = await import("@/lib/org-scope"));
-    ({ ValidationError } = await import("@/lib/safe-redirect-error"));
   });
 
   afterAll(async () => {
@@ -192,9 +190,14 @@ describe("Gate 2 Challenger: Security & Bughunt Batch-2 DB Probes", () => {
         },
       ]);
 
-      await expect(removeMember(owner.id, org.id, reviewer.id)).rejects.toThrow(
-        ValidationError,
-      );
+      // H5: removeMember soft-revokes access via revokedAt while keeping FK integrity.
+      const { requireOrgRole, OrgScopeError: FreshOrgScopeError } =
+        await import("@/lib/org-scope");
+      await removeMember(owner.id, org.id, reviewer.id);
+      await expect(
+        requireOrgRole(reviewer.id, org.id, "member"),
+      ).rejects.toThrow(FreshOrgScopeError);
+
       // Even bypassing removeMember, DB ON DELETE RESTRICT must reject with 23503.
       await expect(
         db
@@ -205,6 +208,10 @@ describe("Gate 2 Challenger: Security & Bughunt Batch-2 DB Probes", () => {
               eq(orgMemberships.userId, reviewee.id),
             ),
           ),
+      ).rejects.toThrow();
+      // M8: Direct user deletion is also blocked by ON DELETE RESTRICT.
+      await expect(
+        db.delete(users).where(eq(users.id, reviewee.id)),
       ).rejects.toThrow();
     },
   );

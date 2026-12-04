@@ -183,10 +183,15 @@ interface Shape {
   columns?: Record<string, boolean>;
   /** constraint name -> FK ON DELETE / ON UPDATE codes (a, r, c, n, d); null for non-FKs. */
   constraints?: Record<string, { onDelete: string; onUpdate: string } | null>;
+  /** Constraints removed by this migration (so later shapes can model drops). */
+  droppedConstraints?: string[];
+  /** CHECK constraint name -> pg_get_constraintdef expression. */
+  checkDefs?: Record<string, string>;
   indexes?: string[];
   types?: string[];
   /** `"enum_type.value"` entries. */
   enumValues?: string[];
+  extensions?: string[];
 }
 
 /** Later shapes override earlier ones, so a state can be written as "after X plus Y". */
@@ -197,20 +202,40 @@ function catalog(...shapes: Shape[]): SchemaCatalog {
     string,
     { onDelete: string; onUpdate: string } | null
   >();
+  let checkDefs: Map<string, string> | undefined;
   const indexes = new Set<string>();
   const types = new Set<string>();
   const enumValues = new Set<string>();
+  let extensions: Set<string> | undefined;
   for (const shape of shapes) {
     shape.tables?.forEach((t) => tables.add(t));
     Object.entries(shape.columns ?? {}).forEach(([k, v]) => columns.set(k, v));
     Object.entries(shape.constraints ?? {}).forEach(([k, v]) =>
       constraints.set(k, v),
     );
+    shape.droppedConstraints?.forEach((k) => constraints.delete(k));
+    if (shape.checkDefs) {
+      checkDefs ??= new Map<string, string>();
+      Object.entries(shape.checkDefs).forEach(([k, v]) => checkDefs!.set(k, v));
+    }
     shape.indexes?.forEach((i) => indexes.add(i));
     shape.types?.forEach((t) => types.add(t));
     shape.enumValues?.forEach((v) => enumValues.add(v));
+    if (shape.extensions) {
+      extensions ??= new Set<string>();
+      shape.extensions.forEach((e) => extensions!.add(e));
+    }
   }
-  return { tables, columns, constraints, indexes, types, enumValues };
+  return {
+    tables,
+    columns,
+    constraints,
+    checkDefs,
+    indexes,
+    types,
+    enumValues,
+    extensions,
+  };
 }
 
 const SET_NULL = { onDelete: "n", onUpdate: "a" };
@@ -393,6 +418,67 @@ const ARTIFACTS_0037: Shape = {
   ],
 };
 
+/** What 0038 adds: org_invitations, soft-revoke, composite approval FKs, RESTRICT FKs, overlap exclusion, safe bigint CHECKs. */
+const ARTIFACTS_0038: Shape = {
+  extensions: ["btree_gist"],
+  tables: ["org_invitations"],
+  types: ["org_invitation_status"],
+  columns: {
+    "canteen_claims.is_active": true,
+    "chat_conversations.meeting_token": true,
+    "leave_requests.is_active": true,
+    "org_memberships.revoked_at": false,
+    "whatsapp_outbox.claim_token": false,
+    "whatsapp_sessions.desired_status": true,
+    "whatsapp_sessions.worker_heartbeat_at": false,
+  },
+  droppedConstraints: [
+    "canteen_claims_approval_id_approval_requests_id_fk",
+    "employee_loans_approval_id_approval_requests_id_fk",
+    "leave_requests_approval_id_approval_requests_id_fk",
+    "reimbursements_approval_id_approval_requests_id_fk",
+  ],
+  constraints: {
+    org_invitations_org_id_organizations_id_fk: CASCADE,
+    org_invitations_invited_by_users_id_fk: SET_NULL,
+    approval_requests_id_org_key: null,
+    canteen_claims_approval_org_fk: RESTRICT,
+    canteen_claims_employee_org_fk: RESTRICT,
+    canteen_claims_menu_org_fk: RESTRICT,
+    employee_loans_approval_org_fk: RESTRICT,
+    employee_loans_employee_org_fk: RESTRICT,
+    employee_savings_employee_org_fk: RESTRICT,
+    job_candidates_employee_org_fk: RESTRICT,
+    leave_requests_approval_org_fk: RESTRICT,
+    reimbursements_approval_org_fk: RESTRICT,
+    reimbursements_employee_org_fk: RESTRICT,
+    review_assignments_reviewer_user_id_users_id_fk: RESTRICT,
+    review_assignments_reviewee_user_id_users_id_fk: RESTRICT,
+    leave_requests_no_overlap: null,
+    employee_shifts_org_emp_date_unique: null,
+    ai_meeting_recaps_duration_check: null,
+    budgets_amount_check: null,
+    crm_deals_value_check: null,
+    fixed_assets_depreciable_check: null,
+    fixed_assets_amounts_check: null,
+    invoice_items_amounts_check: null,
+    invoice_payments_amount_check: null,
+    invoices_amounts_check: null,
+    payslips_net_amount_check: null,
+    pos_sale_items_amounts_check: null,
+    pos_sales_amounts_check: null,
+    products_price_check: null,
+    whatsapp_sessions_desired_status_check: null,
+  },
+  indexes: [
+    "org_invitations_org_email_pending_unique",
+    "org_invitations_lower_email_status_idx",
+    "canteen_claims_org_emp_date_active_unique",
+    "employees_org_no_lower_unique",
+    "leave_requests_org_emp_dates_idx",
+  ],
+};
+
 /** History rows as Drizzle writes them for the given migrations. */
 function history(
   migrations: ReturnType<typeof loadMigrations>,
@@ -439,6 +525,7 @@ const COMPLETE = catalog(
   ARTIFACTS_0035,
   ARTIFACTS_0036,
   ARTIFACTS_0037,
+  ARTIFACTS_0038,
 );
 const PENDING_FROM_0033 = [
   "0033_abnormal_ironclad",
@@ -446,6 +533,7 @@ const PENDING_FROM_0033 = [
   "0035_flashy_scourge",
   "0036_keen_charles_xavier",
   "0037_yellow_azazel",
+  "0038_magical_abomination",
 ];
 
 describe("buildRepairPlan", () => {
@@ -727,14 +815,15 @@ describe("buildRepairPlan", () => {
     expect(plan.pending).toEqual([]);
     expect(sqlSteps(plan)).toEqual([]);
     expect(recordSteps(plan).map((step) => step.idx)).toEqual(EVERY);
-    // Drizzle reads the newest created_at, so the last row must be 0037's.
+    // Drizzle reads the newest created_at, so the last row must be the latest migration.
+    const latest = MIGRATIONS_LOADED.at(-1)!;
     expect(recordSteps(plan).at(-1)).toMatchObject({
-      idx: 37,
-      createdAt: 1796376007515,
+      idx: latest.idx,
+      createdAt: latest.when,
     });
   });
 
-  it("leaves 0037 pending on a db:push database when wfa enum value or approval FK is missing", () => {
+  it("reconciles missing statements on a partial 0037 database instead of wedging db:migrate (H9)", () => {
     const partial = catalog(
       AFTER_0029,
       ARTIFACTS_0030,
@@ -748,11 +837,163 @@ describe("buildRepairPlan", () => {
     );
     const plan = buildRepairPlan({
       migrations: MIGRATIONS_LOADED,
-      rows: [],
+      rows: history(
+        MIGRATIONS_LOADED,
+        EVERY.filter((idx) => idx <= 36),
+      ),
       catalog: partial,
     });
     expect(plan.blockers).toEqual([]);
-    expect(plan.pending).toEqual(["0037_yellow_azazel"]);
+    expect(heads(sqlSteps(plan))).toEqual([
+      `ALTER TYPE "public"."leave_type" ADD VALUE IF NOT EXISTS 'wfa';`,
+    ]);
+    expect(recordSteps(plan).map((s) => s.idx)).toEqual([37]);
+    expect(plan.pending).toEqual(["0038_magical_abomination"]);
+  });
+
+  it("detects stale CHECK constraint definitions by expression, not name alone (M10)", () => {
+    const staleCheck = catalog(
+      AFTER_0029,
+      ARTIFACTS_0030,
+      ARTIFACTS_0031,
+      ARTIFACTS_0032,
+      ARTIFACTS_0033,
+      ARTIFACTS_0034,
+      ARTIFACTS_0035,
+      ARTIFACTS_0036,
+      ARTIFACTS_0037,
+      {
+        checkDefs: {
+          // Stale 0029 check without upper bound <= 9007199254740991
+          employees_base_salary_check: "CHECK ((base_salary >= 0))",
+        },
+      },
+    );
+    const plan = buildRepairPlan({
+      migrations: MIGRATIONS_LOADED,
+      rows: history(
+        MIGRATIONS_LOADED,
+        EVERY.filter((idx) => idx <= 36),
+      ),
+      catalog: staleCheck,
+    });
+    expect(plan.blockers).toEqual([]);
+    expect(heads(sqlSteps(plan))).toEqual([
+      `ALTER TABLE "employees" DROP CONSTRAINT "employees_base_salary_check";`,
+      `ALTER TABLE "employees" ADD CONSTRAINT "employees_base_salary_check" CHECK (base_salary >= 0 AND base_salary <= 9007199254740991);`,
+    ]);
+    expect(recordSteps(plan).map((s) => s.idx)).toEqual([37]);
+  });
+
+  it("runs pre-constraint dedupe cleanup before missing 0038 employee/shift/canteen constraints on partial 0038 DBs", () => {
+    const partial0038: Shape = {
+      ...ARTIFACTS_0038,
+      constraints: Object.fromEntries(
+        Object.entries(ARTIFACTS_0038.constraints ?? {}).filter(
+          ([k]) => k !== "employee_shifts_org_emp_date_unique",
+        ),
+      ),
+      indexes: (ARTIFACTS_0038.indexes ?? []).filter(
+        (i) =>
+          i !== "employees_org_no_lower_unique" &&
+          i !== "canteen_claims_org_emp_date_active_unique",
+      ),
+    };
+    const plan = buildRepairPlan({
+      migrations: MIGRATIONS_LOADED,
+      rows: history(
+        MIGRATIONS_LOADED,
+        EVERY.filter((idx) => idx <= 37),
+      ),
+      catalog: catalog(
+        AFTER_0029,
+        ARTIFACTS_0030,
+        ARTIFACTS_0031,
+        ARTIFACTS_0032,
+        ARTIFACTS_0033,
+        ARTIFACTS_0034,
+        ARTIFACTS_0035,
+        ARTIFACTS_0036,
+        ARTIFACTS_0037,
+        partial0038,
+      ),
+    });
+    expect(plan.blockers).toEqual([]);
+    const sqlHeads = heads(sqlSteps(plan));
+    const empCleanupIdx = sqlHeads.findIndex((h) =>
+      h.startsWith('UPDATE "employees" e SET "employee_no"'),
+    );
+    const empIdx = sqlHeads.findIndex((h) =>
+      h.startsWith('CREATE UNIQUE INDEX "employees_org_no_lower_unique"'),
+    );
+    expect(empCleanupIdx).toBeGreaterThanOrEqual(0);
+    expect(empIdx).toBeGreaterThan(empCleanupIdx);
+
+    const shiftCleanupIdx = sqlHeads.findIndex((h) =>
+      h.startsWith('DELETE FROM "employee_shifts" es WHERE EXISTS'),
+    );
+    const shiftUniqueIdx = sqlHeads.findIndex((h) =>
+      h.startsWith(
+        'ALTER TABLE "employee_shifts" ADD CONSTRAINT "employee_shifts_org_emp_date_unique"',
+      ),
+    );
+    expect(shiftCleanupIdx).toBeGreaterThanOrEqual(0);
+    expect(shiftUniqueIdx).toBeGreaterThan(shiftCleanupIdx);
+
+    const canteenCleanupIdx = sqlHeads.findIndex((h) =>
+      h.startsWith('UPDATE "canteen_claims" cc SET "is_active" = false'),
+    );
+    const canteenUniqueIdx = sqlHeads.findIndex((h) =>
+      h.startsWith(
+        'CREATE UNIQUE INDEX "canteen_claims_org_emp_date_active_unique"',
+      ),
+    );
+    expect(canteenCleanupIdx).toBeGreaterThanOrEqual(0);
+    expect(canteenUniqueIdx).toBeGreaterThan(canteenCleanupIdx);
+
+    expect(recordSteps(plan).map((s) => s.idx)).toEqual([38]);
+    expect(plan.pending).toEqual([]);
+  });
+
+  it("skips 0038 employee disambiguation UPDATE when employees_org_no_lower_unique is already present", () => {
+    const onlyShiftMissing: Shape = {
+      ...ARTIFACTS_0038,
+      constraints: Object.fromEntries(
+        Object.entries(ARTIFACTS_0038.constraints ?? {}).filter(
+          ([k]) => k !== "employee_shifts_org_emp_date_unique",
+        ),
+      ),
+    };
+    const plan = buildRepairPlan({
+      migrations: MIGRATIONS_LOADED,
+      rows: history(
+        MIGRATIONS_LOADED,
+        EVERY.filter((idx) => idx <= 37),
+      ),
+      catalog: catalog(
+        AFTER_0029,
+        ARTIFACTS_0030,
+        ARTIFACTS_0031,
+        ARTIFACTS_0032,
+        ARTIFACTS_0033,
+        ARTIFACTS_0034,
+        ARTIFACTS_0035,
+        ARTIFACTS_0036,
+        ARTIFACTS_0037,
+        onlyShiftMissing,
+      ),
+    });
+    expect(plan.blockers).toEqual([]);
+    const sqlHeads = heads(sqlSteps(plan));
+    expect(sqlHeads).toHaveLength(2);
+    expect(sqlHeads[0]).toMatch(
+      /^DELETE FROM "employee_shifts" es WHERE EXISTS/,
+    );
+    expect(sqlHeads[1]).toMatch(
+      /^ALTER TABLE "employee_shifts" ADD CONSTRAINT "employee_shifts_org_emp_date_unique"/,
+    );
+    expect(recordSteps(plan).map((s) => s.idx)).toEqual([38]);
+    expect(plan.pending).toEqual([]);
   });
 
   it("records a db:push database only up to the last migration its schema shows", () => {

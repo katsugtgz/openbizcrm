@@ -77,6 +77,8 @@ export interface AddAssetInput {
   accumulatedDepreciationAccountId: string;
 }
 
+export const MAX_USEFUL_LIFE_MONTHS = 1200;
+
 /** Tambah aset tetap. Akun depresiasi wajib milik org + tipe benar. */
 export async function addAsset(
   userId: string,
@@ -93,8 +95,15 @@ export async function addAsset(
   if (salvageValue > input.cost) {
     throw new AssetError("Nilai sisa tidak boleh melebihi harga perolehan.");
   }
-  if (!Number.isInteger(input.usefulLifeMonths) || input.usefulLifeMonths < 1) {
-    throw new AssetError("Umur ekonomis minimal 1 bulan.");
+  // M46: Upper bound <= 1200 months (100 years) avoids PG int4 overflow & year wrap.
+  if (
+    !Number.isInteger(input.usefulLifeMonths) ||
+    input.usefulLifeMonths < 1 ||
+    input.usefulLifeMonths > MAX_USEFUL_LIFE_MONTHS
+  ) {
+    throw new AssetError(
+      `Umur ekonomis harus antara 1 sampai ${MAX_USEFUL_LIFE_MONTHS} bulan.`,
+    );
   }
   if (input.cost === salvageValue) {
     throw new AssetError("Nilai penyusutan tidak boleh 0 (cost == salvage).");
@@ -233,7 +242,8 @@ export async function runMonthlyDepreciation(
         minusOneMonth(periodOf(asset.acquiredDate)),
         asset.usefulLifeMonths,
       );
-      const isFinalPeriod = periodEnd >= finalPeriod;
+      // M46: Numeric month comparison avoids lexicographic 5-digit year wrap.
+      const isFinalPeriod = monthsBetweenExclusive(finalPeriod, periodEnd) >= 0;
       const amount = isFinalPeriod
         ? depreciable - asset.totalDepreciated // catch-up bulan terakhir
         : monthly * Math.min(monthsToRun, Math.max(0, asset.usefulLifeMonths));
@@ -363,7 +373,9 @@ async function requireDisposalAccounts(
   assetAccountId: string,
   lossAccountId: string,
 ): Promise<{ accumCode: string; assetCode: string; lossCode: string }> {
-  if (new Set([accumulatedAccountId, assetAccountId, lossAccountId]).size !== 3) {
+  if (
+    new Set([accumulatedAccountId, assetAccountId, lossAccountId]).size !== 3
+  ) {
     throw new AssetError(
       "Akun aset, akumulasi, dan rugi disposal harus berbeda.",
     );
@@ -434,7 +446,8 @@ export async function dispose(
       )
       .limit(1)
       .for("update");
-    if (!asset) throw new NotFoundError("Aset tidak ditemukan / sudah disposed.");
+    if (!asset)
+      throw new NotFoundError("Aset tidak ditemukan / sudah disposed.");
     // Tanggal disposal waras (cubic pr10 assets:418): tak boleh sebelum
     // perolehan, tak boleh mundur ke bulan yang sudah disusutkan.
     if (disposalDate < asset.acquiredDate) {
@@ -476,7 +489,12 @@ export async function dispose(
     if (asset.cost > 0) {
       // Baris nol dilewati: CHECK journal_lines_amounts_check menuntut
       // tepat satu sisi positif per baris.
-      const lines: { accountCode: string; accountId: string; debit: number; credit: number }[] = [];
+      const lines: {
+        accountCode: string;
+        accountId: string;
+        debit: number;
+        credit: number;
+      }[] = [];
       if (asset.totalDepreciated > 0) {
         lines.push({
           accountCode: codes.accumCode,

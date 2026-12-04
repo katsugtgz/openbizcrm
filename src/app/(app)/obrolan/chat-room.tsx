@@ -112,12 +112,15 @@ export function ChatRoom({
 
   const draftKey = React.useRef<string>("");
   const draftText = React.useRef<string>("");
+  const sendingRef = React.useRef(false);
   React.useEffect(() => {
     if (!draftKey.current) draftKey.current = newClientMsgId();
   }, []);
 
   function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    // M19: In-flight guard prevents duplicate submissions while sending.
+    if (sendingRef.current || pending) return;
     const body = draft;
     if (!body.trim()) return;
     const fd = new FormData();
@@ -128,16 +131,24 @@ export function ChatRoom({
     }
     draftText.current = body;
     fd.set("clientMsgId", draftKey.current);
+    sendingRef.current = true;
     startTransition(async () => {
-      const result = await sendMessageAction(fd);
-      if (!result.ok) {
-        toast.error(result.error ?? "Gagal mengirim.");
-        return;
+      try {
+        const result = await sendMessageAction(fd);
+        if (!result.ok) {
+          toast.error(result.error ?? "Gagal mengirim.");
+          return;
+        }
+        // M19: Only clear draft if the user did not type new text while in-flight.
+        setDraft((current) => (current === body ? "" : current));
+        draftText.current = "";
+        draftKey.current = newClientMsgId();
+        router.refresh();
+      } catch {
+        toast.error("Gagal mengirim pesan. Periksa koneksi Anda.");
+      } finally {
+        sendingRef.current = false;
       }
-      setDraft("");
-      draftText.current = "";
-      draftKey.current = newClientMsgId();
-      router.refresh();
     });
   }
 

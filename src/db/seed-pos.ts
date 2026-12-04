@@ -7,7 +7,7 @@
  * PPN, dan konsistensi mutasi stok dapat diuji tanpa DB (seed-pos.test.ts).
  */
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, gte, sql } from "drizzle-orm";
 import type { db } from "@/db";
 import {
   accounts,
@@ -274,19 +274,32 @@ export async function seedPosProductsAndSales(
     return id;
   };
 
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtext(${`seed-pos:${orgId}`}))`,
+  );
+
   for (const sale of buildSeedPosSales(seedNow)) {
     // react-doctor-disable-next-line react-doctor/async-await-in-loop -- transaksi seed tunggal; cek eksistensi mencegah pemborosan nomor jurnal
-    const [existingSale] = await tx
-      .select({ id: posSales.id })
-      .from(posSales)
-      .where(
-        and(
-          eq(posSales.orgId, orgId),
-          eq(posSales.saleNumber, sale.saleNumber),
-        ),
-      )
-      .limit(1);
-    if (existingSale) continue;
+    const [saleRow] = await tx
+      .insert(posSales)
+      .values({
+        orgId,
+        saleNumber: sale.saleNumber,
+        userId: ownerId,
+        paymentMethod: sale.paymentMethod,
+        taxPct: sale.taxPct,
+        subtotal: sale.subtotal,
+        taxAmount: sale.taxAmount,
+        total: sale.total,
+        saleDate: sale.saleDate,
+        journalEntryId: null,
+      })
+      .onConflictDoNothing({
+        target: [posSales.orgId, posSales.saleNumber],
+      })
+      .returning();
+
+    if (!saleRow) continue;
 
     const [{ nextNum }] = await tx
       .select({
@@ -320,26 +333,10 @@ export async function seedPosProductsAndSales(
       })),
     );
 
-    const [saleRow] = await tx
-      .insert(posSales)
-      .values({
-        orgId,
-        saleNumber: sale.saleNumber,
-        userId: ownerId,
-        paymentMethod: sale.paymentMethod,
-        taxPct: sale.taxPct,
-        subtotal: sale.subtotal,
-        taxAmount: sale.taxAmount,
-        total: sale.total,
-        saleDate: sale.saleDate,
-        journalEntryId: entry.id,
-      })
-      .onConflictDoNothing({
-        target: [posSales.orgId, posSales.saleNumber],
-      })
-      .returning();
-
-    if (!saleRow) continue;
+    await tx
+      .update(posSales)
+      .set({ journalEntryId: entry.id })
+      .where(and(eq(posSales.id, saleRow.id), eq(posSales.orgId, orgId)));
 
     await tx.insert(posSaleItems).values(
       sale.items.map((item) => ({
@@ -356,10 +353,34 @@ export async function seedPosProductsAndSales(
     for (const item of sale.items) {
       const prod = productBySku.get(item.sku)!;
       // react-doctor-disable-next-line react-doctor/async-await-in-loop -- potong stok dan tulis mutasi berurutan dalam satu transaksi
-      await tx
+      const [decremented] = await tx
         .update(products)
         .set({ stockQty: sql`${products.stockQty} - ${item.qty}` })
-        .where(and(eq(products.id, prod.id), eq(products.orgId, orgId)));
+        .where(
+          and(
+            eq(products.id, prod.id),
+            eq(products.orgId, orgId),
+            gte(products.stockQty, item.qty),
+          ),
+        )
+        .returning();
+      if (!decremented) {
+        // Stok sudah tipis dari operasi sebelumnya: isi ulang dulu agar seed tidak memicu CHECK 23514.
+        await tx
+          .update(products)
+          .set({ stockQty: sql`${products.stockQty} + ${item.qty}` })
+          .where(and(eq(products.id, prod.id), eq(products.orgId, orgId)));
+        await tx.insert(inventoryMovements).values({
+          orgId,
+          productId: prod.id,
+          qtyDelta: item.qty,
+          reason: "restock",
+        });
+        await tx
+          .update(products)
+          .set({ stockQty: sql`${products.stockQty} - ${item.qty}` })
+          .where(and(eq(products.id, prod.id), eq(products.orgId, orgId)));
+      }
       await tx.insert(inventoryMovements).values({
         orgId,
         productId: prod.id,

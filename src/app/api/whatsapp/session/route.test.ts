@@ -7,7 +7,8 @@ const mocks = vi.hoisted(() => ({
   resolveSessionIds: vi.fn(),
   requireOrgRole: vi.fn(),
   requireSession: vi.fn(),
-  transitionWhatsappSession: vi.fn(),
+  requestWhatsappPairing: vi.fn(),
+  disconnectWhatsappSession: vi.fn(),
 }));
 
 vi.mock("@/lib/auth", () => ({
@@ -26,7 +27,8 @@ vi.mock("@/lib/org-scope", async () => {
 });
 vi.mock("@/lib/whatsapp/service", () => ({
   requireSession: mocks.requireSession,
-  transitionWhatsappSession: mocks.transitionWhatsappSession,
+  requestWhatsappPairing: mocks.requestWhatsappPairing,
+  disconnectWhatsappSession: mocks.disconnectWhatsappSession,
 }));
 
 import { GET, POST } from "./route";
@@ -39,6 +41,8 @@ describe("/api/whatsapp/session route", () => {
     __resetRateLimits();
     delete process.env.WA_AUTH_DIR;
     delete process.env.WORKER_USER_ID;
+    delete process.env.WORKER_ORG_ID;
+    delete process.env.WORKER_ORG_IDS;
     mocks.getSession.mockResolvedValue({ id: "w-1", email: "a@b.id" });
     mocks.resolveSessionIds.mockResolvedValue({
       userId: "u-1",
@@ -97,21 +101,14 @@ describe("/api/whatsapp/session route", () => {
     );
     expect((await POST(badActionReq)).status).toBe(400);
 
-    mocks.requireSession.mockResolvedValueOnce({
-      id: "s-1",
-      orgId: "o-1",
-      status: "disconnected",
-      qrCode: null,
-      phone: null,
-      updatedAt: NOW,
-      createdAt: NOW,
-    });
-    mocks.transitionWhatsappSession.mockResolvedValueOnce({
+    mocks.requestWhatsappPairing.mockResolvedValueOnce({
       id: "s-1",
       orgId: "o-1",
       status: "qr",
       qrCode: null,
       phone: null,
+      desiredStatus: "connected",
+      workerHeartbeatAt: null,
       updatedAt: NOW,
       createdAt: NOW,
     });
@@ -122,18 +119,16 @@ describe("/api/whatsapp/session route", () => {
     const qrRes = await POST(qrReq);
     expect(qrRes.status).toBe(200);
     expect((await qrRes.json()).status).toBe("qr");
-    expect(mocks.transitionWhatsappSession).toHaveBeenCalledWith(
-      "u-1",
-      "o-1",
-      "qr",
-    );
+    expect(mocks.requestWhatsappPairing).toHaveBeenCalledWith("u-1", "o-1");
 
-    mocks.transitionWhatsappSession.mockResolvedValueOnce({
+    mocks.disconnectWhatsappSession.mockResolvedValueOnce({
       id: "s-1",
       orgId: "o-1",
       status: "disconnected",
       qrCode: null,
       phone: "628123",
+      desiredStatus: "disconnected",
+      workerHeartbeatAt: null,
       updatedAt: NOW,
       createdAt: NOW,
     });
@@ -144,10 +139,35 @@ describe("/api/whatsapp/session route", () => {
     const discRes = await POST(discReq);
     expect(discRes.status).toBe(200);
     expect((await discRes.json()).status).toBe("disconnected");
-    expect(mocks.transitionWhatsappSession).toHaveBeenLastCalledWith(
+    expect(mocks.disconnectWhatsappSession).toHaveBeenLastCalledWith(
       "u-1",
       "o-1",
-      "disconnected",
     );
+  });
+
+  it("L11 + H15: does not mark another org configured when WORKER_ORG_IDS excludes it and rejects oversized JSON body with 413", async () => {
+    process.env.WA_AUTH_DIR = "/tmp/wa";
+    process.env.WORKER_USER_ID = "u-1";
+    process.env.WORKER_ORG_IDS = "other-org-id";
+    mocks.requireSession.mockResolvedValueOnce({
+      id: "s-1",
+      orgId: "o-1",
+      status: "disconnected",
+      qrCode: null,
+      phone: null,
+      desiredStatus: "disconnected",
+      workerHeartbeatAt: null,
+      updatedAt: NOW,
+      createdAt: NOW,
+    });
+    const getRes = await GET();
+    expect(getRes.status).toBe(200);
+    expect((await getRes.json()).workerConfigured).toBe(false);
+
+    const hugeReq = new Request("https://app.example/api/whatsapp/session", {
+      method: "POST",
+      body: JSON.stringify({ action: "disconnect", pad: "x".repeat(8192) }),
+    });
+    expect((await POST(hugeReq)).status).toBe(413);
   });
 });

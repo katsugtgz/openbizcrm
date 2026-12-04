@@ -86,11 +86,25 @@ export function isAllowedOrigin(request: Request): boolean {
   const origin = request.headers.get("origin");
   const referer = request.headers.get("referer");
   if (!origin && !referer) return true;
-  let expected: string;
+  const allowed = new Set<string>();
   try {
-    expected = new URL(request.url).origin;
+    allowed.add(new URL(request.url).origin);
   } catch {
     return false;
+  }
+  // H13: Behind reverse proxies / non-Vercel `next start`, `request.url` often
+  // holds the internal bind origin (`http://localhost:3000`). Also allow the
+  // configured public app origin from `NEXT_PUBLIC_APP_URL`.
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL?.trim();
+  if (appUrl) {
+    try {
+      const parsed = new URL(appUrl);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        allowed.add(parsed.origin);
+      }
+    } catch {
+      // Ignore malformed env var; fall back to request.url origin only.
+    }
   }
   for (const value of [origin, referer]) {
     if (!value) continue;
@@ -100,9 +114,70 @@ export function isAllowedOrigin(request: Request): boolean {
     } catch {
       return false;
     }
-    if (actual !== expected) return false;
+    if (!allowed.has(actual)) return false;
   }
   return true;
+}
+
+export class PayloadTooLargeError extends Error {
+  constructor(message = "Ukuran payload melebihi batas maksimum.") {
+    super(message);
+    this.name = "PayloadTooLargeError";
+  }
+}
+
+/**
+ * Stream-read a Request body with a strict byte ceiling so unbounded chunked
+ * or huge payloads cannot OOM the Node/Bun process before validation (H14/H15).
+ */
+export async function readRequestBytesWithLimit(
+  request: Request,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  const cl = request.headers.get("content-length");
+  if (cl !== null) {
+    const declared = Number(cl);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      throw new PayloadTooLargeError();
+    }
+  }
+  if (!request.body) {
+    return new Uint8Array(0);
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new PayloadTooLargeError();
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
+export async function readJsonWithLimit<T = unknown>(
+  request: Request,
+  maxBytes: number,
+): Promise<T> {
+  const bytes = await readRequestBytesWithLimit(request, maxBytes);
+  const text = new TextDecoder().decode(bytes);
+  return JSON.parse(text) as T;
 }
 
 // ---- per-conversation AI turn lock ----

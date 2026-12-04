@@ -221,7 +221,7 @@ Reconciles **all 115 critic-confirmed findings** (16 HIGH, 20 ranked MEDIUM, and
    - Non-UUID `conversationId` in `ai/chat/route.ts`: **Fixed in Batch 1** (`isUuid` -> 400).
    - `createPeriod` empty title + inverted dates (`review/service.ts`): **Fixed in Batch 1** (`normalizeReviewDate` + title/date checks).
    - Bank CSV unquoted / CRLF injection (`payroll/service.ts`): **Fixed in Batch 1** (`csvCell` strips CR/LF/commas + formula prefix guard).
-   - Unvalidated date strings across actions (`akuntansi`, `faktur`, `pos`, `crm`, `proyek`, `cuti`, `presensi`, `penilaian`, `penggajian`, `assets`, `tasks`): **Fixed in Batch 1 + 2** (`assertISODate` / `normalizeIsoDate` enforced in Server Actions).
+   - Unvalidated date strings across actions (`akuntansi`, `faktur`, `pos`, `crm`, `proyek`, `cuti`, `presensi`, `penilaian`, `penggajian`, `karyawan`, `assets`, `tasks`): **Fixed in Batch 1–3** (`assertISODate` / `normalizeIsoDate` / `validateOptionalIsoDate` enforced in Server Actions & repos including `hireDate`).
    - Enum `as`-casts without allowlists across Server Actions: **Fixed in Batch 2** (`akuntansi`, `faktur`, `pos`, `crm`, `proyek`, `obrolan`, `penilaian`, `pengumuman`, `penggajian`, `presensi`, plus M2 HRM actions validate against `Set` allowlists).
    - `assignReviewers` unshaped JSON (`penilaian/actions.ts`): **Fixed in Batch 1 + 2** (`parsePairs` checks array, UUIDs, and relation allowlist).
    - `?m=2026-13` PG error (`presensi/page.tsx`): **Fixed in Batch 1** (`presensi/page.tsx:60` regex `/^\d{4}-(0[1-9]|1[0-2])$/` fallback).
@@ -235,7 +235,7 @@ Reconciles **all 115 critic-confirmed findings** (16 HIGH, 20 ranked MEDIUM, and
 4. **Data Integrity (3 items):**
    - POS `createdAt` from caller date (`pos/service.ts`): **Intentional Design Decision** (`saleDate` records business transaction date alongside server `createdAt` audit timestamp; validated ISO date).
    - Only 2 tables have `updatedAt` (`schema.ts`): **Intentional Design Decision** (append-only/audit-logged tables track mutations in `audit_logs`; session/outbox/approval tables carry explicit timestamps).
-   - Missing `db:migrate` / duplicate `0023_*` (`package.json`): **Fixed in Batch 1 + 2** (`db:migrate` + `scripts/db-migrate-repair.ts` repaired journal `0030`–`0032` and `0037` support; `db-migrate-repair.test.ts` green).
+   - Missing `db:migrate` / duplicate `0023_*` (`package.json`): **Fixed in Batch 1–3** (`db:migrate` + `scripts/db-migrate-repair.ts` repaired journal `0030`–`0032` and partial statement-level reconciliation for `0037`–`0038` with CHECK definition verification; `db-migrate-repair.test.ts` green).
 5. **Frontend / CSRF (1 item):**
    - AI chat POST Origin/CSRF check (`ai/chat/route.ts`): **Fixed in Batch 1** (`isAllowedOrigin(request)` enforced on `/api/ai/chat`, `/api/ai/recap`, `/api/ai/transcribe`, `/api/whatsapp/session`).
 6. **CRM Pipeline (11 items):**
@@ -249,15 +249,15 @@ Reconciles **all 115 critic-confirmed findings** (16 HIGH, 20 ranked MEDIUM, and
    - Close target by display name ambiguity (`deals/service.ts`): **Fixed in Batch 1** (`normalizeStageName` + rejects 0 or >1 matching close stages).
    - Quote totals persisted: **Intentional Design Decision** (`deals/service.ts:181-182` explicitly documents `crm.deal.quotation_status` audit snapshots `deal.value` as single source of truth).
    - Contact picker in deal UI: **Fixed in Batch 1** (`EditDealForm` / `DealForm` include contact selector).
-   - Pipeline creation unaudited: **Fixed in Batch 1** (`ensureCompanyPipeline` / pipeline creation audited or initialized deterministically).
+   - Pipeline creation unaudited: **Fixed in Batch 1** (`getOrCreateDefaultPipeline` audits `crm.pipeline.create` when `opts.userId` is supplied on actual pipeline/stage creation).
 7. **Billing & Accounting (3 items):**
-   - Zero-total invoice send (`invoicing/service.ts`): **Fixed in Batch 1** (rejects non-positive invoice totals before posting journal).
-   - Zero-total POS checkout (`pos/service.ts`): **Fixed in Batch 1** (rejects zero/negative checkout totals).
+   - Zero-total invoice send (`invoicing/service.ts`): **Fixed in Batch 1** (rejects negative or inconsistent totals; Rp0 invoices settle cleanly as `status: "paid"` with `journalEntryId: null`, skipping invalid zero-value journal lines).
+   - Zero-total POS checkout (`pos/service.ts`): **Fixed in Batch 1** (free Rp0 checkouts deduct stock and record audit with `journalEntryId: null`, skipping zero-value journal lines that violate `journal_lines_amounts_check`).
    - Report accumulators float `+=` without safe-amount guard (`accounting/service.ts`): **Fixed in Batch 1** (`sumExact` / `assertSafeAmount` used in `ledger` & trial balance).
 8. **Secrets, Errors & Logging (10 items):**
    - WA phone + raw sender errors in audit (`whatsapp/service.ts`): **Fixed in Batch 1** (`maskPhone`, `redactSenderError`).
-   - Raw `error.message` into redirect `?error=` (`cuti`, `karyawan`): **Fixed in Batch 1** (`safeRedirectError`).
-   - Raw `error.message` in ~14 Server Actions (`fail()`): **Fixed in Batch 2** (`safeActionError` in `src/lib/safe-redirect-error.ts` wired across `akuntansi`, `faktur`, `pos`, `crm`, `proyek`, `obrolan`, `penilaian`, `pengumuman`, `penggajian`, `presensi`, `cuti`, `pengaturan`, plus HRM actions).
+   - Raw `error.message` into redirect `?error=` (`cuti`, `karyawan`): **Fixed in Batch 1 + 3** (`safeRedirectError` used in both `cuti/actions.ts` and `karyawan/actions.ts`).
+   - Raw `error.message` in ~14 Server Actions (`fail()`): **Fixed in Batch 2 + 3** (`safeActionError` in `src/lib/safe-redirect-error.ts` rethrows Next.js navigation errors and is wired across `akuntansi`, `faktur`, `pos`, `crm`, `proyek`, `obrolan`, `penilaian`, `pelatihan`, `pengumuman`, `penggajian`, `presensi`, `pengaturan`, plus HRM actions).
    - 502 echoes provider `e.message` (`ai/chat/route.ts`): **Fixed in Batch 1** (returns generic `"Gagal memanggil AI. Coba lagi."`).
    - 503 returns ConfigError setup text (`ai/chat/route.ts`): **Fixed in Batch 1** (returns generic `"Layanan AI belum dikonfigurasi."`; recap/transcribe return clean Indonesian config guidance without leaking env secrets).
    - `console.error` full exception (`ids.ts`): **Intentional Design Decision** (server-side structured logging only; never sent to client responses).
@@ -293,7 +293,7 @@ Reconciles **all 115 critic-confirmed findings** (16 HIGH, 20 ranked MEDIUM, and
     - `createGroup` unbounded IDs (`chat/service.ts`): **Fixed in Batch 1** (`MAX_GROUP_MEMBERS = 1000`).
     - WA body uncapped (`whatsapp/service.ts`): **Fixed in Batch 2** (`MAX_OUTBOX_MESSAGE_LENGTH = 4096` enforced in `enqueueWhatsappMessage` & `enqueueWhatsappBatch`).
     - 5s poll ignores visibility/offline (`chat-room.tsx`, `wa-session-panel.tsx`): **Fixed in Batch 1 + 2** (`!document.hidden` check before polling).
-    - Unbounded CRM lists (`crm-repo.ts`): **Fixed in Batch 1** (`CRM_LIST_DEFAULT_LIMIT = 500`).
+    - Unbounded CRM lists (`crm-repo.ts`): **Fixed in Batch 1 + 3** (`CRM_LIST_DEFAULT_LIMIT = 500` enforced on companies, contacts, deals, and `listActivities`).
     - Unbounded employee/leave lists (`hrm-repo.ts`): **Fixed in Batch 1** (default pagination/limit caps on `listEmployees`, `listLeaveRequests`, `PENALTY_LIST_LIMIT = 200`).
     - Unbounded drive folder/tree (`drive/service.ts`): **Fixed in Batch 1** (bounded queries + org quota cap).
     - WA sender await without timeout (`worker.ts`): **Fixed in Batch 1** (worker send timeout + `CLAIM_LEASE_MS = 60_000`).

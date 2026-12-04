@@ -124,6 +124,8 @@ export function JitsiMeetingPanel({
       <iframe
         src={jitsi.meetingUrl}
         title="Video Meeting Jitsi"
+        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
+        referrerPolicy="no-referrer"
         allow="camera; microphone; fullscreen; display-capture; autoplay"
         className="h-64 w-full rounded-xl border border-border bg-background sm:h-72"
       />

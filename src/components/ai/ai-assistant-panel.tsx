@@ -116,11 +116,15 @@ export function AiAssistantPanel({
         reply?: string;
         error?: string;
       };
+      // M23: Persist server-returned conversationId BEFORE error checks so
+      // 409/502 retries reuse the same conversation instead of orphaning it.
+      if (json.conversationId) setConversationId(json.conversationId);
       if (!res.ok) {
+        setChatMessages((prev) => prev.filter((m) => m.id !== localId));
+        setChatInput((cur) => (cur ? cur : message));
         toast.error(json.error ?? "Gagal memanggil Asisten AI.");
         return;
       }
-      if (json.conversationId) setConversationId(json.conversationId);
       if (json.reply) {
         setChatMessages((prev) => [
           ...prev,
@@ -128,6 +132,8 @@ export function AiAssistantPanel({
         ]);
       }
     } catch {
+      setChatMessages((prev) => prev.filter((m) => m.id !== localId));
+      setChatInput((cur) => (cur ? cur : message));
       toast.error("Gagal menghubungi server AI.");
     } finally {
       setChatSending(false);
@@ -163,13 +169,20 @@ export function AiAssistantPanel({
     return () => clearInterval(id);
   }, [recordingAudio]);
 
+  // M24: Keep blob URL revocation separate from media/speech unmount cleanup
+  // so stopping an audio recording never kills active Web Speech dictation.
   React.useEffect(() => {
     return () => {
       if (recordedPreviewUrl) URL.revokeObjectURL(recordedPreviewUrl);
+    };
+  }, [recordedPreviewUrl]);
+
+  React.useEffect(() => {
+    return () => {
       mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
       speechRef.current?.stop();
     };
-  }, [recordedPreviewUrl]);
+  }, []);
 
   async function startAudioRecording() {
     if (
@@ -337,6 +350,8 @@ export function AiAssistantPanel({
         setTranscript("");
         setElapsedSec(0);
         setRecordedBlob(null);
+        // M24: Clear preview URL on recap submit so its object URL is revoked.
+        setRecordedPreviewUrl(null);
         toast.success("Ringkasan rapat berhasil dibuat.");
       }
     } catch {
@@ -581,9 +596,25 @@ export function AiAssistantPanel({
                       size="sm"
                       variant="secondary"
                       disabled={transcribing}
-                      onClick={() =>
-                        void transcribeFile(recordedBlob, "rekaman-rapat.webm")
-                      }
+                      onClick={() => {
+                        // L15: Match filename extension to recorded MIME so Safari/iOS
+                        // audio/mp4 blobs are not mislabeled as .webm.
+                        const mime = (recordedBlob.type || "").toLowerCase();
+                        const ext =
+                          mime.includes("mp4") || mime.includes("m4a")
+                            ? "m4a"
+                            : mime.includes("ogg")
+                              ? "ogg"
+                              : mime.includes("mpeg") || mime.includes("mp3")
+                                ? "mp3"
+                                : mime.includes("wav")
+                                  ? "wav"
+                                  : "webm";
+                        void transcribeFile(
+                          recordedBlob,
+                          `rekaman-rapat.${ext}`,
+                        );
+                      }}
                     >
                       {transcribing ? (
                         <Loader2

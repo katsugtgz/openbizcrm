@@ -18,6 +18,25 @@ export class ValidationError extends Error {
 }
 
 /**
+ * Re-throw Next.js App Router control-flow exceptions (`redirect`, `notFound`,
+ * `forbidden`, `unauthorized`) so catch blocks using `safeRedirectError` or
+ * `safeActionError` never swallow expired-session redirects (M5).
+ */
+export function rethrowIfNextNavigationError(error: unknown): void {
+  if (typeof error === "object" && error !== null && "digest" in error) {
+    const digest = (error as { digest?: unknown }).digest;
+    if (
+      typeof digest === "string" &&
+      (digest.startsWith("NEXT_REDIRECT") ||
+        digest.startsWith("NEXT_HTTP_ERROR_FALLBACK") ||
+        digest.startsWith("NEXT_NOT_FOUND"))
+    ) {
+      throw error;
+    }
+  }
+}
+
+/**
  * Safe message for ?error= in redirect URLs: ONLY static ValidationError
  * text is reflected (a type whitelist, not a length cap). PG driver
  * errors (constraint detail + values), OrgScopeError, and all other
@@ -25,6 +44,7 @@ export class ValidationError extends Error {
  * browser history, logs, or the Referer header.
  */
 export function safeRedirectError(error: unknown, fallback: string): string {
+  rethrowIfNextNavigationError(error);
   if (error instanceof OrgScopeError) return "Akses ditolak.";
   if (error instanceof ValidationError) return error.message;
   return fallback;
@@ -74,6 +94,7 @@ function hasPgDriverMetadata(error: Error): boolean {
  * errors with `fallback`.
  */
 export function safeActionError(error: unknown, fallback: string): string {
+  rethrowIfNextNavigationError(error);
   if (error instanceof OrgScopeError) return "Akses ditolak.";
   if (
     error instanceof ValidationError ||

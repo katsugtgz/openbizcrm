@@ -57,6 +57,17 @@ export function WaSessionPanel({
   const [busyAction, setBusyAction] = React.useState<
     "request_qr" | "disconnect" | null
   >(null);
+  // H7: Monotonic generation prevents an older in-flight GET poll from
+  // overwriting newer POST state (e.g. disconnect -> stale GET returns qr).
+  const reqSeqRef = React.useRef(0);
+  const pollAbortRef = React.useRef<AbortController | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      reqSeqRef.current += 1;
+      pollAbortRef.current?.abort();
+    };
+  }, []);
 
   const activeQrPayload =
     state.status === "qr" && state.qrCode ? state.qrCode : null;
@@ -87,36 +98,46 @@ export function WaSessionPanel({
       : null;
 
   const refresh = React.useCallback(async (silent = false) => {
+    const seq = ++reqSeqRef.current;
+    pollAbortRef.current?.abort();
+    const ac = new AbortController();
+    pollAbortRef.current = ac;
     if (!silent) setLoading(true);
     try {
       const res = await fetch("/api/whatsapp/session", {
         method: "GET",
         cache: "no-store",
+        signal: ac.signal,
       });
       const json = (await res.json()) as WaSessionApiPayload & {
         error?: string;
       };
+      if (seq !== reqSeqRef.current) return;
       if (!res.ok) {
         if (!silent) toast.error(json.error ?? "Gagal memuat status sesi WA.");
         return;
       }
       setState(json);
-    } catch {
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      if (seq !== reqSeqRef.current) return;
       if (!silent) toast.error("Gagal menghubungi server.");
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && seq === reqSeqRef.current) setLoading(false);
     }
   }, []);
 
   React.useEffect(() => {
     if (state.status !== "qr" && state.status !== "connecting") return;
     const id = setInterval(() => {
-      if (!document.hidden) void refresh(true);
+      if (!document.hidden && busyAction === null) void refresh(true);
     }, 5000);
     return () => clearInterval(id);
-  }, [state.status, refresh]);
+  }, [state.status, busyAction, refresh]);
 
   async function runAction(action: "request_qr" | "disconnect") {
+    const seq = ++reqSeqRef.current;
+    pollAbortRef.current?.abort();
     setBusyAction(action);
     try {
       const res = await fetch("/api/whatsapp/session", {
@@ -127,6 +148,7 @@ export function WaSessionPanel({
       const json = (await res.json()) as WaSessionApiPayload & {
         error?: string;
       };
+      if (seq !== reqSeqRef.current) return;
       if (!res.ok) {
         toast.error(json.error ?? "Aksi sesi WhatsApp gagal.");
         return;
@@ -138,9 +160,11 @@ export function WaSessionPanel({
           : "Permintaan pairing QR dikirim.",
       );
     } catch {
-      toast.error("Gagal menghubungi server.");
+      if (seq === reqSeqRef.current) {
+        toast.error("Gagal menghubungi server.");
+      }
     } finally {
-      setBusyAction(null);
+      if (seq === reqSeqRef.current) setBusyAction(null);
     }
   }
 

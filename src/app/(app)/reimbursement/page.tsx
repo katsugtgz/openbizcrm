@@ -113,6 +113,7 @@ async function ReimbursementSection({
             employees={employees.map((e) => ({
               id: e.id,
               label: `${e.name} (${e.employeeNo})`,
+              userId: e.userId,
             }))}
             isAdmin={isAdmin}
             todayISO={jakartaDateISO(new Date())}
@@ -142,6 +143,7 @@ async function ReimbursementSection({
                 {rows.map((r) => {
                   const meta = STATUS_META[r.displayStatus];
                   const canApprove =
+                    isAdmin &&
                     r.approvalStatus === "pending" &&
                     r.currentApproverId === userId;
                   const canPay =

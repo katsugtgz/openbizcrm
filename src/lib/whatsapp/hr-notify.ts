@@ -197,7 +197,10 @@ async function sendOne(
           severity: event.severity,
           points: event.points,
           reason: event.reason,
-          dedupeKey: `penalty:${event.penaltyId ?? `${event.employeeId}:${event.points}:${event.reason.trim().slice(0, 32)}`}`,
+          // M20: Require unique penaltyId per penalty event (falling back to a
+          // fresh UUID if omitted by a legacy caller) so repeat penalties with
+          // similar reason/points are never permanently dropped by dedupe.
+          dedupeKey: `penalty:${event.penaltyId ?? crypto.randomUUID()}`,
         }),
       );
   }

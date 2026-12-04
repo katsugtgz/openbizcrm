@@ -1,7 +1,6 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { connection } from "next/server";
-import { getSignInUrl } from "@workos-inc/authkit-nextjs";
 import {
   ArrowLeft,
   ArrowRight,
@@ -58,12 +57,15 @@ const SEED_USERS = [
   },
 ] as const;
 
-/** Runtime-only: WorkOS authorization URL is uncached, per-request data. */
-async function WorkosSignIn() {
-  const signInUrl = await getSignInUrl();
+/**
+ * WorkOS sign-in trigger (C1): navigates to the Route Handler `/api/auth/sign-in`
+ * which calls `getSignInUrl()` (sets the PKCE cookie) and redirects to WorkOS.
+ * Plain `<a>` avoids Next.js RSC prefetch/CORS on external redirects.
+ */
+function WorkosSignIn() {
   return (
     <Button asChild size="lg" className="w-full rounded-xl">
-      <a href={signInUrl}>
+      <a href="/api/auth/sign-in">
         Masuk dengan WorkOS
         <ArrowRight className="size-4" aria-hidden="true" />
       </a>
@@ -115,15 +117,7 @@ async function SignInBody() {
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {!demoMode && workosConfigured ? (
-            <Suspense
-              fallback={
-                <Button size="lg" className="w-full rounded-xl" disabled>
-                  Memuat…
-                </Button>
-              }
-            >
-              <WorkosSignIn />
-            </Suspense>
+            <WorkosSignIn />
           ) : !demoMode ? (
             <div className="rounded-xl border border-status-warning-border/75 bg-status-warning-bg px-4 py-3 text-left text-xs leading-relaxed text-status-warning-fg">
               Autentikasi WorkOS belum dikonfigurasi. Isi{" "}

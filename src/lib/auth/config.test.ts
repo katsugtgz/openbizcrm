@@ -109,4 +109,31 @@ describe("auth readiness predicates", () => {
     expect(fakeSessionActive()).toBe(false);
     expect(isWorkosConfigured()).toBe(true);
   });
+
+  it("H2: partial WorkOS env blocks SHOWCASE_MODE=1 (fail closed)", () => {
+    // Even if only WORKOS_API_KEY is set and client/cookie vars are blank,
+    // SHOWCASE_MODE=1 must NEVER activate passwordless SessionFake in prod.
+    setEnv({
+      NODE_ENV: "production",
+      SHOWCASE_MODE: "1",
+      WORKOS_API_KEY: "sk_live_partial",
+    });
+    expect(isShowcaseModeEnabled()).toBe(false);
+    expect(isDemoLoginActive()).toBe(false);
+    expect(fakeSessionActive()).toBe(false);
+  });
+
+  it("H3: leftover AUTH_FAKE=1 in production still keeps isWorkosConfigured() true", () => {
+    setEnv({
+      NODE_ENV: "production",
+      AUTH_FAKE: "1",
+      WORKOS_API_KEY: "sk_live_x",
+      WORKOS_CLIENT_ID: "client_x",
+      WORKOS_COOKIE_PASSWORD: "c".repeat(32),
+      NEXT_PUBLIC_WORKOS_REDIRECT_URI: "https://example.com/api/auth/callback",
+    });
+    expect(isDemoLoginActive()).toBe(false);
+    expect(fakeSessionActive()).toBe(false);
+    expect(isWorkosConfigured()).toBe(true);
+  });
 });

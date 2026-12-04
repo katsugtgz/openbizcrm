@@ -4,7 +4,7 @@
  * employee reads go through repos/hrm. Unpaid-leave days come from approved
  * `izin` leave requests (izin tanpa saldo memotong gaji; cuti/sakit tidak).
  */
-import { and, eq, gte, inArray, lte } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lte } from "drizzle-orm";
 import { db } from "@/db";
 import {
   approvalRequests,
@@ -21,6 +21,7 @@ import { requireOrgRole, hasRole } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
 import { currentState } from "@/lib/approval";
 import {
+  computeNextLoanInstallment,
   listActiveLoanInstallmentsForOrg,
   nextLoanStateAfterInstallment,
   type ActiveLoanInstallmentSummary,
@@ -249,6 +250,8 @@ function monthsWorkedAt(
 ): number {
   if (!hireDate) return 12;
   const hire = new Date(`${hireDate}T00:00:00Z`);
+  // M47 defense-in-depth: guard against legacy non-ISO hireDate values in DB.
+  if (Number.isNaN(hire.getTime())) return 12;
   const runEnd = new Date(Date.UTC(year, month, 0)); // akhir bulan run
   const months =
     (runEnd.getUTCFullYear() - hire.getUTCFullYear()) * 12 +
@@ -348,18 +351,12 @@ export async function runPayroll(
     );
   }
 
-  const [unpaid, activeLoans] = await Promise.all([
-    unpaidLeaveDaysByEmployee(orgId, year, month),
-    listActiveLoanInstallmentsForOrg(orgId),
-  ]);
-  const selectedEmpSet = new Set(selected.map((e) => e.id));
-  const candidateLoans = activeLoans.filter((l) =>
-    selectedEmpSet.has(l.employeeId),
-  );
+  const unpaid = await unpaidLeaveDaysByEmployee(orgId, year, month);
+  const selectedEmpIds = selected.map((e) => e.id);
 
-  // Atomic: insert run + every slip + loan installment updates + audit in
-  // one transaction. A crash mid-transaction rolls everything back, so a
-  // retry is not blocked by DUPLICATE_PERIOD from a partial run.
+  // Atomic: insert run + lock active loans inside tx (M43) + every slip +
+  // loan installment updates + audit in one transaction. A crash mid-transaction
+  // rolls everything back, so a retry is not blocked by DUPLICATE_PERIOD.
   const result = await db.transaction(async (tx) => {
     let run!: PayrollRun;
     try {
@@ -373,36 +370,55 @@ export async function runPayroll(
     // TS: run pasti terisi (insert gagal selalu melempar).
     const payrollRun: PayrollRun = run;
 
-    let loansForRun: ActiveLoanInstallmentSummary[] = [];
-    if (candidateLoans.length > 0) {
-      const locked = await tx
-        .select({
-          loanId: employeeLoans.id,
-          employeeId: employeeLoans.employeeId,
-          monthlyInstallment: employeeLoans.monthlyInstallment,
-          installmentsPaid: employeeLoans.installmentsPaid,
-          installmentsTotal: employeeLoans.installmentsTotal,
-        })
-        .from(employeeLoans)
-        .where(
-          and(
-            eq(employeeLoans.orgId, orgId),
-            eq(employeeLoans.status, "active"),
-            inArray(
-              employeeLoans.id,
-              candidateLoans.map((l) => l.loanId),
-            ),
-          ),
-        )
-        .for("update");
-      loansForRun = locked.map((r) => ({
-        ...r,
-        remainingInstallments: Math.max(
-          0,
-          r.installmentsTotal - r.installmentsPaid,
+    // M43: Snapshot & lock all active loans for selected employees INSIDE tx
+    // ordered deterministically by id ASC so concurrent approvals are not missed
+    // and concurrent lock acquisitions cannot AB-BA deadlock.
+    const locked = await tx
+      .select({
+        loanId: employeeLoans.id,
+        employeeId: employeeLoans.employeeId,
+        principalAmount: employeeLoans.principalAmount,
+        monthlyInstallment: employeeLoans.monthlyInstallment,
+        installmentsPaid: employeeLoans.installmentsPaid,
+        installmentsTotal: employeeLoans.installmentsTotal,
+      })
+      .from(employeeLoans)
+      .where(
+        and(
+          eq(employeeLoans.orgId, orgId),
+          eq(employeeLoans.status, "active"),
+          inArray(employeeLoans.employeeId, selectedEmpIds),
         ),
-      }));
-    }
+      )
+      .orderBy(asc(employeeLoans.id))
+      .for("update");
+
+    const loansForRun: ActiveLoanInstallmentSummary[] = locked
+      .map((r) => {
+        const clampedDue =
+          r.principalAmount !== undefined
+            ? computeNextLoanInstallment(
+                r.principalAmount,
+                r.monthlyInstallment,
+                r.installmentsPaid,
+                r.installmentsTotal,
+              )
+            : r.monthlyInstallment;
+        return {
+          loanId: r.loanId,
+          employeeId: r.employeeId,
+          principalAmount: r.principalAmount,
+          baseMonthlyInstallment: r.monthlyInstallment,
+          monthlyInstallment: clampedDue,
+          installmentsPaid: r.installmentsPaid,
+          installmentsTotal: r.installmentsTotal,
+          remainingInstallments: Math.max(
+            0,
+            r.installmentsTotal - r.installmentsPaid,
+          ),
+        };
+      })
+      .filter((l) => l.monthlyInstallment > 0);
     const loansByEmp = groupLoansByEmployee(loansForRun);
 
     // Compute every slip in memory first, then insert multiple rows per
@@ -442,6 +458,8 @@ export async function runPayroll(
       const next = nextLoanStateAfterInstallment(
         loan.installmentsPaid,
         loan.installmentsTotal,
+        loan.principalAmount,
+        loan.baseMonthlyInstallment ?? loan.monthlyInstallment,
       );
       // react-doctor-disable-next-line react-doctor/async-await-in-loop -- serialised inside the same payroll tx over already-locked loan rows
       await tx

@@ -27,12 +27,15 @@ import {
   isAllowedOrigin,
   isInsecureGatewayUrl,
   isUuid,
+  PayloadTooLargeError,
+  readJsonWithLimit,
   toDomainErrorResponse,
   tryBeginTurn,
 } from "@/app/api/_lib/guards";
 
 /** Batas panjang pesan (cubic route.ts:37). */
 const MAX_MESSAGE_LENGTH = 4000;
+const MAX_CHAT_BODY_BYTES = 64 * 1024;
 
 /** Throttle endpoint AI mahal: 20 permintaan/menit per user. */
 const CHAT_RATE_LIMIT = 20;
@@ -84,16 +87,22 @@ export async function POST(request: Request) {
   let message: string;
   let requestedConversationId: string | null;
   try {
-    const body = (await request.json()) as {
+    const body = await readJsonWithLimit<{
       message?: unknown;
       conversationId?: unknown;
-    };
-    message = typeof body.message === "string" ? body.message.trim() : "";
+    }>(request, MAX_CHAT_BODY_BYTES);
+    message = typeof body?.message === "string" ? body.message.trim() : "";
     requestedConversationId =
-      typeof body.conversationId === "string" && body.conversationId
+      typeof body?.conversationId === "string" && body.conversationId
         ? body.conversationId
         : null;
-  } catch {
+  } catch (e) {
+    if (e instanceof PayloadTooLargeError) {
+      return Response.json(
+        { error: "Ukuran payload pesan melebihi batas maksimum." },
+        { status: 413 },
+      );
+    }
     return Response.json({ error: "Body JSON tidak valid." }, { status: 400 });
   }
   if (!message) {

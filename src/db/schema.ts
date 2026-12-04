@@ -79,6 +79,12 @@ export const users = pgTable("users", {
   needsOrg: boolean("needs_org").default(false).notNull(),
 });
 
+export const orgInvitationStatusEnum = pgEnum("org_invitation_status", [
+  "pending",
+  "accepted",
+  "revoked",
+]);
+
 export const orgMemberships = pgTable(
   "org_memberships",
   {
@@ -90,11 +96,46 @@ export const orgMemberships = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     role: roleEnum("role").notNull().default("member"),
+    /** Soft-revocation timestamp: non-null denies all org access while preserving FK integrity for 360 reviews. */
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
   },
   (table) => [
     unique("org_memberships_org_user_unique").on(table.orgId, table.userId),
   ],
 );
+
+export const orgInvitations = pgTable(
+  "org_invitations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    email: text("email").notNull(),
+    role: roleEnum("role").notNull().default("member"),
+    invitedBy: uuid("invited_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    token: uuid("token").defaultRandom().notNull().unique(),
+    status: orgInvitationStatusEnum("status").notNull().default("pending"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [
+    uniqueIndex("org_invitations_org_email_pending_unique")
+      .on(t.orgId, sql`lower(${t.email})`)
+      .where(sql`status = 'pending'`),
+    index("org_invitations_lower_email_status_idx").on(
+      sql`lower(${t.email})`,
+      t.status,
+    ),
+  ],
+);
+
+export type OrgInvitation = typeof orgInvitations.$inferSelect;
 
 // ---------------------------------------------------------------------------
 // HRM
@@ -203,6 +244,10 @@ export const employees = pgTable(
     // Parent key for tenant-aware composite FKs (bughunt data-tenant).
     unique("employees_id_org_key").on(t.id, t.orgId),
     unique("employees_org_no_unique").on(t.orgId, t.employeeNo),
+    uniqueIndex("employees_org_no_lower_unique").on(
+      t.orgId,
+      sql`lower(${t.employeeNo})`,
+    ),
     // Satu user = satu karyawan per org (NULL bebas ganda di PG) — target
     // link slip gaji (cubic pr10 payslip:73).
     unique("employees_org_user_unique").on(t.orgId, t.userId),
@@ -306,6 +351,11 @@ export const employeeShifts = pgTable(
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (t) => [
+    unique("employee_shifts_org_emp_date_unique").on(
+      t.orgId,
+      t.employeeId,
+      t.effectiveDate,
+    ),
     index("employee_shifts_org_emp_idx").on(
       t.orgId,
       t.employeeId,
@@ -375,10 +425,7 @@ export const reimbursements = pgTable(
     amount: bigint("amount", { mode: "number" }).notNull(),
     expenseDate: date("expense_date").notNull(),
     notes: text("notes"),
-    approvalId: uuid("approval_id").references(
-      (): AnyPgColumn => approvalRequests.id,
-      { onDelete: "set null" },
-    ),
+    approvalId: uuid("approval_id"),
     paidAt: timestamp("paid_at", { withTimezone: true }),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
@@ -389,10 +436,15 @@ export const reimbursements = pgTable(
       sql`amount > 0 AND amount <= 9007199254740991`,
     ),
     foreignKey({
+      name: "reimbursements_approval_org_fk",
+      columns: [t.approvalId, t.orgId],
+      foreignColumns: [approvalRequests.id, approvalRequests.organizationId],
+    }).onDelete("restrict"),
+    foreignKey({
       name: "reimbursements_employee_org_fk",
       columns: [t.employeeId, t.orgId],
       foreignColumns: [employees.id, employees.orgId],
-    }).onDelete("cascade"),
+    }).onDelete("restrict"),
   ],
 );
 
@@ -430,28 +482,35 @@ export const canteenClaims = pgTable(
     itemName: text("item_name").notNull(),
     amount: bigint("amount", { mode: "number" }).notNull(),
     claimDate: date("claim_date").notNull(),
-    approvalId: uuid("approval_id").references(
-      (): AnyPgColumn => approvalRequests.id,
-      { onDelete: "set null" },
-    ),
+    approvalId: uuid("approval_id"),
+    /** True while pending/approved; set false on rejection so employee may re-claim. */
+    isActive: boolean("is_active").notNull().default(true),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (t) => [
     index("canteen_claims_org_date_idx").on(t.orgId, t.claimDate),
+    uniqueIndex("canteen_claims_org_emp_date_active_unique")
+      .on(t.orgId, t.employeeId, t.claimDate)
+      .where(sql`is_active = true`),
     check(
       "canteen_claims_amount_check",
       sql`amount >= 0 AND amount <= 9007199254740991`,
     ),
     foreignKey({
+      name: "canteen_claims_approval_org_fk",
+      columns: [t.approvalId, t.orgId],
+      foreignColumns: [approvalRequests.id, approvalRequests.organizationId],
+    }).onDelete("restrict"),
+    foreignKey({
       name: "canteen_claims_employee_org_fk",
       columns: [t.employeeId, t.orgId],
       foreignColumns: [employees.id, employees.orgId],
-    }).onDelete("cascade"),
+    }).onDelete("restrict"),
     foreignKey({
       name: "canteen_claims_menu_org_fk",
       columns: [t.menuId, t.orgId],
       foreignColumns: [canteenMenus.id, canteenMenus.orgId],
-    }).onDelete("set null"),
+    }).onDelete("restrict"),
   ],
 );
 
@@ -527,7 +586,7 @@ export const jobCandidates = pgTable(
       name: "job_candidates_employee_org_fk",
       columns: [t.employeeId, t.orgId],
       foreignColumns: [employees.id, employees.orgId],
-    }).onDelete("set null"),
+    }).onDelete("restrict"),
   ],
 );
 
@@ -570,7 +629,7 @@ export const employeeSavings = pgTable(
       name: "employee_savings_employee_org_fk",
       columns: [t.employeeId, t.orgId],
       foreignColumns: [employees.id, employees.orgId],
-    }).onDelete("cascade"),
+    }).onDelete("restrict"),
   ],
 );
 
@@ -589,10 +648,7 @@ export const employeeLoans = pgTable(
       mode: "number",
     }).notNull(),
     purpose: text("purpose"),
-    approvalId: uuid("approval_id").references(
-      (): AnyPgColumn => approvalRequests.id,
-      { onDelete: "set null" },
-    ),
+    approvalId: uuid("approval_id"),
     status: loanStatusEnum("status").notNull().default("pending"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
@@ -607,10 +663,15 @@ export const employeeLoans = pgTable(
       sql`installments_total >= 1 AND installments_total <= 120 AND installments_paid >= 0 AND installments_paid <= installments_total`,
     ),
     foreignKey({
+      name: "employee_loans_approval_org_fk",
+      columns: [t.approvalId, t.orgId],
+      foreignColumns: [approvalRequests.id, approvalRequests.organizationId],
+    }).onDelete("restrict"),
+    foreignKey({
       name: "employee_loans_employee_org_fk",
       columns: [t.employeeId, t.orgId],
       foreignColumns: [employees.id, employees.orgId],
-    }).onDelete("cascade"),
+    }).onDelete("restrict"),
   ],
 );
 
@@ -688,13 +749,24 @@ export const leaveRequests = pgTable(
     reason: text("reason"),
     attachmentUrl: text("attachment_url"),
     /** approval_requests.id — rantai persetujuan (approval store). */
-    approvalId: uuid("approval_id").references(() => approvalRequests.id, {
-      onDelete: "set null",
-    }),
+    approvalId: uuid("approval_id"),
+    /** True while pending/approved; set false on rejection so employee may re-apply. */
+    isActive: boolean("is_active").notNull().default(true),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (t) => [
+    index("leave_requests_org_emp_dates_idx").on(
+      t.orgId,
+      t.employeeId,
+      t.startDate,
+      t.endDate,
+    ),
     check("leave_requests_dates_check", sql`end_date >= start_date`),
+    foreignKey({
+      name: "leave_requests_approval_org_fk",
+      columns: [t.approvalId, t.orgId],
+      foreignColumns: [approvalRequests.id, approvalRequests.organizationId],
+    }).onDelete("restrict"),
     foreignKey({
       name: "leave_requests_employee_org_fk",
       columns: [t.employeeId, t.orgId],
@@ -775,6 +847,7 @@ export const approvalRequests = pgTable(
       t.organizationId,
       t.requestId,
     ),
+    unique("approval_requests_id_org_key").on(t.id, t.organizationId),
   ],
 );
 
@@ -832,6 +905,10 @@ export const payslips = pgTable(
   },
   (table) => [
     unique("payslips_run_employee_unique").on(table.runId, table.employeeId),
+    check(
+      "payslips_net_amount_check",
+      sql`net_amount >= 0 AND net_amount <= 9007199254740991`,
+    ),
     foreignKey({
       name: "payslips_run_org_fk",
       columns: [table.runId, table.orgId],
@@ -1178,7 +1255,10 @@ export const crmDeals = pgTable(
     index("crm_deals_org_pipeline_idx").on(t.orgId, t.pipelineId),
     // Parent key for tenant-aware composite FKs (bughunt data-tenant).
     unique("crm_deals_id_org_key").on(t.id, t.orgId),
-    check("crm_deals_value_check", sql`value >= 0`),
+    check(
+      "crm_deals_value_check",
+      sql`value >= 0 AND value <= 9007199254740991`,
+    ),
     foreignKey({
       name: "crm_deals_pipeline_org_fk",
       columns: [t.pipelineId, t.orgId],
@@ -1451,7 +1531,10 @@ export const products = pgTable(
     check("products_stock_nonnegative", sql`stock_qty >= 0`),
     // Parent key for tenant-aware composite FKs (bughunt data-tenant).
     unique("products_id_org_key").on(t.id, t.orgId),
-    check("products_price_check", sql`price >= 0`),
+    check(
+      "products_price_check",
+      sql`price >= 0 AND price <= 9007199254740991`,
+    ),
   ],
 );
 
@@ -1501,7 +1584,7 @@ export const posSales = pgTable(
     check("pos_sales_tax_pct_check", sql`tax_pct >= 0 AND tax_pct <= 100`),
     check(
       "pos_sales_amounts_check",
-      sql`subtotal >= 0 AND tax_amount >= 0 AND total >= 0`,
+      sql`subtotal >= 0 AND subtotal <= 9007199254740991 AND tax_amount >= 0 AND tax_amount <= 9007199254740991 AND total >= 0 AND total <= 9007199254740991`,
     ),
   ],
 );
@@ -1525,7 +1608,7 @@ export const posSaleItems = pgTable(
     check("pos_sale_items_qty_check", sql`qty >= 1`),
     check(
       "pos_sale_items_amounts_check",
-      sql`unit_price >= 0 AND line_total >= 0`,
+      sql`unit_price >= 0 AND unit_price <= 9007199254740991 AND line_total >= 0 AND line_total <= 9007199254740991`,
     ),
     foreignKey({
       name: "pos_sale_items_sale_org_fk",
@@ -1598,7 +1681,7 @@ export const invoices = pgTable(
     check("invoices_tax_pct_check", sql`tax_pct >= 0 AND tax_pct <= 100`),
     check(
       "invoices_amounts_check",
-      sql`subtotal >= 0 AND tax_amount >= 0 AND total >= 0 AND paid_amount >= 0`,
+      sql`subtotal >= 0 AND subtotal <= 9007199254740991 AND tax_amount >= 0 AND tax_amount <= 9007199254740991 AND total >= 0 AND total <= 9007199254740991 AND paid_amount >= 0 AND paid_amount <= 9007199254740991`,
     ),
     foreignKey({
       name: "invoices_company_org_fk",
@@ -1631,7 +1714,7 @@ export const invoiceItems = pgTable(
     check("invoice_items_qty_check", sql`qty >= 1`),
     check(
       "invoice_items_amounts_check",
-      sql`unit_price >= 0 AND line_total >= 0`,
+      sql`unit_price >= 0 AND unit_price <= 9007199254740991 AND line_total >= 0 AND line_total <= 9007199254740991`,
     ),
     foreignKey({
       name: "invoice_items_invoice_org_fk",
@@ -1670,7 +1753,10 @@ export const invoicePayments = pgTable(
       foreignColumns: [journalEntries.orgId, journalEntries.id],
     }),
     index("invoice_payments_invoice_idx").on(t.invoiceId),
-    check("invoice_payments_amount_check", sql`amount >= 0`),
+    check(
+      "invoice_payments_amount_check",
+      sql`amount >= 0 AND amount <= 9007199254740991`,
+    ),
     foreignKey({
       name: "invoice_payments_invoice_org_fk",
       columns: [t.orgId, t.invoiceId],
@@ -1712,7 +1798,10 @@ export const budgets = pgTable(
       t.period,
     ),
     check("budgets_period_format", sql`period ~ '^[0-9]{4}-[0-9]{2}$'`),
-    check("budgets_amount_check", sql`amount >= 0`),
+    check(
+      "budgets_amount_check",
+      sql`amount >= 0 AND amount <= 9007199254740991`,
+    ),
     foreignKey({
       name: "budgets_account_org_fk",
       columns: [t.orgId, t.accountId],
@@ -1768,11 +1857,11 @@ export const fixedAssets = pgTable(
     index("fixed_assets_org_status_idx").on(t.orgId, t.status),
     check(
       "fixed_assets_depreciable_check",
-      sql`salvage_value <= cost AND useful_life_months >= 1`,
+      sql`salvage_value <= cost AND useful_life_months >= 1 AND useful_life_months <= 1200`,
     ),
     check(
       "fixed_assets_amounts_check",
-      sql`cost >= 0 AND salvage_value >= 0 AND total_depreciated >= 0`,
+      sql`cost >= 0 AND cost <= 9007199254740991 AND salvage_value >= 0 AND salvage_value <= 9007199254740991 AND total_depreciated >= 0 AND total_depreciated <= 9007199254740991`,
     ),
     foreignKey({
       name: "fixed_assets_expense_account_org_fk",
@@ -1824,10 +1913,20 @@ export const whatsappSessions = pgTable(
     qrCode: text("qr_code"),
     /** Nomor telepon tersambung saat status "connected". */
     phone: text("phone"),
+    /** Status kendali admin ('connected' | 'disconnected') yang dibaca worker Baileys. */
+    desiredStatus: text("desired_status").notNull().default("connected"),
+    /** Heartbeat terakhir dari proses worker untuk org ini. */
+    workerHeartbeatAt: timestamp("worker_heartbeat_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at").defaultNow().notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
-  (t) => [unique("whatsapp_sessions_org_unique").on(t.orgId)],
+  (t) => [
+    unique("whatsapp_sessions_org_unique").on(t.orgId),
+    check(
+      "whatsapp_sessions_desired_status_check",
+      sql`desired_status IN ('connected', 'disconnected')`,
+    ),
+  ],
 );
 
 /** Antrean kirim WA; worker (src/lib/whatsapp/worker.ts) menguras baris queued. */
@@ -1847,6 +1946,8 @@ export const whatsappOutbox = pgTable(
     /** Lease klaim worker (cubic pr10 wa-service:340): reclaim hanya boleh
      * mengambil baris sending yang lease-nya kedaluwarsa. */
     claimedAt: timestamp("claimed_at"),
+    /** Token fencing per klaim agar worker basi tidak menimpa klaim aktif. */
+    claimToken: text("claim_token"),
     /** Kunci idempotensi opsional per org (hanya unik bila NOT NULL). */
     dedupeKey: text("dedupe_key"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -1964,7 +2065,7 @@ export const aiMeetingRecaps = pgTable(
     index("ai_meeting_recaps_org_created_idx").on(t.orgId, t.createdAt),
     check(
       "ai_meeting_recaps_duration_check",
-      sql`audio_duration_sec IS NULL OR audio_duration_sec >= 0`,
+      sql`audio_duration_sec IS NULL OR (audio_duration_sec >= 0 AND audio_duration_sec <= 86400)`,
     ),
   ],
 );
@@ -1990,6 +2091,8 @@ export const chatConversations = pgTable(
       .references(() => organizations.id, { onDelete: "cascade" }),
     kind: chatKindEnum("kind").notNull().default("group"),
     name: text("name"),
+    /** Token acak per percakapan untuk slug ruang Jitsi; dirotasi saat offboarding anggota. */
+    meetingToken: uuid("meeting_token").defaultRandom().notNull(),
     createdBy: uuid("created_by").references(() => users.id, {
       onDelete: "set null",
     }),
@@ -2380,10 +2483,10 @@ export const reviewAssignments = pgTable(
     periodId: uuid("period_id").notNull(),
     reviewerUserId: uuid("reviewer_user_id")
       .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
+      .references(() => users.id, { onDelete: "restrict" }),
     revieweeUserId: uuid("reviewee_user_id")
       .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
+      .references(() => users.id, { onDelete: "restrict" }),
     // Keanggotaan penilai & yang dinilai di org yang sama (cubic 0022:101):
     // FK komposit ke org_memberships(org_id, user_id) — DB menolak anggota
     // lintas-org tanpa andal cek aplikasi.

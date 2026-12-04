@@ -5,9 +5,11 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
   Building2,
+  Mail,
   MapPin,
   MessageCircle,
   ShieldCheck,
+  UserMinus,
   Users,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -32,8 +34,12 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
+  acceptInvitationAction,
   addMemberByEmailAction,
   createBranchAction,
+  declineInvitationAction,
+  removeMemberAction,
+  revokeInvitationAction,
   toggleWaNotifyAction,
   updateMemberRoleAction,
   updateOrgProfileAction,
@@ -58,6 +64,21 @@ export interface PengaturanMemberItem {
   name: string | null;
   email: string;
   role: "owner" | "admin" | "member";
+}
+
+export interface PengaturanSentInvitation {
+  id: string;
+  email: string;
+  role: "owner" | "admin" | "member";
+  expiresAt: string;
+}
+
+export interface PengaturanIncomingInvitation {
+  id: string;
+  orgId: string;
+  orgName: string;
+  role: "owner" | "admin" | "member";
+  expiresAt: string;
 }
 
 export interface PengaturanWaStatus {
@@ -126,7 +147,9 @@ export function OrgProfileSection({
       <CardContent>
         {canEdit ? (
           <form
-            action={(fd) => {
+            onSubmit={(e) => {
+              e.preventDefault();
+              const fd = new FormData(e.currentTarget);
               startTransition(async () => {
                 const res = await updateOrgProfileAction(fd);
                 if (!res.ok) {
@@ -249,7 +272,9 @@ export function BranchesSection({
         {canEdit && (
           <form
             ref={formRef}
-            action={(fd) => {
+            onSubmit={(e) => {
+              e.preventDefault();
+              const fd = new FormData(e.currentTarget);
               startTransition(async () => {
                 const res = await createBranchAction(fd);
                 if (!res.ok) {
@@ -328,11 +353,15 @@ function MemberRoleSelect({
 
 export function MembersSection({
   members,
+  sentInvitations = [],
+  incomingInvitations = [],
   currentUserId,
   canAddMember,
   isOwner,
 }: {
   members: PengaturanMemberItem[];
+  sentInvitations?: PengaturanSentInvitation[];
+  incomingInvitations?: PengaturanIncomingInvitation[];
   currentUserId: string;
   canAddMember: boolean;
   isOwner: boolean;
@@ -358,6 +387,50 @@ export function MembersSection({
     router.refresh();
   }
 
+  function handleRemoveMember(targetUserId: string) {
+    startTransition(async () => {
+      const fd = new FormData();
+      fd.set("targetUserId", targetUserId);
+      const res = await removeMemberAction(fd);
+      if (!res.ok) {
+        toast.error(res.error);
+        return;
+      }
+      toast.success(res.message);
+      router.refresh();
+    });
+  }
+
+  function handleRevokeInvite(invitationId: string) {
+    startTransition(async () => {
+      const fd = new FormData();
+      fd.set("invitationId", invitationId);
+      const res = await revokeInvitationAction(fd);
+      if (!res.ok) {
+        toast.error(res.error);
+        return;
+      }
+      toast.success(res.message);
+      router.refresh();
+    });
+  }
+
+  function handleIncomingInvite(invitationId: string, accept: boolean) {
+    startTransition(async () => {
+      const fd = new FormData();
+      fd.set("invitationId", invitationId);
+      const res = accept
+        ? await acceptInvitationAction(fd)
+        : await declineInvitationAction(fd);
+      if (!res.ok) {
+        toast.error(res.error);
+        return;
+      }
+      toast.success(res.message);
+      router.refresh();
+    });
+  }
+
   return (
     <Card>
       <CardHeader>
@@ -370,12 +443,62 @@ export function MembersSection({
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-5">
+        {incomingInvitations.length > 0 && (
+          <div className="space-y-2 rounded-xl border border-status-info-border/75 bg-status-info-bg/40 p-3.5">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+              <Mail className="size-3.5 text-brand-text" aria-hidden="true" />
+              Undangan Organisasi untuk Anda
+            </div>
+            <div className="space-y-2">
+              {incomingInvitations.map((inv) => (
+                <div
+                  key={inv.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs"
+                >
+                  <span>
+                    Anda diundang bergabung ke{" "}
+                    <strong className="font-semibold text-foreground">
+                      {inv.orgName}
+                    </strong>{" "}
+                    sebagai{" "}
+                    <Badge variant={ROLE_VARIANT[inv.role] ?? "neutral"}>
+                      {ROLE_LABEL[inv.role] ?? inv.role}
+                    </Badge>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={pending}
+                      onClick={() => handleIncomingInvite(inv.id, true)}
+                    >
+                      Terima
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={pending}
+                      onClick={() => handleIncomingInvite(inv.id, false)}
+                    >
+                      Tolak
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>Nama</TableHead>
               <TableHead>Email</TableHead>
               <TableHead className="w-44">Peran</TableHead>
+              {isOwner && (
+                <TableHead className="w-28 text-right">Aksi</TableHead>
+              )}
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -405,15 +528,68 @@ export function MembersSection({
                     </Badge>
                   )}
                 </TableCell>
+                {isOwner && (
+                  <TableCell className="text-right">
+                    {m.userId !== currentUserId && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={pending}
+                        className="text-destructive hover:text-destructive"
+                        onClick={() => handleRemoveMember(m.userId)}
+                      >
+                        <UserMinus className="size-3.5" aria-hidden="true" />
+                        Cabut
+                      </Button>
+                    )}
+                  </TableCell>
+                )}
               </TableRow>
             ))}
           </TableBody>
         </Table>
 
+        {canAddMember && sentInvitations.length > 0 && (
+          <div className="space-y-2 border-t border-border pt-4">
+            <p className="text-xs font-medium text-muted-foreground">
+              Undangan Menunggu Persetujuan ({sentInvitations.length})
+            </p>
+            <div className="space-y-1.5">
+              {sentInvitations.map((inv) => (
+                <div
+                  key={inv.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 text-xs"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium text-foreground">
+                      {inv.email}
+                    </span>
+                    <Badge variant={ROLE_VARIANT[inv.role] ?? "neutral"}>
+                      {ROLE_LABEL[inv.role] ?? inv.role}
+                    </Badge>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={pending}
+                    onClick={() => handleRevokeInvite(inv.id)}
+                  >
+                    Batalkan
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {canAddMember && (
           <form
             ref={addFormRef}
-            action={(fd) => {
+            onSubmit={(e) => {
+              e.preventDefault();
+              const fd = new FormData(e.currentTarget);
               startTransition(async () => {
                 const res = await addMemberByEmailAction(fd);
                 if (!res.ok) {
@@ -428,7 +604,7 @@ export function MembersSection({
             className="grid grid-cols-1 gap-3 border-t border-border pt-4 sm:grid-cols-[1.5fr_1fr_auto] sm:items-end"
           >
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="member-email">Email Pengguna Terdaftar</Label>
+              <Label htmlFor="member-email">Email Undangan Anggota</Label>
               <Input
                 id="member-email"
                 name="email"
@@ -446,7 +622,7 @@ export function MembersSection({
               </NativeSelect>
             </div>
             <Button type="submit" disabled={pending}>
-              {pending ? "Menambah…" : "Tambah Anggota"}
+              {pending ? "Mengirim…" : "Kirim Undangan"}
             </Button>
           </form>
         )}
@@ -462,7 +638,7 @@ export function WaSettingsSection({
   children,
 }: {
   waNotifyEnabled: boolean;
-  waStatus: PengaturanWaStatus;
+  waStatus: PengaturanWaStatus | null;
   canEdit: boolean;
   children?: React.ReactNode;
 }) {
@@ -484,9 +660,11 @@ export function WaSettingsSection({
               Notifikasi WhatsApp HR & Sesi
             </CardTitle>
           </div>
-          <Badge variant={WA_STATUS_VARIANT[waStatus.status] ?? "neutral"}>
-            {WA_STATUS_LABEL[waStatus.status] ?? waStatus.status}
-          </Badge>
+          {waStatus && (
+            <Badge variant={WA_STATUS_VARIANT[waStatus.status] ?? "neutral"}>
+              {WA_STATUS_LABEL[waStatus.status] ?? waStatus.status}
+            </Badge>
+          )}
         </div>
         <CardDescription>
           Kontrol pengiriman notifikasi slip gaji, keterlambatan, penalti, dan
@@ -530,11 +708,13 @@ export function WaSettingsSection({
               className="size-3.5 text-brand-text"
               aria-hidden="true"
             />
-            {waStatus.phone
-              ? `Nomor sesi: ${waStatus.phone}`
-              : waStatus.workerConfigured
-                ? "Worker WhatsApp terkonfigurasi dan siap pairing QR."
-                : "Worker Baileys belum dijalankan di lingkungan ini (mode serverless/showcase)."}
+            {waStatus === null
+              ? "Status koneksi WhatsApp dan pairing worker hanya ditampilkan untuk Admin atau Owner."
+              : waStatus.phone
+                ? `Nomor sesi: ${waStatus.phone}`
+                : waStatus.workerConfigured
+                  ? "Worker WhatsApp terkonfigurasi dan siap pairing QR."
+                  : "Worker Baileys belum dijalankan di lingkungan ini (mode serverless/showcase)."}
           </span>
         </div>
 

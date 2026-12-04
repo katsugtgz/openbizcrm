@@ -12,10 +12,10 @@ import { Button } from "@/components/ui/button";
  */
 export default function GlobalError({
   error,
-  reset,
+  retry,
 }: {
-  error: Error & { digest?: string };
-  reset: () => void;
+  error: unknown;
+  retry: () => void;
 }) {
   useEffect(() => {
     console.error(error);
@@ -33,7 +33,7 @@ export default function GlobalError({
           description="Terjadi kendala tak terduga saat memuat halaman. Coba lagi atau kembali ke dasbor."
           action={
             <div className="flex flex-wrap items-center justify-center gap-2">
-              <Button autoFocus onClick={() => reset()}>
+              <Button autoFocus onClick={() => retry()}>
                 Coba lagi
               </Button>
               <Button asChild variant="outline">

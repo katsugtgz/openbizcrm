@@ -100,8 +100,16 @@ export default async function ObrolanPage({
       );
     }),
   );
-  const active =
-    conversations.find((c) => c.id === requestedId) ?? conversations[0] ?? null;
+  const matched = requestedId
+    ? conversations.find((c) => c.id === requestedId)
+    : undefined;
+  // M17: Pin the active conversation in `?c=` so 5s router.refresh() never
+  // switches rooms and unmounts an active Jitsi call / draft / recording when
+  // a newer conversation arrives at conversations[0].
+  if (!matched && conversations.length > 0) {
+    redirect(`/obrolan?c=${conversations[0].id}`);
+  }
+  const active = matched ?? null;
   const activeTitle = active
     ? active.kind === "group"
       ? (active.name ?? "Grup")
@@ -125,7 +133,12 @@ export default async function ObrolanPage({
       )
     : new Map<string, { url: string; durationSec: number }>();
   const jitsi = active
-    ? resolveJitsiClientConfig(ids.orgId, active.id)
+    ? resolveJitsiClientConfig(
+        ids.orgId,
+        active.id,
+        process.env,
+        active.meetingToken,
+      )
     : undefined;
 
   return (

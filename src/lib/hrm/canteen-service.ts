@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   approvalRequests,
@@ -9,12 +9,12 @@ import {
 } from "@/db/schema";
 import { assertSafeAmount } from "@/lib/money";
 import {
-  assertInternalId,
   hasRole,
   NotFoundError,
   OrgScopeError,
   requireOrgRole,
 } from "@/lib/org-scope";
+import { pgErrorParts } from "@/lib/db-errors";
 import { ValidationError } from "@/lib/safe-redirect-error";
 import { recordAudit } from "@/lib/repos/audit-repo";
 import {
@@ -91,6 +91,13 @@ function assertDate(value: string): string {
   if (!ISO_DATE_RE.test(trimmed)) {
     throw new ValidationError("Tanggal klaim harus berformat YYYY-MM-DD.");
   }
+  const year = Number(trimmed.slice(0, 4));
+  // L17: Reject year 0000 / out-of-range years that trigger PG 22008.
+  if (year < 1900 || year > 2100) {
+    throw new ValidationError(
+      "Tahun tanggal klaim harus antara 1900 dan 2100.",
+    );
+  }
   const d = new Date(`${trimmed}T00:00:00Z`);
   if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== trimmed) {
     throw new ValidationError("Tanggal klaim tidak valid.");
@@ -100,13 +107,20 @@ function assertDate(value: string): string {
 
 // ---- DB-backed interfaces ----
 
-export async function listCanteenMenus(orgId: string) {
-  assertInternalId("orgId", orgId);
+export async function listCanteenMenus(
+  userId: string,
+  orgId: string,
+  opts?: { limit?: number },
+) {
+  // L18: Service-layer org membership check + bounded LIMIT.
+  await requireOrgRole(userId, orgId, "member");
+  const limit = Math.min(Math.max(opts?.limit ?? 500, 1), 1000);
   return db
     .select()
     .from(canteenMenus)
     .where(eq(canteenMenus.orgId, orgId))
-    .orderBy(canteenMenus.name);
+    .orderBy(canteenMenus.name)
+    .limit(limit);
 }
 
 export async function createCanteenMenu(
@@ -200,6 +214,13 @@ export async function listCanteenClaims(
       .where(and(eq(employees.orgId, orgId), eq(employees.userId, userId)))
       .limit(1);
     ownEmployeeId = own?.id ?? null;
+    // M26 & M28: Non-admins only view their own claims; push into SQL WHERE before LIMIT.
+    if (!ownEmployeeId) return [];
+  }
+
+  const conds = [eq(canteenClaims.orgId, orgId)];
+  if (!isAdmin && ownEmployeeId) {
+    conds.push(eq(canteenClaims.employeeId, ownEmployeeId));
   }
 
   const rows = await db
@@ -224,7 +245,7 @@ export async function listCanteenClaims(
         eq(approvalRequests.organizationId, orgId),
       ),
     )
-    .where(eq(canteenClaims.orgId, orgId))
+    .where(and(...conds))
     .orderBy(desc(canteenClaims.claimDate), desc(canteenClaims.createdAt))
     .limit(limit);
 
@@ -233,13 +254,6 @@ export async function listCanteenClaims(
     const cs = r.state ? currentState(r.state) : null;
     const status = cs?.status ?? "pending";
     const currentApproverId = cs?.currentApproverId ?? null;
-    if (
-      !isAdmin &&
-      r.claim.employeeId !== ownEmployeeId &&
-      currentApproverId !== userId
-    ) {
-      continue;
-    }
     items.push({
       id: r.claim.id,
       orgId: r.claim.orgId,
@@ -288,6 +302,7 @@ export async function claimMeal(
       and(
         eq(orgMemberships.orgId, orgId),
         eq(orgMemberships.userId, input.approverId),
+        isNull(orgMemberships.revokedAt),
       ),
     )
     .limit(1);
@@ -295,36 +310,13 @@ export async function claimMeal(
     throw new ValidationError("Approver harus admin atau owner organisasi.");
   }
 
-  let menuRow: {
-    id: string;
-    name: string;
-    price: number;
-    isAvailable: boolean;
-  } | null = null;
   const menuId = input.menuId?.trim() || null;
-  if (menuId) {
-    if (!isUuid(menuId)) {
-      throw new ValidationError("ID menu tidak valid.");
-    }
-    const [found] = await db
-      .select({
-        id: canteenMenus.id,
-        name: canteenMenus.name,
-        price: canteenMenus.price,
-        isAvailable: canteenMenus.isAvailable,
-      })
-      .from(canteenMenus)
-      .where(and(eq(canteenMenus.id, menuId), eq(canteenMenus.orgId, orgId)))
-      .limit(1);
-    if (!found) {
-      throw new NotFoundError("Menu kantin tidak ditemukan.");
-    }
-    menuRow = found;
+  if (menuId && !isUuid(menuId)) {
+    throw new ValidationError("ID menu tidak valid.");
   }
 
-  const resolved = resolveMealClaimInput(menuRow, input.itemName, input.amount);
-
   let employeeId = input.employeeId?.trim();
+  let targetEmpUserId: string | null = null;
   if (employeeId) {
     if (!isUuid(employeeId)) {
       throw new ValidationError("ID karyawan tidak valid.");
@@ -343,6 +335,7 @@ export async function claimMeal(
         "Tidak dapat mengajukan klaim makan untuk karyawan lain.",
       );
     }
+    targetEmpUserId = emp.userId;
   } else {
     const [own] = await db
       .select({ id: employees.id })
@@ -355,9 +348,71 @@ export async function claimMeal(
       );
     }
     employeeId = own.id;
+    targetEmpUserId = userId;
+  }
+
+  // M25: Segregation of duties — subject employee cannot approve their own claim.
+  if (targetEmpUserId && input.approverId === targetEmpUserId) {
+    throw new ValidationError(
+      "Karyawan yang diajukan tidak boleh menjadi approver untuk klaimnya sendiri.",
+    );
   }
 
   return db.transaction(async (tx) => {
+    // M27: Serialize per-employee meal claims + lock menu row inside tx to prevent
+    // unlimited same-day claims and menu availability TOCTOU races.
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext(${`canteen:${orgId}:${employeeId}`}))`,
+    );
+
+    let menuRow: {
+      id: string;
+      name: string;
+      price: number;
+      isAvailable: boolean;
+    } | null = null;
+    if (menuId) {
+      const [found] = await tx
+        .select({
+          id: canteenMenus.id,
+          name: canteenMenus.name,
+          price: canteenMenus.price,
+          isAvailable: canteenMenus.isAvailable,
+        })
+        .from(canteenMenus)
+        .where(and(eq(canteenMenus.id, menuId), eq(canteenMenus.orgId, orgId)))
+        .limit(1)
+        .for("share");
+      if (!found) {
+        throw new NotFoundError("Menu kantin tidak ditemukan.");
+      }
+      menuRow = found;
+    }
+
+    const resolved = resolveMealClaimInput(
+      menuRow,
+      input.itemName,
+      input.amount,
+    );
+
+    const [dup] = await tx
+      .select({ id: canteenClaims.id })
+      .from(canteenClaims)
+      .where(
+        and(
+          eq(canteenClaims.orgId, orgId),
+          eq(canteenClaims.employeeId, employeeId),
+          eq(canteenClaims.claimDate, claimDate),
+          eq(canteenClaims.isActive, true),
+        ),
+      )
+      .limit(1);
+    if (dup) {
+      throw new ValidationError(
+        "Anda sudah mengajukan klaim makan pada tanggal ini.",
+      );
+    }
+
     const requestId = `canteen-${crypto.randomUUID()}`;
     const approvalReq = createApproval({
       requestId,
@@ -366,18 +421,34 @@ export async function claimMeal(
     });
     const savedApproval = await saveApprovalRequestTx(tx, orgId, approvalReq);
 
-    const [created] = await tx
-      .insert(canteenClaims)
-      .values({
-        orgId,
-        employeeId,
-        menuId: menuRow?.id ?? null,
-        itemName: resolved.itemName,
-        amount: resolved.amount,
-        claimDate,
-        approvalId: savedApproval.id,
-      })
-      .returning();
+    let created;
+    try {
+      const [inserted] = await tx
+        .insert(canteenClaims)
+        .values({
+          orgId,
+          employeeId,
+          menuId: menuRow?.id ?? null,
+          itemName: resolved.itemName,
+          amount: resolved.amount,
+          claimDate,
+          approvalId: savedApproval.id,
+          isActive: true,
+        })
+        .returning();
+      created = inserted;
+    } catch (error) {
+      const { code, constraint } = pgErrorParts(error);
+      if (
+        code === "23505" &&
+        constraint === "canteen_claims_org_emp_date_active_unique"
+      ) {
+        throw new ValidationError(
+          "Anda sudah mengajukan klaim makan pada tanggal ini.",
+        );
+      }
+      throw error;
+    }
 
     await recordAudit(
       {
@@ -406,12 +477,14 @@ export async function actCanteenClaim(
   action: "approve" | "reject",
   note?: string,
 ): Promise<{ status: "approved" | "rejected" | "pending"; id: string }> {
-  await requireOrgRole(actorId, orgId, "member");
   if (!isUuid(claimId)) {
     throw new ValidationError("ID klaim kantin tidak valid.");
   }
 
   return db.transaction(async (tx) => {
+    // M26: Require active admin/owner role at approval time (blocks demoted ex-admins).
+    await requireOrgRole(actorId, orgId, "admin", tx);
+
     const [claim] = await tx
       .select()
       .from(canteenClaims)
@@ -420,6 +493,20 @@ export async function actCanteenClaim(
 
     if (!claim || !claim.approvalId) {
       throw new NotFoundError("Klaim kantin tidak ditemukan.");
+    }
+
+    // M25 defense-in-depth: block self-approval at decision time too.
+    const [subjectEmp] = await tx
+      .select({ userId: employees.userId })
+      .from(employees)
+      .where(
+        and(eq(employees.id, claim.employeeId), eq(employees.orgId, orgId)),
+      )
+      .limit(1);
+    if (subjectEmp?.userId && subjectEmp.userId === actorId) {
+      throw new ValidationError(
+        "Karyawan tidak boleh menyetujui atau menolak klaimnya sendiri.",
+      );
     }
 
     const { state: stored } = await getApprovalRequestByRowIdForUpdate(
@@ -433,6 +520,16 @@ export async function actCanteenClaim(
         : reject(stored, actorId, note);
     await saveApprovalRequestTx(tx, orgId, next);
     const cs = currentState(next);
+
+    // M27: Release the per-day meal slot when a claim is rejected.
+    if (cs.status === "rejected") {
+      await tx
+        .update(canteenClaims)
+        .set({ isActive: false })
+        .where(
+          and(eq(canteenClaims.id, claim.id), eq(canteenClaims.orgId, orgId)),
+        );
+    }
 
     await recordAudit(
       {

@@ -3,6 +3,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { inArray } from "drizzle-orm";
 import { organizations, orgMemberships, users } from "@/db/schema";
 import { NotFoundError, OrgScopeError } from "@/lib/org-scope";
+import { ValidationError } from "@/lib/safe-redirect-error";
 
 // DB-touching modules load ONLY when RUN_DB_TESTS=1 (cubic pattern: static
 // top-level @/db imports initialize the DB stack even when skipped).
@@ -435,4 +436,145 @@ describe("review 360 integration", () => {
     const done = await svc.listCompletions(orgA.id, peer1.id);
     expect(done).toHaveLength(1);
   });
+
+  itDb(
+    "H17/M38/M39/M41/M42/L21: RBAC, public oracle/L21, 0-number allowlist, ValidationError, throttle",
+    async () => {
+      const {
+        verifyAssignmentToken,
+        extractClientIpFromHeaders,
+        checkPublicThrottle,
+        _resetPublicThrottleForTests,
+      } = await import("@/app/r/[slug]/guard");
+
+      // H17: Plain member blocked from all 7 admin 360 mutations
+      await expect(
+        svc.createForm(peer1.id, orgA.id, { title: "Hack", fields: FIELDS }),
+      ).rejects.toThrow(OrgScopeError);
+      await expect(
+        svc.updateForm(peer1.id, orgA.id, formId, { title: "Hack" }),
+      ).rejects.toThrow(OrgScopeError);
+      await expect(svc.publishForm(peer1.id, orgA.id, formId)).rejects.toThrow(
+        OrgScopeError,
+      );
+      await expect(svc.closeForm(peer1.id, orgA.id, formId)).rejects.toThrow(
+        OrgScopeError,
+      );
+      await expect(
+        svc.createPeriod(peer1.id, orgA.id, { formId, title: "Hack" }),
+      ).rejects.toThrow(OrgScopeError);
+      await expect(
+        svc.assignReviewers(peer1.id, orgA.id, periodId, [
+          {
+            revieweeUserId: peer1.id,
+            reviewerUserId: peer1.id,
+            relation: "self",
+          },
+        ]),
+      ).rejects.toThrow(OrgScopeError);
+      await expect(
+        svc.closePeriod(peer1.id, orgA.id, periodId),
+      ).rejects.toThrow(OrgScopeError);
+
+      // M41: Form with 0 number fields MUST NOT aggregate injected fakeScore
+      const textOnlyForm = await svc.createForm(owner.id, orgA.id, {
+        title: `Text Only ${suffix}`,
+        fields: [
+          {
+            key: "catatan",
+            label: "Catatan",
+            type: "textarea",
+            required: true,
+          },
+        ],
+      });
+      const textOnlyPub = await svc.publishForm(
+        owner.id,
+        orgA.id,
+        textOnlyForm.id,
+      );
+      const textPeriod = await svc.createPeriod(owner.id, orgA.id, {
+        formId: textOnlyPub.id,
+        title: `Text Period ${suffix}`,
+      });
+      const [textAssign] = await svc.assignReviewers(
+        owner.id,
+        orgA.id,
+        textPeriod.id,
+        [
+          {
+            revieweeUserId: peer1.id,
+            reviewerUserId: peer2.id,
+            relation: "peer",
+          },
+        ],
+      );
+      expect(
+        await verifyAssignmentToken(
+          textAssign.publicToken,
+          textOnlyPub.id,
+          orgA.id,
+        ),
+      ).toBe(true);
+      await svc.submitPublicResponse(
+        textOnlyPub.slug!,
+        textAssign.publicToken,
+        {
+          catatan: "Bagus",
+          fakeScore: 999,
+        },
+      );
+      // L21: Already-submitted assignment token returns false on verifyAssignmentToken
+      expect(
+        await verifyAssignmentToken(
+          textAssign.publicToken,
+          textOnlyPub.id,
+          orgA.id,
+        ),
+      ).toBe(false);
+      // M42: Double-submit throws ValidationError (surfaced cleanly by safeActionError)
+      await expect(
+        svc.submitPublicResponse(textOnlyPub.slug!, textAssign.publicToken, {
+          catatan: "Ulang",
+        }),
+      ).rejects.toThrow(ValidationError);
+
+      const closedText = await svc.closePeriod(
+        owner.id,
+        orgA.id,
+        textPeriod.id,
+      );
+      expect(closedText.results).toEqual({});
+
+      // M39: Uniform NotFoundError message for active slug + bogus token vs unknown slug + bogus token
+      const bogusToken = "00000000-0000-4000-8000-000000000099";
+      const [errKnown, errUnknown] = await Promise.all([
+        svc
+          .submitPublicResponse(textOnlyPub.slug!, bogusToken, {})
+          .catch((e) => e),
+        svc
+          .submitPublicResponse("nonexistent-slug-xyz", bogusToken, {})
+          .catch((e) => e),
+      ]);
+      expect(errKnown).toBeInstanceOf(NotFoundError);
+      expect(errUnknown).toBeInstanceOf(NotFoundError);
+      expect((errKnown as Error).message).toBe((errUnknown as Error).message);
+
+      // M38: Rightmost XFF (not spoofable leftmost) & trusted single headers
+      const spoofedHeaders = new Headers({
+        "x-forwarded-for": "1.2.3.4, 198.51.100.77",
+      });
+      expect(extractClientIpFromHeaders(spoofedHeaders)).toBe("198.51.100.77");
+      const cfHeaders = new Headers({
+        "x-forwarded-for": "1.2.3.4",
+        "cf-connecting-ip": "203.0.113.5",
+      });
+      expect(extractClientIpFromHeaders(cfHeaders)).toBe("203.0.113.5");
+      _resetPublicThrottleForTests();
+      expect(await checkPublicThrottle("r:s", 2, "g:s", 2)).toBe(true);
+      expect(await checkPublicThrottle("r:s", 2, "g:s", 2)).toBe(true);
+      expect(await checkPublicThrottle("r:s", 2, "g:s", 2)).toBe(false);
+      _resetPublicThrottleForTests();
+    },
+  );
 });

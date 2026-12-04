@@ -19,6 +19,8 @@ import {
 
 export const MAX_RECAP_TITLE_LENGTH = 200;
 export const MAX_RECAP_TRANSCRIPT_LENGTH = 50_000;
+/** L12: 24-hour upper bound (well inside PG int4) prevents wasting LLM calls on 22003 overflow. */
+export const MAX_AUDIO_DURATION_SEC = 86_400;
 export const AI_RECAP_TIMEOUT_MS = 60_000;
 
 export interface RecapInput {
@@ -54,6 +56,7 @@ export function validateRecapInput(input: RecapInput): ValidatedRecapInput {
     if (
       !Number.isFinite(input.audioDurationSec) ||
       input.audioDurationSec < 0 ||
+      input.audioDurationSec > MAX_AUDIO_DURATION_SEC ||
       !Number.isInteger(input.audioDurationSec)
     ) {
       throw new ValidationError("Durasi audio tidak valid.");

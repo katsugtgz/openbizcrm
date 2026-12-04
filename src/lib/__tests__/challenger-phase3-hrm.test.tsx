@@ -224,10 +224,25 @@ describe("Gate 2 Challenger: Jitsi Config & Panel (src/lib/chat/jitsi.ts + jitsi
       expect(container.querySelectorAll("script")).toHaveLength(0);
       const iframes = container.querySelectorAll("iframe");
       expect(iframes).toHaveLength(1);
-      expect(iframes[0]).toHaveAttribute(
-        "src",
-        "https://meet.example.com/path/openbizcrm-org1-conv1",
+      const src = iframes[0].getAttribute("src") ?? "";
+      // M15: Non-predictable 128-bit HMAC room slug (never raw org-1 / conv-1).
+      expect(src).toMatch(
+        /^https:\/\/meet\.example\.com\/path\/openbizcrm-[0-9a-f]{32}$/,
       );
+      expect(src).not.toContain("org1");
+      expect(src).not.toContain("conv1");
+      // L6: Sandboxed + no-referrer Jitsi iframe.
+      expect(iframes[0].getAttribute("sandbox")).toContain("allow-scripts");
+      expect(iframes[0].getAttribute("sandbox")).toContain("allow-same-origin");
+      expect(iframes[0].getAttribute("referrerpolicy")).toBe("no-referrer");
+      // M15: Rotating meetingToken rotates the room slug.
+      const rotated = resolveJitsiClientConfig(
+        "org-1",
+        "conv-1",
+        { JITSI_DOMAIN: "https://meet.example.com/path/" },
+        "rotated-meeting-token",
+      );
+      expect(rotated.meetingUrl).not.toBe(configured.meetingUrl);
       unmount();
     } finally {
       fetchSpy.mockRestore();

@@ -5,9 +5,17 @@ import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { hasRole, requireOrgRole } from "@/lib/org-scope";
 import { listBranches } from "@/lib/repos/branch-repo";
+import {
+  listMyPendingInvitations,
+  listOrgInvitations,
+} from "@/lib/repos/invitation-repo";
 import { listMembers } from "@/lib/repos/member-repo";
 import { getOrg } from "@/lib/repos/org-repo";
-import { requireSession as requireWhatsappSession } from "@/lib/whatsapp/service";
+import { getUserByWorkosId } from "@/lib/repos/user-repo";
+import {
+  isWorkerHeartbeatFresh,
+  requireSession as requireWhatsappSession,
+} from "@/lib/whatsapp/service";
 import type { WaSessionApiPayload } from "@/app/api/whatsapp/session/route";
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
@@ -27,29 +35,73 @@ async function PengaturanContent() {
   if (!user) redirect("/login");
 
   const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/login");
+  if (!ids) {
+    // M1 + H4: A signed-in user removed from their only org (or not yet in one)
+    // can still view and accept pending organization invitations without hitting
+    // a /pengaturan <-> /login redirect loop.
+    const dbUser = await getUserByWorkosId(user.id);
+    const myInvites = dbUser ? await listMyPendingInvitations(dbUser.id) : [];
+    return (
+      <div className="flex flex-col gap-6">
+        <MembersSection
+          key="no-org-invites"
+          members={[]}
+          sentInvitations={[]}
+          incomingInvitations={myInvites.map((inv) => ({
+            id: inv.id,
+            orgId: inv.orgId,
+            orgName: inv.orgName,
+            role: inv.role,
+            expiresAt: inv.expiresAt.toISOString(),
+          }))}
+          currentUserId={dbUser?.id ?? ""}
+          canAddMember={false}
+          isOwner={false}
+        />
+      </div>
+    );
+  }
 
   const { role } = await requireOrgRole(ids.userId, ids.orgId, "member");
   const isAdmin = hasRole(role, "admin");
   const isOwner = role === "owner";
 
-  const [org, branchRows, memberRows, waRow] = await Promise.all([
-    getOrg(ids.orgId),
-    listBranches(ids.userId, ids.orgId),
-    listMembers(ids.userId, ids.orgId),
-    isAdmin ? requireWhatsappSession(ids.orgId) : Promise.resolve(null),
-  ]);
+  const [org, branchRows, memberRows, waRow, sentInvites, myInvites] =
+    await Promise.all([
+      getOrg(ids.orgId),
+      listBranches(ids.userId, ids.orgId),
+      listMembers(ids.userId, ids.orgId),
+      isAdmin ? requireWhatsappSession(ids.orgId) : Promise.resolve(null),
+      isAdmin ? listOrgInvitations(ids.userId, ids.orgId) : Promise.resolve([]),
+      listMyPendingInvitations(ids.userId),
+    ]);
 
   if (!org) redirect("/dashboard");
 
+  const hasRecentHeartbeat = isWorkerHeartbeatFresh(waRow?.workerHeartbeatAt);
+  const configuredOrgs = (
+    process.env.WORKER_ORG_IDS ??
+    process.env.WORKER_ORG_ID ??
+    ""
+  )
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const orgMatchesLocalWorker =
+    configuredOrgs.length === 0 || configuredOrgs.includes(ids.orgId);
   const workerConfigured = isAdmin
-    ? Boolean(
-        process.env.WA_AUTH_DIR?.trim() && process.env.WORKER_USER_ID?.trim(),
+    ? hasRecentHeartbeat ||
+      Boolean(
+        process.env.WA_AUTH_DIR?.trim() &&
+        process.env.WORKER_USER_ID?.trim() &&
+        orgMatchesLocalWorker,
       )
     : false;
-  const workerHint = workerConfigured
-    ? "Worker WhatsApp terkonfigurasi. Klik Mulai Pairing QR lalu pindai QR dari aplikasi WhatsApp."
-    : "Worker WhatsApp (WA_AUTH_DIR / WORKER_USER_ID) belum dikonfigurasi di server ini. Jalankan worker `bun run wa:worker` di host persisten untuk memunculkan QR pairing.";
+  const workerHint = hasRecentHeartbeat
+    ? "Worker WhatsApp aktif dan terhubung ke database. Klik Mulai Pairing QR lalu pindai QR dari aplikasi WhatsApp."
+    : workerConfigured
+      ? "Worker WhatsApp terkonfigurasi. Klik Mulai Pairing QR lalu pindai QR dari aplikasi WhatsApp."
+      : "Worker WhatsApp belum terdeteksi aktif untuk organisasi ini. Jalankan worker `bun run wa:worker` di host persisten untuk memunculkan QR pairing.";
 
   const initialWaSession: WaSessionApiPayload | null =
     isAdmin && waRow
@@ -69,6 +121,7 @@ async function PengaturanContent() {
   return (
     <div className="flex flex-col gap-6">
       <OrgProfileSection
+        key={org.id}
         org={{
           id: org.id,
           name: org.name,
@@ -81,6 +134,7 @@ async function PengaturanContent() {
       />
 
       <BranchesSection
+        key={`branches-${org.id}`}
         branches={branchRows.map((b) => ({
           id: b.id,
           name: b.name,
@@ -90,11 +144,25 @@ async function PengaturanContent() {
       />
 
       <MembersSection
+        key={`members-${org.id}`}
         members={memberRows.map((m) => ({
           userId: m.user.id,
           name: m.user.name,
           email: m.user.email,
           role: m.membership.role,
+        }))}
+        sentInvitations={sentInvites.map((inv) => ({
+          id: inv.id,
+          email: inv.email,
+          role: inv.role,
+          expiresAt: inv.expiresAt.toISOString(),
+        }))}
+        incomingInvitations={myInvites.map((inv) => ({
+          id: inv.id,
+          orgId: inv.orgId,
+          orgName: inv.orgName,
+          role: inv.role,
+          expiresAt: inv.expiresAt.toISOString(),
         }))}
         currentUserId={ids.userId}
         canAddMember={isAdmin}
@@ -102,6 +170,7 @@ async function PengaturanContent() {
       />
 
       <WaSettingsSection
+        key={`wa-settings-${org.id}`}
         waNotifyEnabled={org.waNotifyEnabled}
         waStatus={
           initialWaSession
@@ -110,11 +179,7 @@ async function PengaturanContent() {
                 phone: initialWaSession.phone,
                 workerConfigured: initialWaSession.workerConfigured,
               }
-            : {
-                status: "disconnected",
-                phone: null,
-                workerConfigured: false,
-              }
+            : null
         }
         canEdit={isAdmin}
       >
@@ -129,7 +194,7 @@ async function PengaturanContent() {
                 <Link href="/whatsapp">Buka Halaman WhatsApp</Link>
               </Button>
             </div>
-            <WaSessionPanel initialSession={initialWaSession} />
+            <WaSessionPanel key={org.id} initialSession={initialWaSession} />
           </div>
         )}
       </WaSettingsSection>

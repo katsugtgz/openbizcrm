@@ -206,6 +206,7 @@ const SENDABLE: Array<{
   {
     event: {
       kind: "penalty_issued",
+      penaltyId: "pen-1",
       employeeId: "e-sinta",
       severity: "sedang",
       points: 10,
@@ -213,7 +214,7 @@ const SENDABLE: Array<{
     },
     message:
       "*PT Maju*\nHalo Sinta, ada catatan pelanggaran baru untuk Anda.\nTingkat: Sedang\nPoin: 10\nAlasan: Terlambat 3x",
-    dedupeKey: "penalty:e-sinta:10:Terlambat 3x",
+    dedupeKey: "penalty:pen-1",
   },
 ];
 

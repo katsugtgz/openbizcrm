@@ -7,6 +7,7 @@ import {
   listUserOrgs,
   type UserOrgSummary,
 } from "@/lib/repos/org-repo";
+import { getUserByWorkosId } from "@/lib/repos/user-repo";
 import { AppShell } from "@/components/app-shell";
 import { BrandMark } from "@/components/brand-mark";
 import { Toaster } from "@/components/ui/sonner";
@@ -46,6 +47,13 @@ async function AuthenticatedShell({
         organizations.find((o) => o.id === ids.orgId)?.name ??
         (await getOrg(ids.orgId))?.name ??
         null;
+    } else {
+      // M1: Even when the active org was removed/revoked, still load remaining
+      // org memberships so OrgSwitcher stays available to switch orgs.
+      const dbUser = await getUserByWorkosId(user.id);
+      if (dbUser) {
+        organizations = await listUserOrgs(dbUser.id);
+      }
     }
   } catch {
     // Non-fatal: fallback ke organizationId / "Organisasi" di AppShell.

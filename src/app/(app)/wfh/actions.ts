@@ -4,7 +4,9 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
+import { isUuid } from "@/app/api/_lib/guards";
 import { hasRole } from "@/lib/org-scope";
+import { getEmployee } from "@/lib/repos/hrm-repo";
 import { listMembers } from "@/lib/repos/member-repo";
 import {
   actRemoteRequest,
@@ -44,9 +46,17 @@ export async function submitRemoteAction(
     let approverId = String(formData.get("approverId") ?? "").trim();
 
     if (!approverId) {
+      // M25: Exclude both the submitter AND the target employee's linked user from fallback approver.
+      const targetUserId =
+        employeeId && isUuid(employeeId)
+          ? ((await getEmployee(orgId, employeeId))?.userId ?? null)
+          : null;
       const members = await listMembers(userId, orgId);
       const fallback = members.find(
-        (m) => hasRole(m.membership.role, "admin") && m.user.id !== userId,
+        (m) =>
+          hasRole(m.membership.role, "admin") &&
+          m.user.id !== userId &&
+          m.user.id !== targetUserId,
       );
       if (!fallback) {
         throw new ValidationError(

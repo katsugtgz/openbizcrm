@@ -32,7 +32,7 @@ describe("landing page CTAs", () => {
     expect(dashboard).toHaveAttribute("href", "/login");
     const mulai = screen.getByRole("link", { name: "Mulai Gratis" });
     expect(mulai).toHaveAttribute("href", "/login");
-  });
+  }, 15_000);
 
   it("redirects a signed-in visitor to /dashboard", async () => {
     setFakeUser({

@@ -521,4 +521,94 @@ describe("resolveSessionIds ob_active_org cookie (seeded DB)", () => {
       expect(memberResolved?.orgId).toBe(org1.id);
     },
   );
+
+  itDb(
+    "H1 + H5: WorkOS mode without organizationId never enters a WorkOS-linked org via currentOrgId/fallback, and revoked membership is never reactivated by needsOrg provision",
+    async () => {
+      const { db } = await import("@/db");
+      const { organizations, orgMemberships, users } =
+        await import("@/db/schema");
+      const { eq, inArray } = await import("drizzle-orm");
+      const suf = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const workosUserId = `test_h1_user_${suf}`;
+      const workosOrgId = `test_h1_org_${suf}`;
+      const savedEnv = {
+        AUTH_FAKE: process.env.AUTH_FAKE,
+        SHOWCASE_MODE: process.env.SHOWCASE_MODE,
+        WORKOS_API_KEY: process.env.WORKOS_API_KEY,
+        WORKOS_CLIENT_ID: process.env.WORKOS_CLIENT_ID,
+        WORKOS_COOKIE_PASSWORD: process.env.WORKOS_COOKIE_PASSWORD,
+      };
+      process.env.AUTH_FAKE = "";
+      process.env.SHOWCASE_MODE = "";
+      process.env.WORKOS_API_KEY = "test_key";
+      process.env.WORKOS_CLIENT_ID = "test_client";
+      process.env.WORKOS_COOKIE_PASSWORD = "x".repeat(32);
+
+      let userId: string | null = null;
+      let orgId: string | null = null;
+      try {
+        const [org] = await db
+          .insert(organizations)
+          .values({
+            name: "WorkOS SSO Org",
+            slug: `workos-sso-${suf}`,
+            workosOrgId,
+          })
+          .returning();
+        orgId = org.id;
+        const [u] = await db
+          .insert(users)
+          .values({
+            workosUserId,
+            email: `h1-${suf}@test.id`,
+            currentOrgId: org.id,
+            needsOrg: false,
+          })
+          .returning();
+        userId = u.id;
+        await db.insert(orgMemberships).values({
+          orgId: org.id,
+          userId: u.id,
+          role: "member",
+        });
+
+        vi.resetModules();
+        const { resolveSessionIds } = await import("./ids");
+
+        // H1: WorkOS session with NO organizationId must NOT resolve into org with workosOrgId.
+        const orgless = await resolveSessionIds({
+          id: workosUserId,
+          email: u.email,
+          sessionId: "authkit-orgless",
+        });
+        expect(orgless).toBeNull();
+
+        // H5: Revoke membership + set needsOrg=true -> provision() must NOT grant access!
+        await db
+          .update(orgMemberships)
+          .set({ revokedAt: new Date() })
+          .where(eq(orgMemberships.userId, u.id));
+        await db
+          .update(users)
+          .set({ needsOrg: true })
+          .where(eq(users.id, u.id));
+
+        const revokedRetry = await resolveSessionIds({
+          id: workosUserId,
+          email: u.email,
+          sessionId: "authkit-revoked",
+          organizationId: workosOrgId,
+        });
+        expect(revokedRetry).toBeNull();
+      } finally {
+        if (userId) await db.delete(users).where(inArray(users.id, [userId]));
+        if (orgId)
+          await db
+            .delete(organizations)
+            .where(inArray(organizations.id, [orgId]));
+        restoreEnv(savedEnv);
+      }
+    },
+  );
 });

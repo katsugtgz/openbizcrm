@@ -4,7 +4,12 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { chatMessages, chatVoiceNotes, type DriveFile } from "@/db/schema";
+import {
+  chatMessages,
+  chatVoiceNotes,
+  driveFiles,
+  type DriveFile,
+} from "@/db/schema";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import {
@@ -13,6 +18,7 @@ import {
   listMembers,
   listMessages,
   openDirect,
+  requireConversation,
   requireMember,
   sendMessage,
 } from "@/lib/chat/service";
@@ -57,7 +63,7 @@ async function requireSession() {
   const user = await session.getSession();
   if (!user) redirect("/login");
   const ids = await resolveSessionIds(user);
-  if (!ids) throw new Error("Tidak ada organisasi aktif.");
+  if (!ids) throw new ValidationError("Tidak ada organisasi aktif.");
   return { user, ...ids };
 }
 
@@ -205,7 +211,24 @@ export async function sendVoiceNoteAction(
       throw new VoiceValidationError("Kunci idempotensi tidak valid.");
     }
     await requireOrgRole(userId, orgId, "member");
+    // H10: Verify conversation belongs to active orgId BEFORE confirming upload
+    // so an org switch before Send never commits Org A audio into Org B Drive root.
+    await requireConversation(orgId, conversationId);
     await requireMember(conversationId, userId);
+
+    // M14: Verify file exists in active org AND is owned by userId BEFORE
+    // side-effectful confirmUpload (prevents UUID state oracle & cross-user confirm/delete).
+    const [pendingFile] = await db
+      .select({
+        id: driveFiles.id,
+        uploadedBy: driveFiles.uploadedBy,
+      })
+      .from(driveFiles)
+      .where(and(eq(driveFiles.id, fileId), eq(driveFiles.orgId, orgId)))
+      .limit(1);
+    if (!pendingFile || pendingFile.uploadedBy !== userId) {
+      throw new VoiceValidationError("Berkas audio tidak valid.");
+    }
 
     // Verifikasi objek + flip confirmed (gagal = DriveError/ConfigError).
     let file: DriveFile;

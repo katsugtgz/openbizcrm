@@ -92,17 +92,18 @@ describe("THR (Perpres 20/2018)", () => {
   });
 });
 
-describe("PPh 21 TER bulanan (PMK 168/2023)", () => {
-  it("TK/0 pendapatan rendah: tarif 0 bps", () => {
+describe("PPh 21 TER bulanan (PP 58/2023 & PMK 168/2023)", () => {
+  it("Kategori A (TK/0, TK/1, K/0) <= Rp5,4jt: tarif 0 bps", () => {
     expect(terTax(5_000_000, "TK/0")).toBe(0);
+    expect(terTax(5_400_000, "TK/1")).toBe(0);
   });
 
-  it("TK/1 bruto 5jt (bracket 1, 25 bps): Rp12.500", () => {
-    expect(terTax(5_000_000, "TK/1")).toBe(12_500);
+  it("Kategori A bruto 10jt (2% = 200 bps): Rp200.000", () => {
+    expect(terTax(10_000_000, "TK/1")).toBe(200_000);
   });
 
-  it("K/I/3 bruto 60jt (bracket 2, 300 bps): Rp1.800.000", () => {
-    expect(terTax(60_000_000, "K/I/3")).toBe(1_800_000);
+  it("Kategori C (K/3, K/I/3) bruto 60jt (19% = 1900 bps): Rp11.400.000", () => {
+    expect(terTax(60_000_000, "K/I/3")).toBe(11_400_000);
   });
 
   it("pemetaan kode tax_status DB ke status TER", () => {
@@ -113,17 +114,19 @@ describe("PPh 21 TER bulanan (PMK 168/2023)", () => {
   });
 });
 
-describe("PPh 21 TER harian untuk THR", () => {
-  it("THR 3.027.500 TK/1 (25 bps, dibulatkan): Rp7.569", () => {
-    expect(thrTax(3_027_500, "TK/1")).toBe(7_569);
+describe("PPh 21 THR digabung ke TER bulanan (PMK 168/2023 Ps. 15)", () => {
+  it("THR digabung ke bruto bulanan rutin menghitung selisih TER bulanan", () => {
+    // Bruto rutin 5.502.600 (Kat A: 0,25% = 13.757); + THR 5.190.000 => 10.692.600 (Kat A: 2,5% = 267.315)
+    // Selisih pajak akibat THR = 267.315 - 13.757 = 253.558
+    expect(thrTax(5_190_000, "TK/1", 5_502_600)).toBe(253_558);
   });
 
-  it("TK/0: 0", () => {
-    expect(thrTax(3_027_500, "TK/0")).toBe(0);
+  it("THR 0 menghasilkan pajak THR 0", () => {
+    expect(thrTax(0, "TK/0", 6_000_000)).toBe(0);
   });
 });
 
-describe("BPJS", () => {
+describe("BPJS (H19: JHT tanpa batas atas upah, JP & Kesehatan dibatasi)", () => {
   it("kesehatan tepat di batas 12jt: pegawai 1% = Rp120.000, pemberi kerja 4% = Rp480.000", () => {
     const r = bpjsEmployeeDeductions(12_000_000);
     expect(r.kesehatanEmployee).toBe(120_000);
@@ -134,12 +137,12 @@ describe("BPJS", () => {
     expect(bpjsEmployeeDeductions(5_000_000).kesehatanEmployee).toBe(50_000);
   });
 
-  it("JHT di batas atas 10.042.300: 2% = Rp200.846", () => {
-    expect(bpjsEmployeeDeductions(12_000_000).jhtEmployee).toBe(200_846);
+  it("JHT 2% TANPA cap: pada upah 12jt = Rp240.000 (bukan di-cap JP)", () => {
+    expect(bpjsEmployeeDeductions(12_000_000).jhtEmployee).toBe(240_000);
   });
 
-  it("JP di batas atas: 1% = Rp100.423", () => {
-    expect(bpjsEmployeeDeductions(12_000_000).jpEmployee).toBe(100_423);
+  it("JP di batas atas Rp10.547.400: 1% = Rp105.474", () => {
+    expect(bpjsEmployeeDeductions(12_000_000).jpEmployee).toBe(105_474);
   });
 
   it("total pegawai = kesehatan + JHT + JP", () => {
@@ -155,7 +158,7 @@ describe("BPJS", () => {
   });
 });
 
-describe("computePayslip: known-answer utuh", () => {
+describe("computePayslip: known-answer utuh (PMK 168/2023)", () => {
   const input: PayslipInput = {
     employeeId: "e1",
     name: "Budi",
@@ -177,16 +180,30 @@ describe("computePayslip: known-answer utuh", () => {
     expect(slip.gross).toBe(10_485_000);
   });
 
-  it("potongan persis: TER 13.238 + THR tax 12.975 + BPJS 207.600", () => {
-    expect(slip.taxMonthly).toBe(13_238);
-    expect(slip.taxThr).toBe(12_975);
+  it("potongan persis: TER rutin (termasuk BPJS Kes pemberi kerja) + selisih TER THR + BPJS 207.600", () => {
+    // BPJS Kesehatan pemberi kerja = 4% x 5.190.000 = 207.600
+    // Bruto pajak rutin = 5.190.000 + 105.000 + 207.600 = 5.502.600 -> Kat A 0,25% = 13.757
+    // Bruto pajak gabungan THR = 5.502.600 + 5.190.000 = 10.692.600 -> Kat A 2,5% = 267.315
+    // taxThr = 267.315 - 13.757 = 253.558
+    expect(slip.bpjs.kesehatanEmployer).toBe(207_600);
+    expect(slip.taxMonthly).toBe(13_757);
+    expect(slip.taxThr).toBe(253_558);
     expect(slip.bpjs.employeeTotal).toBe(207_600);
-    expect(slip.deductions).toBe(233_813);
+    expect(slip.deductions).toBe(474_915);
   });
 
   it("identitas net = gross - deductions", () => {
-    expect(slip.net).toBe(10_485_000 - 233_813);
+    expect(slip.net).toBe(10_485_000 - 474_915);
     expect(slip.gross - slip.deductions).toBe(slip.net);
+  });
+
+  it("L22: aritmetika BigInt mencegah overflow intermediate pada nominal mendekati MAX_SAFE_INTEGER", () => {
+    const big = 1_000_000_000_000_000; // 1e15 — 1e15 * 20 = 2e16 > MAX_SAFE_INTEGER tanpa BigInt
+    expect(prorateBase(big, 1, 21)).toBe(Number((BigInt(big) * 20n) / 21n));
+    expect(thrProration(big, 11, true)).toBe(Number((BigInt(big) * 11n) / 12n));
+    expect(terTax(big, "TK/0")).toBe(
+      Number((BigInt(big) * 3400n * 2n + 10_000n) / 20_000n),
+    );
   });
 
   it("semua komponen rupiah integer non-negatif", () => {

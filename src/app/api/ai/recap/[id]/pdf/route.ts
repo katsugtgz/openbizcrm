@@ -5,7 +5,14 @@ import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { buildMeetingRecapPdf } from "@/lib/ai/pdf";
 import { getMeetingRecap } from "@/lib/ai/recap";
-import { isUuid, toDomainErrorResponse } from "@/app/api/_lib/guards";
+import {
+  checkRateLimit,
+  isUuid,
+  toDomainErrorResponse,
+} from "@/app/api/_lib/guards";
+
+const RECAP_PDF_RATE_LIMIT = 30;
+const RECAP_PDF_RATE_WINDOW_MS = 60_000;
 
 export async function GET(
   _request: Request,
@@ -21,6 +28,22 @@ export async function GET(
   }
   if (!isUuid(id)) {
     return Response.json({ error: "ID rekap tidak valid." }, { status: 400 });
+  }
+
+  // L16: Rate-limit PDF generation per user to prevent CPU amplification DoS.
+  const throttle = checkRateLimit(
+    `ai-recap-pdf:${ids.userId}`,
+    RECAP_PDF_RATE_LIMIT,
+    RECAP_PDF_RATE_WINDOW_MS,
+  );
+  if (!throttle.ok) {
+    return Response.json(
+      { error: "Terlalu banyak permintaan ekspor PDF. Coba lagi." },
+      {
+        status: 429,
+        headers: { "Retry-After": String(throttle.retryAfterSec) },
+      },
+    );
   }
 
   try {

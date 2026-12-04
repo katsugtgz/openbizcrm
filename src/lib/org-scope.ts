@@ -1,11 +1,10 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { orgMemberships } from "@/db/schema";
 import type { db } from "@/db";
 
 /** A live connection or an open transaction — guard reuses the caller's. */
 export type DbExecutor =
-  | typeof db
-  | Parameters<Parameters<typeof db.transaction>[0]>[0];
+  typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export type Role = "owner" | "admin" | "member";
 
@@ -119,7 +118,11 @@ export async function requireOrgRole(
     .select({ role: orgMemberships.role })
     .from(orgMemberships)
     .where(
-      and(eq(orgMemberships.userId, userId), eq(orgMemberships.orgId, orgId)),
+      and(
+        eq(orgMemberships.userId, userId),
+        eq(orgMemberships.orgId, orgId),
+        isNull(orgMemberships.revokedAt),
+      ),
     )
     .limit(1);
   return requireRole(membership, required);

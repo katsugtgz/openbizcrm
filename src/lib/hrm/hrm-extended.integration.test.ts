@@ -29,6 +29,9 @@ describe("hrm extended modules integration", () => {
   let addMember!: MemberRepo["addMember"];
   let createEmployee!: HrmRepo["createEmployee"];
   let getLeaveBalance!: HrmRepo["getLeaveBalance"];
+  let createLeaveRequest!: HrmRepo["createLeaveRequest"];
+  let actLeaveApproval!: HrmRepo["actLeaveApproval"];
+  let updateMemberRole!: MemberRepo["updateMemberRole"];
 
   let shiftsSvc!: ShiftsSvc;
   let wfhSvc!: WfhSvc;
@@ -47,8 +50,8 @@ describe("hrm extended modules integration", () => {
     ({ createOrg } = await import("@/lib/repos/org-repo"));
     ({ createUser } = await import("@/lib/repos/user-repo"));
     ({ createBranch } = await import("@/lib/repos/branch-repo"));
-    ({ addMember } = await import("@/lib/repos/member-repo"));
-    ({ createEmployee, getLeaveBalance } =
+    ({ addMember, updateMemberRole } = await import("@/lib/repos/member-repo"));
+    ({ createEmployee, getLeaveBalance, createLeaveRequest, actLeaveApproval } =
       await import("@/lib/repos/hrm-repo"));
 
     shiftsSvc = await import("@/lib/hrm/shifts-service");
@@ -391,6 +394,224 @@ describe("hrm extended modules integration", () => {
         org.id,
       );
       expect(activeAfterPaid).toHaveLength(0);
+
+      // --- Adversarial regression tests for H16, M25-M35, M37, M47, L18, L20 ---
+      // H16: Plain member cannot read candidates PII
+      await expect(recSvc.listCandidates(member.id, org.id)).rejects.toThrow(
+        OrgScopeError,
+      );
+      const adminCands = await recSvc.listCandidates(admin.id, org.id);
+      expect(adminCands.length).toBeGreaterThanOrEqual(1);
+
+      // M34: advanceCandidateStage cannot bypass onboarding to "hired"
+      const job2 = await recSvc.createJobPosting(admin.id, org.id, {
+        title: "QA Engineer",
+      });
+      const cand2 = await recSvc.addCandidate(admin.id, org.id, {
+        jobId: job2.id,
+        name: "Budi Pelamar",
+        email: "budi.pelamar@example.com",
+      });
+      await recSvc.advanceCandidateStage(
+        admin.id,
+        org.id,
+        cand2.id,
+        "screening",
+      );
+      await recSvc.advanceCandidateStage(
+        admin.id,
+        org.id,
+        cand2.id,
+        "interview",
+      );
+      await recSvc.advanceCandidateStage(admin.id, org.id, cand2.id, "offer");
+      await expect(
+        recSvc.advanceCandidateStage(admin.id, org.id, cand2.id, "hired"),
+      ).rejects.toThrow(ValidationError);
+
+      // L20: onboardCandidate rejects cross-org branchId
+      const otherBranch = await createBranch(outsider.id, otherOrg.id, {
+        name: "Cabang Lain",
+      });
+      await expect(
+        recSvc.onboardCandidate(admin.id, org.id, cand2.id, {
+          employeeNo: "EMP-M2-CROSS",
+          baseSalary: 7_000_000,
+          branchId: otherBranch.id,
+        }),
+      ).rejects.toThrow(/Cabang tidak ditemukan/);
+
+      // M29: Duplicate shift on same (employee, effectiveDate) blocked; update & delete work
+      await expect(
+        shiftsSvc.assignShift(owner.id, org.id, {
+          employeeId: empMember.id,
+          shiftId: shift.id,
+          effectiveDate: "2026-12-01",
+        }),
+      ).rejects.toThrow(ValidationError);
+      const shiftNight = await shiftsSvc.createValidatedShift(
+        owner.id,
+        org.id,
+        {
+          name: "Shift Malam",
+          startTime: "22:00",
+          endTime: "06:00",
+        },
+      );
+      const updatedShift = await shiftsSvc.updateShiftAssignment(
+        owner.id,
+        org.id,
+        memberAssignments[0]!.id,
+        { shiftId: shiftNight.id, effectiveDate: "2026-12-02" },
+      );
+      expect(updatedShift.shiftId).toBe(shiftNight.id);
+      await shiftsSvc.deleteShiftAssignment(owner.id, org.id, updatedShift.id);
+
+      // M25: Admin cannot submit on behalf of another admin with that admin as approver
+      await expect(
+        wfhSvc.submitRemoteRequest(owner.id, org.id, {
+          mode: "wfh",
+          startDate: "2026-12-15",
+          endDate: "2026-12-15",
+          employeeId: empAdmin.id,
+          approverId: admin.id,
+        }),
+      ).rejects.toThrow(ValidationError);
+      await expect(
+        reimbSvc.submitReimbursement(owner.id, org.id, {
+          kind: "reimbursement",
+          title: "SoD test",
+          amount: 100_000,
+          expenseDate: "2026-12-15",
+          employeeId: empAdmin.id,
+          approverId: admin.id,
+        }),
+      ).rejects.toThrow(ValidationError);
+      await expect(
+        savLoanSvc.requestLoan(owner.id, org.id, {
+          principalAmount: 500_000,
+          installmentsTotal: 5,
+          employeeId: empAdmin.id,
+          approverId: admin.id,
+        }),
+      ).rejects.toThrow(ValidationError);
+
+      // M27: Same-day duplicate canteen claim blocked; allowed again after rejection
+      const menu2 = await canteenSvc.createCanteenMenu(admin.id, org.id, {
+        name: "Soto Betawi",
+        price: 20_000,
+      });
+      // L18: listCanteenMenus requires org membership
+      await expect(
+        canteenSvc.listCanteenMenus(outsider.id, org.id),
+      ).rejects.toThrow(OrgScopeError);
+      const { claim: c1 } = await canteenSvc.claimMeal(member.id, org.id, {
+        menuId: menu2.id,
+        claimDate: "2026-12-18",
+        approverId: admin.id,
+      });
+      await expect(
+        canteenSvc.claimMeal(member.id, org.id, {
+          menuId: menu2.id,
+          claimDate: "2026-12-18",
+          approverId: admin.id,
+        }),
+      ).rejects.toThrow(ValidationError);
+      await canteenSvc.actCanteenClaim(admin.id, org.id, c1.id, "reject");
+      const { claim: c2 } = await canteenSvc.claimMeal(member.id, org.id, {
+        menuId: menu2.id,
+        claimDate: "2026-12-18",
+        approverId: admin.id,
+      });
+      expect(c2.id).not.toBe(c1.id);
+
+      // M30: Colleague's private WFH reason is redacted for plain member, visible to admin & self
+      const member2 = await createUser({
+        workosUserId: `it-m2-member2-${suffix}`,
+        email: `it-m2-member2-${suffix}@test.id`,
+        name: "Member2 M2",
+      });
+      createdUserIds.push(member2.id);
+      await addMember(owner.id, org.id, member2.id, "member");
+      const activeForColleague = await wfhSvc.listActiveRemoteStaff(
+        member2.id,
+        org.id,
+        "2026-12-04",
+      );
+      expect(activeForColleague).toHaveLength(1);
+      expect(activeForColleague[0]?.reason).toBeNull();
+      const activeForAdmin = await wfhSvc.listActiveRemoteStaff(
+        admin.id,
+        org.id,
+        "2026-12-04",
+      );
+      expect(activeForAdmin[0]?.reason).toContain("Bandung");
+
+      // M33: Cumulative savings deposit overflow rejected cleanly
+      await expect(
+        savLoanSvc.recordSaving(admin.id, org.id, {
+          employeeId: empMember.id,
+          kind: "deposit",
+          amount: Number.MAX_SAFE_INTEGER,
+        }),
+      ).rejects.toThrow(ValidationError);
+
+      // M37: Plain member cannot submit leave for another employee via hrm-repo
+      await expect(
+        createLeaveRequest(member.id, org.id, {
+          employeeId: empAdmin.id,
+          type: "cuti",
+          startDate: "2026-12-20",
+          endDate: "2026-12-20",
+          approverId: owner.id,
+        }),
+      ).rejects.toThrow(OrgScopeError);
+
+      // M47: Invalid hireDate ("infinity") rejected in createEmployee
+      await expect(
+        createEmployee(owner.id, org.id, {
+          employeeNo: "EMP-INF",
+          name: "Bad HireDate",
+          baseSalary: 5_000_000,
+          hireDate: "infinity",
+        }),
+      ).rejects.toThrow(ValidationError);
+
+      // M26: Demoted ex-admin loses approval & read rights over pre-existing pending requests
+      const { reimbursement: pendingReimb } =
+        await reimbSvc.submitReimbursement(member.id, org.id, {
+          kind: "kasbon",
+          title: "Stale privilege test",
+          amount: 150_000,
+          expenseDate: "2026-12-19",
+          approverId: admin.id,
+        });
+      const { request: pendingLeave } = await createLeaveRequest(
+        member.id,
+        org.id,
+        {
+          employeeId: empMember.id,
+          type: "sakit",
+          startDate: "2026-12-22",
+          endDate: "2026-12-22",
+          approverId: admin.id,
+        },
+      );
+      await updateMemberRole(owner.id, org.id, admin.id, "member");
+      await expect(
+        reimbSvc.actReimbursementApproval(
+          admin.id,
+          org.id,
+          pendingReimb.id,
+          "approve",
+        ),
+      ).rejects.toThrow(OrgScopeError);
+      await expect(
+        actLeaveApproval(admin.id, org.id, pendingLeave.id, "approve"),
+      ).rejects.toThrow(OrgScopeError);
+      const demotedView = await reimbSvc.listReimbursements(admin.id, org.id);
+      expect(demotedView.some((r) => r.id === pendingReimb.id)).toBe(false);
     },
+    30_000,
   );
 });

@@ -322,6 +322,8 @@ function OrgSwitcher({
   activeOrgId?: string | null;
 }) {
   const router = useRouter();
+  const pathname = usePathname();
+  const [open, setOpen] = React.useState(false);
   const [pending, startTransition] = useTransition();
   const currentId = activeOrgId ?? user.organizationId ?? null;
   const currentOrg = organizations?.find((o) => o.id === currentId);
@@ -350,7 +352,7 @@ function OrgSwitcher({
   }
 
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
         <Button
           variant="ghost"
@@ -384,6 +386,7 @@ function OrgSwitcher({
               onSelect={(event) => {
                 if (isActive) return;
                 event.preventDefault();
+                setOpen(false);
                 startTransition(async () => {
                   const fd = new FormData();
                   fd.set("orgId", org.id);
@@ -392,7 +395,25 @@ function OrgSwitcher({
                     toast.error(res.error);
                     return;
                   }
+                  if (res.redirectUrl) {
+                    window.location.assign(res.redirectUrl);
+                    return;
+                  }
                   toast.success(`Beralih ke ${org.name}`);
+                  // H7: Nested detail routes (e.g. /karyawan/<id>, /faktur/<id>)
+                  // or query params (e.g. /obrolan?c=<id>, /cloud?folder=<id>)
+                  // hold Org A entity IDs that 404 or leak across orgs — bounce
+                  // cleanly to the parent module index without Org A query params.
+                  const segments = (pathname ?? "").split("/").filter(Boolean);
+                  const hasQuery =
+                    typeof window !== "undefined" &&
+                    window.location.search.length > 0;
+                  if (
+                    segments.length > 1 ||
+                    (segments.length === 1 && hasQuery)
+                  ) {
+                    router.replace(`/${segments[0]}`);
+                  }
                   router.refresh();
                 });
               }}
@@ -537,7 +558,14 @@ export function AppShell({
           // scroll-mt-16: target skip link tidak tertutup header sticky (56px).
           className="flex-1 scroll-mt-16 px-4 py-5 outline-none sm:px-6 sm:py-6 lg:px-8"
         >
-          <div className="mx-auto w-full max-w-7xl">{children}</div>
+          {/* H7: Key subtree on activeOrgId so switching orgs remounts all
+              client forms, WA session panels, and AI state cleanly. */}
+          <div
+            key={activeOrgId ?? "no-org"}
+            className="mx-auto w-full max-w-7xl"
+          >
+            {children}
+          </div>
         </main>
       </div>
       <CommandPalette />

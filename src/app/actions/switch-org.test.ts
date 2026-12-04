@@ -3,22 +3,36 @@ import { OrgScopeError } from "@/lib/org-scope";
 
 const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
+  fakeSessionActive: vi.fn(),
   getUserByWorkosId: vi.fn(),
   updateUser: vi.fn(),
+  getOrg: vi.fn(),
   requireOrgRole: vi.fn(),
   recordAudit: vi.fn(),
   setCookie: vi.fn(),
+  deleteCookie: vi.fn(),
   revalidatePath: vi.fn(),
+  switchToOrganization: vi.fn(),
 }));
 
 vi.mock("next/headers", () => ({
-  cookies: async () => ({ set: mocks.setCookie }),
+  cookies: async () => ({
+    set: mocks.setCookie,
+    delete: mocks.deleteCookie,
+  }),
 }));
 vi.mock("next/cache", () => ({
   revalidatePath: mocks.revalidatePath,
 }));
 vi.mock("@/lib/auth", () => ({
   session: { getSession: mocks.getSession },
+  fakeSessionActive: mocks.fakeSessionActive,
+}));
+vi.mock("@workos-inc/authkit-nextjs", () => ({
+  switchToOrganization: mocks.switchToOrganization,
+}));
+vi.mock("@/lib/repos/org-repo", () => ({
+  getOrg: mocks.getOrg,
 }));
 vi.mock("@/lib/repos/user-repo", () => ({
   getUserByWorkosId: mocks.getUserByWorkosId,
@@ -57,6 +71,12 @@ describe("switchOrgAction", () => {
       email: "owner@contoh.co.id",
       currentOrgId: "33333333-3333-4333-8333-333333333333",
     });
+    mocks.fakeSessionActive.mockReturnValue(true);
+    mocks.getOrg.mockResolvedValue({
+      id: ORG2_UUID,
+      workosOrgId: "org_workos_2",
+    });
+    mocks.switchToOrganization.mockResolvedValue({});
     mocks.requireOrgRole.mockResolvedValue({ role: "admin" });
     mocks.updateUser.mockResolvedValue({});
     mocks.recordAudit.mockResolvedValue(undefined);
@@ -117,5 +137,44 @@ describe("switchOrgAction", () => {
       entityId: ORG2_UUID,
     });
     expect(mocks.revalidatePath).toHaveBeenCalledWith("/", "layout");
+  });
+
+  it("H1: mode WorkOS mendelegasikan ke AuthKit switchToOrganization dan tidak menyetel cookie ob_active_org", async () => {
+    mocks.fakeSessionActive.mockReturnValue(false);
+    const res = await switchOrgAction(makeForm(ORG2_UUID));
+    expect(res).toEqual({ ok: true, orgId: ORG2_UUID });
+    expect(mocks.switchToOrganization).toHaveBeenCalledWith("org_workos_2", {
+      revalidationStrategy: "none",
+    });
+    expect(mocks.setCookie).not.toHaveBeenCalled();
+    expect(mocks.deleteCookie).toHaveBeenCalledWith("ob_active_org");
+    expect(mocks.updateUser).toHaveBeenCalledWith(USER_UUID, {
+      currentOrgId: ORG2_UUID,
+    });
+  });
+
+  it("H1: mode WorkOS meneruskan redirectUrl saat AuthKit meminta tantangan SSO/MFA (termasuk URL berisi titik koma)", async () => {
+    mocks.fakeSessionActive.mockReturnValue(false);
+    mocks.switchToOrganization.mockRejectedValueOnce({
+      digest:
+        "NEXT_REDIRECT;replace;https://api.workos.com/sso/challenge?state=a;b&org=org_workos_2;307;",
+    });
+    const res = await switchOrgAction(makeForm(ORG2_UUID));
+    expect(res).toEqual({
+      ok: true,
+      orgId: ORG2_UUID,
+      redirectUrl:
+        "https://api.workos.com/sso/challenge?state=a;b&org=org_workos_2",
+    });
+    expect(mocks.setCookie).not.toHaveBeenCalled();
+  });
+
+  it("H1: mode WorkOS menolak pindah ke organisasi tanpa workosOrgId", async () => {
+    mocks.fakeSessionActive.mockReturnValue(false);
+    mocks.getOrg.mockResolvedValueOnce({ id: ORG2_UUID, workosOrgId: null });
+    const res = await switchOrgAction(makeForm(ORG2_UUID));
+    expect(res.ok).toBe(false);
+    expect(mocks.switchToOrganization).not.toHaveBeenCalled();
+    expect(mocks.setCookie).not.toHaveBeenCalled();
   });
 });

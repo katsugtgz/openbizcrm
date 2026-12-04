@@ -5,11 +5,13 @@ import { and, eq, gte, lte, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   approvalRequests,
+  employees,
   leaveRequests as leaveRequestsTable,
 } from "@/db/schema";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
-import { hasRole, requireOrgRole } from "@/lib/org-scope";
+import { hasRole, NotFoundError, requireOrgRole } from "@/lib/org-scope";
+import { pgErrorParts } from "@/lib/db-errors";
 import { isUuid } from "@/app/api/_lib/guards";
 import { assertISODate } from "@/lib/accounting/engine";
 import {
@@ -34,7 +36,7 @@ import {
 } from "@/lib/leave/repo";
 import { listMembers } from "@/lib/repos/member-repo";
 import { recordAudit } from "@/lib/repos/audit-repo";
-import { ValidationError, safeActionError } from "@/lib/safe-redirect-error";
+import { ValidationError, safeRedirectError } from "@/lib/safe-redirect-error";
 
 async function requireSession() {
   const user = await session.getSession();
@@ -149,15 +151,25 @@ export async function submitLeaveAction(formData: FormData): Promise<void> {
         orgId,
         approval.approval,
       );
-      await tx.insert(leaveRequestsTable).values({
-        orgId,
-        employeeId: employee.id,
-        type,
-        startDate,
-        endDate,
-        reason,
-        approvalId,
-      });
+      try {
+        await tx.insert(leaveRequestsTable).values({
+          orgId,
+          employeeId: employee.id,
+          type,
+          startDate,
+          endDate,
+          reason,
+          approvalId,
+          isActive: true,
+        });
+      } catch (err) {
+        if (pgErrorParts(err).code === "23P01") {
+          throw new ValidationError(
+            "Tanggal cuti/izin bertumpang tindih dengan pengajuan lain yang masih aktif atau sudah disetujui.",
+          );
+        }
+        throw err;
+      }
 
       await recordAudit(
         {
@@ -172,7 +184,7 @@ export async function submitLeaveAction(formData: FormData): Promise<void> {
       );
     });
   } catch (error) {
-    const message = safeActionError(error, "Pengajuan gagal disimpan.");
+    const message = safeRedirectError(error, "Pengajuan gagal disimpan.");
     redirect(`/cuti?error=${encodeURIComponent(message)}`);
   }
   redirect(`/cuti?ok=${encodeURIComponent("Pengajuan cuti/izin terkirim.")}`);
@@ -187,7 +199,6 @@ export async function submitLeaveAction(formData: FormData): Promise<void> {
  */
 export async function actLeaveAction(formData: FormData): Promise<void> {
   const { userId, orgId } = await requireSession();
-  await requireOrgRole(userId, orgId, "member");
 
   const approvalRowId = String(formData.get("approvalId") ?? "");
   const decision = String(formData.get("decision") ?? "");
@@ -203,6 +214,9 @@ export async function actLeaveAction(formData: FormData): Promise<void> {
     }
 
     await db.transaction(async (tx) => {
+      // M26: Require active admin/owner role at approval time (blocks demoted ex-admins).
+      await requireOrgRole(userId, orgId, "admin", tx);
+
       const approval = await getApprovalRequestByRowIdForUpdate(
         tx,
         orgId,
@@ -211,6 +225,7 @@ export async function actLeaveAction(formData: FormData): Promise<void> {
       // react-doctor-disable-next-line react-doctor/server-sequential-independent-await -- satu transaksi, satu koneksi: dua baca berurutan by design, paralel tanpa gain
       const [leave] = await tx
         .select({
+          id: leaveRequestsTable.id,
           employeeId: leaveRequestsTable.employeeId,
           leaveType: leaveRequestsTable.type,
           startDate: leaveRequestsTable.startDate,
@@ -225,12 +240,44 @@ export async function actLeaveAction(formData: FormData): Promise<void> {
         )
         .limit(1);
 
+      // M36: Reject approvals belonging to other modules (loans, reimbursements, canteen).
+      if (!leave) {
+        throw new NotFoundError("Pengajuan cuti tidak ditemukan.");
+      }
+
+      // M25 defense-in-depth: block self-approval at decision time too.
+      const [subjectEmp] = await tx
+        .select({ userId: employees.userId })
+        .from(employees)
+        .where(
+          and(eq(employees.id, leave.employeeId), eq(employees.orgId, orgId)),
+        )
+        .limit(1);
+      if (subjectEmp?.userId && subjectEmp.userId === userId) {
+        throw new ValidationError(
+          "Karyawan tidak boleh menyetujui atau menolak pengajuannya sendiri.",
+        );
+      }
+
       const nextApproval =
         decision === "approve"
           ? approveApproval(approval.state, userId, note)
           : rejectApproval(approval.state, userId, note);
 
       await saveApprovalRequestTx(tx, orgId, nextApproval);
+
+      // M12: Release the DB exclusion slot when the leave request is rejected.
+      if (nextApproval.status === "rejected") {
+        await tx
+          .update(leaveRequestsTable)
+          .set({ isActive: false })
+          .where(
+            and(
+              eq(leaveRequestsTable.id, leave.id),
+              eq(leaveRequestsTable.orgId, orgId),
+            ),
+          );
+      }
 
       // Approved cuti/izin SAJA yang mendebit saldo (cubic pr10 cuti:216):
       // sakit/wfh tidak punya bucket saldo — versi lama salah mendebit
@@ -272,7 +319,7 @@ export async function actLeaveAction(formData: FormData): Promise<void> {
       );
     });
   } catch (error) {
-    const message = safeActionError(error, "Keputusan gagal disimpan.");
+    const message = safeRedirectError(error, "Keputusan gagal disimpan.");
     redirect(`/cuti?error=${encodeURIComponent(message)}`);
   }
   redirect(

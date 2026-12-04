@@ -205,8 +205,16 @@ export async function addAssetAction(
     const cost = parseIDRInput(String(formData.get("cost") ?? ""));
     const salvageRaw = String(formData.get("salvageValue") ?? "").trim();
     const usefulLifeMonths = Number(formData.get("usefulLifeMonths"));
-    if (!Number.isInteger(usefulLifeMonths) || usefulLifeMonths < 1) {
-      throw new ValidationError("Umur ekonomis minimal 1 bulan.");
+    // M46: Enforce upper bound (<= 1200 months = 100 years) to prevent PG int4 overflow
+    // and 5-digit year lexicographic wrap in depreciation period comparison.
+    if (
+      !Number.isInteger(usefulLifeMonths) ||
+      usefulLifeMonths < 1 ||
+      usefulLifeMonths > 1200
+    ) {
+      throw new ValidationError(
+        "Umur ekonomis harus antara 1 sampai 1200 bulan.",
+      );
     }
     const acquiredDate = assertISODate(
       String(formData.get("acquiredDate") ?? "").trim(),

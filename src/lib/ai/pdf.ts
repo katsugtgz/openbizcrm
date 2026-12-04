@@ -196,10 +196,18 @@ export function buildMeetingRecapPdf(recap: MeetingRecapPdfInput): Uint8Array {
   const minY = 55;
 
   for (const line of drawLines) {
-    if (y - line.leading < minY && ops.length > 0) {
-      pageStreams.push(ops.join("\n"));
-      ops = [];
+    // L13: Skip leading blank lines at the top of a page so >=61 blank lines
+    // cannot drive `y < 0` and clip the next text line off-page.
+    if (!line.text && ops.length === 0) {
+      continue;
+    }
+    if (y - line.leading < minY) {
+      if (ops.length > 0) {
+        pageStreams.push(ops.join("\n"));
+        ops = [];
+      }
       y = 785;
+      if (!line.text) continue;
     }
     if (line.text) {
       ops.push(

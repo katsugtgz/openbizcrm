@@ -35,7 +35,7 @@ async function requireSession() {
   const user = await session.getSession();
   if (!user) redirect("/login");
   const ids = await resolveSessionIds(user);
-  if (!ids) throw new Error("Tidak ada organisasi aktif.");
+  if (!ids) throw new ValidationError("Tidak ada organisasi aktif.");
   return { user, ...ids };
 }
 
@@ -284,7 +284,10 @@ export async function submitPublicResponseAction(
     // Format UUID divalidasi di sini (cubic pr10 r4): nilai malformed
     // tidak boleh mencapai query DB dan membocorkan error PG mentah.
     if (!slug || !isUuid(token)) {
-      return { ok: false, error: "Tautan tidak valid." };
+      return {
+        ok: false,
+        error: "Tautan penilaian tidak valid atau sudah tidak aktif.",
+      };
     }
     // Submit publik tanpa login: throttle per requester per form +
     // backstop global per form (cubic pr10 penilaian:236) — kunci

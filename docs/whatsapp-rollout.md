@@ -177,9 +177,13 @@ berjalan selesai, menutup socket tanpa logout, dan menyetel status sesi ke
   QR -> connecting -> connected, `drainOutbox`, auto-reply, reconnect backoff,
   dan `401 loggedOut`. Uji smoke ke jaringan WhatsApp nyata dipagar di
   `RUN_WA_LIVE_TEST=1`.
-- **Env produksi worker:** set `WORKER_USER_ID` (UUID user admin internal),
-  `WORKER_ORG_IDS` (atau `WORKER_ORG_ID`), dan `WA_AUTH_DIR` (volume persisten
-  di luar repo). `baileys` dan `worker.ts` tidak pernah diimpor ke route Next.js.
+- **Env produksi worker:** set `WORKER_USER_ID` (UUID user internal dengan
+  minimal peran `member` pada tiap org yang diurus; endpoint UI
+  `/api/whatsapp/session` tetap mewajibkan `admin`+), `WORKER_ORG_IDS` (atau
+  `WORKER_ORG_ID`), dan `WA_AUTH_DIR` (volume persisten di luar repo). Status
+  aktif worker dideteksi lewat heartbeat DB `whatsapp_sessions.worker_heartbeat_at`
+  sehingga tetap akurat di deployment split-host/multi-org. `baileys` dan
+  `worker.ts` tidak pernah diimpor ke route Next.js.
 
 ## Followup wiring (di luar scope impl-wa)
 

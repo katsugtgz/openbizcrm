@@ -115,6 +115,7 @@ async function WfhSection({
               employees={employees.map((e) => ({
                 id: e.id,
                 label: `${e.name} (${e.employeeNo})`,
+                userId: e.userId,
               }))}
               isAdmin={isAdmin}
               todayISO={todayISO}
@@ -226,7 +227,8 @@ async function WfhSection({
                       </Badge>
                     </TableCell>
                     <TableCell className="text-right">
-                      {r.status === "pending" &&
+                      {isAdmin &&
+                      r.status === "pending" &&
                       r.currentApproverId === userId ? (
                         <WfhApprovalButtons requestId={r.id} />
                       ) : (

@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("./service", () => ({
+  MAX_DEDUPE_KEY_LENGTH: 128,
   enqueueWhatsappMessage: vi.fn(
     async (
       _u: string,
       _o: string,
-      input: { phone: string; message: string },
+      input: { phone: string; message: string; dedupeKey?: string },
     ) => ({
       id: `row-${input.phone}`,
       orgId: _o,
@@ -16,18 +17,36 @@ vi.mock("./service", () => ({
       lastError: null,
       sentAt: null,
       claimedAt: null,
+      claimToken: null,
+      dedupeKey: input.dedupeKey ?? null,
       createdAt: new Date(),
     }),
+  ),
+  enqueueWhatsappBatch: vi.fn(
+    async (
+      _u: string,
+      _o: string,
+      items: readonly { phone: string; message: string; dedupeKey?: string }[],
+    ) =>
+      items.map((input) => ({
+        id: `row-${input.phone}`,
+        orgId: _o,
+        phone: input.phone,
+        message: input.message,
+        status: "queued",
+        attempts: 0,
+        lastError: null,
+        sentAt: null,
+        claimedAt: null,
+        claimToken: null,
+        dedupeKey: input.dedupeKey ?? null,
+        createdAt: new Date(),
+      })),
   ),
   maskPhone: vi.fn((p: string) => `masked(${p})`),
 }));
 
-vi.mock("@/lib/repos/audit-repo", () => ({
-  recordAudit: vi.fn(async () => ({})),
-}));
-
-import { enqueueWhatsappMessage } from "./service";
-import { recordAudit } from "@/lib/repos/audit-repo";
+import { enqueueWhatsappBatch, enqueueWhatsappMessage } from "./service";
 import {
   ANNOUNCE_MAX_RECIPIENTS,
   buildAnnouncementMessage,
@@ -271,9 +290,9 @@ describe("notifyPenaltyIssued (mocked service)", () => {
 });
 
 describe("notifyAnnouncement (mocked service)", () => {
-  it("enqueue FIFO per nomor valid, lewati invalid (samar), audit ringkas", async () => {
+  it("enqueue batch atomik FIFO, dedupe +62/08, lewati invalid (samar), audit ringkas (M22)", async () => {
     const res = await notifyAnnouncement("u", "o", {
-      phones: ["0811111111", "xx", "0822222222"],
+      phones: ["0811111111", "+62811111111", "xx", "0822222222"],
       title: "Libur",
       body: "Tutup Jumat.",
     });
@@ -282,9 +301,8 @@ describe("notifyAnnouncement (mocked service)", () => {
       "62822222222",
     ]);
     expect(res.skippedMasked).toEqual(["masked(xx)"]);
-    expect(enqueueWhatsappMessage).toHaveBeenCalledTimes(2);
-    expect(recordAudit).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(recordAudit).mock.calls[0]?.[0]).toMatchObject({
+    expect(enqueueWhatsappBatch).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(enqueueWhatsappBatch).mock.calls[0]?.[3]).toMatchObject({
       action: "whatsapp.notify.announcement",
       metadata: { title: "Libur", enqueued: 2, skipped: 1 },
     });
@@ -314,10 +332,10 @@ describe("notifyAnnouncement (mocked service)", () => {
         body: "B",
       }),
     ).rejects.toThrow("wajib diisi");
-    expect(enqueueWhatsappMessage).not.toHaveBeenCalled();
+    expect(enqueueWhatsappBatch).not.toHaveBeenCalled();
   });
 
-  it("meneruskan dedupeKey dan dedupePrefix ke enqueueWhatsappMessage", async () => {
+  it("meneruskan dedupeKey dan dedupePrefix tanpa memotong akhiran nomor saat prefix panjang (M22)", async () => {
     await notifyPayslipReady("u", "o", {
       phone: "0812345678",
       employeeName: "Sinta",
@@ -336,15 +354,36 @@ describe("notifyAnnouncement (mocked service)", () => {
       body: "Tutup.",
       dedupePrefix: "ann:ann-1",
     });
-    expect(enqueueWhatsappMessage).toHaveBeenCalledWith("u", "o", {
-      phone: "62811111111",
-      message: "*Libur*\nTutup.",
-      dedupeKey: "ann:ann-1:62811111111",
+    expect(enqueueWhatsappBatch).toHaveBeenLastCalledWith(
+      "u",
+      "o",
+      [
+        {
+          phone: "62811111111",
+          message: "*Libur*\nTutup.",
+          dedupeKey: "ann:ann-1:62811111111",
+        },
+        {
+          phone: "62822222222",
+          message: "*Libur*\nTutup.",
+          dedupeKey: "ann:ann-1:62822222222",
+        },
+      ],
+      expect.any(Object),
+    );
+
+    const longPrefix = `ann:${"x".repeat(140)}`;
+    await notifyAnnouncement("u", "o", {
+      phones: ["+62811111111", "0822222222"],
+      title: "Libur",
+      body: "Tutup.",
+      dedupePrefix: longPrefix,
     });
-    expect(enqueueWhatsappMessage).toHaveBeenCalledWith("u", "o", {
-      phone: "62822222222",
-      message: "*Libur*\nTutup.",
-      dedupeKey: "ann:ann-1:62822222222",
-    });
+    const lastItems = vi.mocked(enqueueWhatsappBatch).mock.calls.at(-1)?.[2];
+    expect(lastItems?.[0]?.dedupeKey?.length).toBeLessThanOrEqual(128);
+    expect(lastItems?.[1]?.dedupeKey?.length).toBeLessThanOrEqual(128);
+    expect(lastItems?.[0]?.dedupeKey).toMatch(/:62811111111$/);
+    expect(lastItems?.[1]?.dedupeKey).toMatch(/:62822222222$/);
+    expect(lastItems?.[0]?.dedupeKey).not.toBe(lastItems?.[1]?.dedupeKey);
   });
 });

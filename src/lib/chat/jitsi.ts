@@ -3,6 +3,7 @@
  * (Story 64). Murni tanpa I/O atau jaringan — bila JITSI_DOMAIN tidak disetel,
  * aplikasi tetap berjalan normal tanpa menerbitkan request keluar.
  */
+import { createHmac } from "node:crypto";
 
 export type JitsiConfig =
   { configured: false } | { configured: true; domain: string; baseUrl: string };
@@ -11,7 +12,16 @@ export type JitsiClientConfig =
   | { configured: false; meetingUrl: null; roomName: string }
   | { configured: true; meetingUrl: string; roomName: string };
 
-const SAFE_HOSTNAME_RE = /^[a-z0-9.-]+$/i;
+const HOST_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+function isValidJitsiHostname(hostname: string): boolean {
+  if (!hostname || hostname.length > 253) return false;
+  if (hostname.toLowerCase() === "localhost") return true;
+  if (hostname.startsWith(".") || hostname.endsWith(".")) return false;
+  const labels = hostname.split(".");
+  if (labels.length < 2) return false;
+  return labels.every((label) => HOST_LABEL_RE.test(label));
+}
 
 /**
  * Resolve konfigurasi Jitsi dari environment.
@@ -20,13 +30,28 @@ const SAFE_HOSTNAME_RE = /^[a-z0-9.-]+$/i;
 export function resolveJitsiConfig(
   env: Record<string, string | undefined> = process.env,
 ): JitsiConfig {
-  const raw = (env.JITSI_DOMAIN ?? env.NEXT_PUBLIC_JITSI_DOMAIN ?? "").trim();
+  // M18: Treat blank JITSI_DOMAIN="" as unset so NEXT_PUBLIC_JITSI_DOMAIN is not masked.
+  const raw = (
+    env.JITSI_DOMAIN?.trim() ||
+    env.NEXT_PUBLIC_JITSI_DOMAIN?.trim() ||
+    ""
+  ).trim();
   if (!raw || /\s/.test(raw)) {
     return { configured: false };
   }
 
-  // Tolak skema berbahaya secara eksplisit sebelum menambahkan https://
-  if (/^[a-z][a-z0-9+.-]*:/i.test(raw) && !/^https?:\/\//i.test(raw)) {
+  // L7: Reject protocol-relative URLs (e.g. "//evil.com").
+  if (raw.startsWith("//")) {
+    return { configured: false };
+  }
+
+  // L7: Reject dangerous URI schemes (javascript:, data:, ftp:, etc.) while
+  // still allowing bare `host:port` (e.g. `jitsi.local:8443` or `localhost:8443`).
+  if (
+    /^[a-z][a-z0-9+.-]*:/i.test(raw) &&
+    !/^https?:\/\//i.test(raw) &&
+    !/^[a-z0-9.-]+:\d+(?:\/|$)/i.test(raw)
+  ) {
     return { configured: false };
   }
 
@@ -48,11 +73,8 @@ export function resolveJitsiConfig(
     return { configured: false };
   }
 
-  const hostname = parsed.hostname;
-  if (!hostname || !SAFE_HOSTNAME_RE.test(hostname)) {
-    return { configured: false };
-  }
-  if (hostname.toLowerCase() !== "localhost" && !hostname.includes(".")) {
+  // L7: Strict DNS label validation rejects ".", "..", ".evil.com", "evil.".
+  if (!isValidJitsiHostname(parsed.hostname)) {
     return { configured: false };
   }
 
@@ -66,19 +88,27 @@ export function resolveJitsiConfig(
   };
 }
 
-function slugFragment(value: string, fallback: string): string {
-  const clean = value.toLowerCase().replace(/[^a-z0-9]/g, "");
-  return (clean || fallback).slice(0, 8);
-}
-
 /**
- * Nama ruang rapat Jitsi yang deterministik & aman untuk URL per (orgId, conversationId).
+ * Nama ruang rapat Jitsi berentropi tinggi (128-bit HMAC-SHA256) per
+ * (orgId, conversationId, meetingToken) sehingga tidak bisa ditebak dari UUID
+ * dan dapat dirotasi saat anggota di-offboard (M15).
  */
 export function buildJitsiRoomName(
   orgId: string,
   conversationId: string,
+  roomSecret?: string | null,
+  env: Record<string, string | undefined> = process.env,
 ): string {
-  return `openbizcrm-${slugFragment(orgId, "org")}-${slugFragment(conversationId, "room")}`;
+  const appSecret =
+    env.JITSI_ROOM_SECRET?.trim() ||
+    env.WORKOS_COOKIE_PASSWORD?.trim() ||
+    "openbizcrm-jitsi-room-v1";
+  const key = roomSecret ? `${appSecret}:${roomSecret}` : appSecret;
+  const digest = createHmac("sha256", key)
+    .update(`${orgId}:${conversationId}`)
+    .digest("hex")
+    .slice(0, 32);
+  return `openbizcrm-${digest}`;
 }
 
 /**
@@ -88,9 +118,11 @@ export function buildJitsiMeetingUrl(
   config: JitsiConfig,
   orgId: string,
   conversationId: string,
+  roomSecret?: string | null,
+  env: Record<string, string | undefined> = process.env,
 ): string | null {
   if (!config.configured) return null;
-  const room = buildJitsiRoomName(orgId, conversationId);
+  const room = buildJitsiRoomName(orgId, conversationId, roomSecret, env);
   return `${config.baseUrl}/${encodeURIComponent(room)}`;
 }
 
@@ -101,9 +133,10 @@ export function resolveJitsiClientConfig(
   orgId: string,
   conversationId: string,
   env: Record<string, string | undefined> = process.env,
+  roomSecret?: string | null,
 ): JitsiClientConfig {
   const config = resolveJitsiConfig(env);
-  const roomName = buildJitsiRoomName(orgId, conversationId);
+  const roomName = buildJitsiRoomName(orgId, conversationId, roomSecret, env);
   if (!config.configured) {
     return { configured: false, meetingUrl: null, roomName };
   }

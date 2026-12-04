@@ -16,18 +16,33 @@ export const WORKOS_MIN_COOKIE_PASSWORD_LENGTH = 32;
 export const ACTIVE_ORG_COOKIE = "ob_active_org";
 
 /**
+ * True if ANY WorkOS credential/config variable is set (H2).
+ * Used to fail closed on `SHOWCASE_MODE=1`: a single blanked or partially
+ * misconfigured WorkOS variable must NEVER activate passwordless showcase mode.
+ */
+export function isAnyWorkosEnvSet(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return Boolean(
+    env.WORKOS_API_KEY?.trim() ||
+    env.WORKOS_CLIENT_ID?.trim() ||
+    env.WORKOS_COOKIE_PASSWORD?.trim() ||
+    env.NEXT_PUBLIC_WORKOS_REDIRECT_URI?.trim(),
+  );
+}
+
+/**
  * Presence-only variant for the fake-fallback predicate: only a truly
- * absent WorkOS config falls back to fake outside production (or allows
- * explicit SHOWCASE_MODE=1). Length is deliberately NOT checked here
- * (cubic pr10 auth-config:36).
+ * absent WorkOS config falls back to fake outside production. Length is
+ * deliberately NOT checked here (cubic pr10 auth-config:36).
  */
 export function isWorkosEnvPresent(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   return (
-    !!env.WORKOS_API_KEY &&
-    !!env.WORKOS_CLIENT_ID &&
-    !!env.WORKOS_COOKIE_PASSWORD
+    !!env.WORKOS_API_KEY?.trim() &&
+    !!env.WORKOS_CLIENT_ID?.trim() &&
+    !!env.WORKOS_COOKIE_PASSWORD?.trim()
   );
 }
 
@@ -50,19 +65,19 @@ export function isWorkosSessionEnvReady(
 
 /**
  * Explicit public showcase opt-in (`SHOWCASE_MODE=1`).
- * Never enabled when WorkOS credentials are present, and never triggered by
- * `AUTH_FAKE=1` alone in `NODE_ENV=production`.
+ * Never enabled when ANY WorkOS credential is present (H2), and never triggered
+ * by `AUTH_FAKE=1` alone in `NODE_ENV=production`.
  */
 export function isShowcaseModeEnabled(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  return env.SHOWCASE_MODE === "1" && !isWorkosEnvPresent(env);
+  return env.SHOWCASE_MODE === "1" && !isAnyWorkosEnvSet(env);
 }
 
 /**
  * Whether ready-to-click seeded demo login is active:
  * - non-production `AUTH_FAKE=1`, OR
- * - explicit `SHOWCASE_MODE=1` (with WorkOS env absent).
+ * - explicit `SHOWCASE_MODE=1` (with ALL WorkOS env vars absent).
  */
 export function isDemoLoginActive(
   env: NodeJS.ProcessEnv = process.env,
@@ -76,10 +91,12 @@ export function isDemoLoginActive(
 export function isWorkosConfigured(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
+  // H3: align with SessionFake/AuthKit selector (`!isDemoLoginActive(env)`),
+  // so a leftover `AUTH_FAKE=1` in `NODE_ENV=production` does not skip
+  // `authkitProxy()` while `AuthKitSession` calls `withAuth()`.
   return (
-    env.AUTH_FAKE !== "1" &&
-    !isShowcaseModeEnabled(env) &&
+    !isDemoLoginActive(env) &&
     isWorkosSessionEnvReady(env) &&
-    !!env.NEXT_PUBLIC_WORKOS_REDIRECT_URI
+    !!env.NEXT_PUBLIC_WORKOS_REDIRECT_URI?.trim()
   );
 }

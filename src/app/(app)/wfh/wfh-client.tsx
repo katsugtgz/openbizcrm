@@ -15,6 +15,7 @@ import { actRemoteAction, submitRemoteAction } from "./actions";
 export interface OptionItem {
   id: string;
   label: string;
+  userId?: string | null;
 }
 
 export function WfhRequestForm({
@@ -31,6 +32,16 @@ export function WfhRequestForm({
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [mode, setMode] = useState<"wfh" | "wfa">("wfh");
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState("");
+  const targetUserId = selectedEmployeeId
+    ? (employees.find((e) => e.id === selectedEmployeeId)?.userId ?? null)
+    : null;
+  // M25: Exclude the subject employee's userId from approver options.
+  const filteredApprovers = approvers.filter((a) => a.id !== targetUserId);
+  const [approverId, setApproverId] = useState(filteredApprovers[0]?.id ?? "");
+  const effectiveApproverId = filteredApprovers.some((a) => a.id === approverId)
+    ? approverId
+    : (filteredApprovers[0]?.id ?? "");
 
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -44,6 +55,7 @@ export function WfhRequestForm({
       }
       form.reset();
       setMode("wfh");
+      setSelectedEmployeeId("");
       toast.success("Pengajuan WFH/WFA terkirim.");
       router.refresh();
     });
@@ -70,12 +82,13 @@ export function WfhRequestForm({
           id="wfh-approver"
           name="approverId"
           required
-          defaultValue={approvers[0]?.id ?? ""}
+          value={effectiveApproverId}
+          onChange={(e) => setApproverId(e.target.value)}
         >
-          {approvers.length === 0 ? (
+          {filteredApprovers.length === 0 ? (
             <option value="">Tidak ada approver tersedia</option>
           ) : (
-            approvers.map((a) => (
+            filteredApprovers.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.label}
               </option>
@@ -88,7 +101,12 @@ export function WfhRequestForm({
           <Label htmlFor="wfh-employee">
             Karyawan (opsional — kosongkan untuk diri sendiri)
           </Label>
-          <NativeSelect id="wfh-employee" name="employeeId" defaultValue="">
+          <NativeSelect
+            id="wfh-employee"
+            name="employeeId"
+            value={selectedEmployeeId}
+            onChange={(e) => setSelectedEmployeeId(e.target.value)}
+          >
             <option value="">Akun saya sendiri</option>
             {employees.map((emp) => (
               <option key={emp.id} value={emp.id}>
@@ -147,7 +165,10 @@ export function WfhRequestForm({
         />
       </div>
       <div className="sm:col-span-2">
-        <Button type="submit" disabled={pending || approvers.length === 0}>
+        <Button
+          type="submit"
+          disabled={pending || filteredApprovers.length === 0}
+        >
           <Send className="size-4" aria-hidden="true" />
           {pending ? "Mengirim…" : "Ajukan WFH / WFA"}
         </Button>

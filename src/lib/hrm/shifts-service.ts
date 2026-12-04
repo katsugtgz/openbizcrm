@@ -8,6 +8,7 @@ import {
   requireOrgRole,
 } from "@/lib/org-scope";
 import { ValidationError } from "@/lib/safe-redirect-error";
+import { pgErrorParts } from "@/lib/db-errors";
 import { recordAudit } from "@/lib/repos/audit-repo";
 import { createShift, listShifts, type Shift } from "@/lib/repos/hrm-repo";
 import { isUuid } from "@/app/api/_lib/guards";
@@ -54,6 +55,11 @@ export function validateIsoDate(value: string): string {
   const trimmed = value.trim();
   if (!ISO_DATE_RE.test(trimmed)) {
     throw new ValidationError("Tanggal harus berformat YYYY-MM-DD.");
+  }
+  const year = Number(trimmed.slice(0, 4));
+  // L17: Reject year 0000 / out-of-range years that trigger PG 22008.
+  if (year < 1900 || year > 2100) {
+    throw new ValidationError("Tahun tanggal harus antara 1900 dan 2100.");
   }
   const d = new Date(`${trimmed}T00:00:00Z`);
   if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== trimmed) {
@@ -221,16 +227,31 @@ export async function assignShift(
     }
   }
 
-  const [row] = await db
-    .insert(employeeShifts)
-    .values({
-      orgId,
-      employeeId: input.employeeId,
-      shiftId: input.shiftId,
-      branchId,
-      effectiveDate,
-    })
-    .returning();
+  let row;
+  try {
+    const [inserted] = await db
+      .insert(employeeShifts)
+      .values({
+        orgId,
+        employeeId: input.employeeId,
+        shiftId: input.shiftId,
+        branchId,
+        effectiveDate,
+      })
+      .returning();
+    row = inserted;
+  } catch (error) {
+    const { code, constraint } = pgErrorParts(error);
+    if (
+      code === "23505" &&
+      constraint === "employee_shifts_org_emp_date_unique"
+    ) {
+      throw new ValidationError(
+        "Karyawan ini sudah memiliki jadwal shift pada tanggal efektif tersebut. Ubah atau hapus jadwal yang ada.",
+      );
+    }
+    throw error;
+  }
 
   await recordAudit({
     orgId,
@@ -247,4 +268,152 @@ export async function assignShift(
   });
 
   return row;
+}
+
+/**
+ * M29: Edit an existing shift assignment (shift, branch, or effective date).
+ */
+export async function updateShiftAssignment(
+  actorId: string,
+  orgId: string,
+  assignmentId: string,
+  input: {
+    shiftId: string;
+    branchId?: string | null;
+    effectiveDate: string;
+  },
+) {
+  await requireOrgRole(actorId, orgId, "admin");
+  assertInternalId("orgId", orgId);
+  if (!isUuid(assignmentId)) {
+    throw new ValidationError("ID penugasan shift tidak valid.");
+  }
+  if (!isUuid(input.shiftId)) {
+    throw new ValidationError("ID shift tidak valid.");
+  }
+  const branchId = input.branchId?.trim() || null;
+  if (branchId && !isUuid(branchId)) {
+    throw new ValidationError("ID cabang tidak valid.");
+  }
+  const effectiveDate = validateIsoDate(input.effectiveDate);
+
+  const [existing] = await db
+    .select({ id: employeeShifts.id, employeeId: employeeShifts.employeeId })
+    .from(employeeShifts)
+    .where(
+      and(eq(employeeShifts.id, assignmentId), eq(employeeShifts.orgId, orgId)),
+    )
+    .limit(1);
+  if (!existing) {
+    throw new NotFoundError("Penugasan shift tidak ditemukan.");
+  }
+
+  const [shift] = await db
+    .select({ id: shifts.id })
+    .from(shifts)
+    .where(and(eq(shifts.id, input.shiftId), eq(shifts.orgId, orgId)))
+    .limit(1);
+  if (!shift) {
+    throw new NotFoundError("Shift tidak ditemukan di organisasi ini.");
+  }
+
+  if (branchId) {
+    const [branch] = await db
+      .select({ id: branches.id })
+      .from(branches)
+      .where(and(eq(branches.id, branchId), eq(branches.orgId, orgId)))
+      .limit(1);
+    if (!branch) {
+      throw new NotFoundError("Cabang tidak ditemukan di organisasi ini.");
+    }
+  }
+
+  let updated;
+  try {
+    const [row] = await db
+      .update(employeeShifts)
+      .set({
+        shiftId: input.shiftId,
+        branchId,
+        effectiveDate,
+      })
+      .where(
+        and(
+          eq(employeeShifts.id, assignmentId),
+          eq(employeeShifts.orgId, orgId),
+        ),
+      )
+      .returning();
+    updated = row;
+  } catch (error) {
+    const { code, constraint } = pgErrorParts(error);
+    if (
+      code === "23505" &&
+      constraint === "employee_shifts_org_emp_date_unique"
+    ) {
+      throw new ValidationError(
+        "Karyawan ini sudah memiliki jadwal shift lain pada tanggal efektif tersebut.",
+      );
+    }
+    throw error;
+  }
+
+  if (!updated) {
+    throw new NotFoundError("Penugasan shift tidak ditemukan.");
+  }
+
+  await recordAudit({
+    orgId,
+    userId: actorId,
+    action: "hrm.shift.assign.update",
+    entity: "employee_shift",
+    entityId: updated.id,
+    metadata: {
+      employeeId: existing.employeeId,
+      shiftId: input.shiftId,
+      branchId,
+      effectiveDate,
+    },
+  });
+
+  return updated;
+}
+
+/**
+ * M29: Delete an existing shift assignment.
+ */
+export async function deleteShiftAssignment(
+  actorId: string,
+  orgId: string,
+  assignmentId: string,
+) {
+  await requireOrgRole(actorId, orgId, "admin");
+  assertInternalId("orgId", orgId);
+  if (!isUuid(assignmentId)) {
+    throw new ValidationError("ID penugasan shift tidak valid.");
+  }
+
+  const [deleted] = await db
+    .delete(employeeShifts)
+    .where(
+      and(eq(employeeShifts.id, assignmentId), eq(employeeShifts.orgId, orgId)),
+    )
+    .returning();
+  if (!deleted) {
+    throw new NotFoundError("Penugasan shift tidak ditemukan.");
+  }
+
+  await recordAudit({
+    orgId,
+    userId: actorId,
+    action: "hrm.shift.assign.delete",
+    entity: "employee_shift",
+    entityId: deleted.id,
+    metadata: {
+      employeeId: deleted.employeeId,
+      effectiveDate: deleted.effectiveDate,
+    },
+  });
+
+  return deleted;
 }

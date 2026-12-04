@@ -11,7 +11,7 @@ import {
   reviewPeriods,
   users,
 } from "@/db/schema";
-import { OrgScopeError } from "@/lib/org-scope";
+import { OrgScopeError, requireOrgRole } from "@/lib/org-scope";
 import { NotFoundError, UUIDContractError } from "@/lib/org-scope";
 import { ValidationError } from "@/lib/safe-redirect-error";
 import { createApproval } from "@/lib/approval";
@@ -531,20 +531,325 @@ describe("repos integration", () => {
         })
         .returning();
 
-      await expect(removeMember(owner.id, org.id, reviewer.id)).rejects.toThrow(
-        ValidationError,
-      );
-      await expect(removeMember(owner.id, org.id, reviewee.id)).rejects.toThrow(
-        ValidationError,
-      );
+      // H5: removeMember soft-revokes membership via `revokedAt` so offboarded
+      // members immediately lose org access while review_assignments FK stays intact.
+      await removeMember(owner.id, org.id, reviewer.id);
+      await removeMember(owner.id, org.id, reviewee.id);
 
-      // Bukti penilaian dan keanggotaan tetap utuh.
+      await expect(
+        requireOrgRole(reviewer.id, org.id, "member"),
+      ).rejects.toThrow(OrgScopeError);
+      await expect(
+        requireOrgRole(reviewee.id, org.id, "member"),
+      ).rejects.toThrow(OrgScopeError);
+
+      // Direct hard delete of org_memberships still blocked by ON DELETE RESTRICT (H9).
+      await expect(
+        db
+          .delete(orgMemberships)
+          .where(
+            and(
+              eq(orgMemberships.orgId, org.id),
+              eq(orgMemberships.userId, reviewer.id),
+            ),
+          ),
+      ).rejects.toThrow();
+
+      // Bukti penilaian tetap utuh.
       const [stillThere] = await db
         .select({ id: reviewAssignments.id })
         .from(reviewAssignments)
         .where(eq(reviewAssignments.id, assignment.id))
         .limit(1);
       expect(stillThere?.id).toBe(assignment.id);
+    },
+  );
+
+  itDb(
+    "H4 + H6 + M1: org invitations enforce owner-invite protection, backfill null currentOrgId on accept, and avoid AB-BA deadlock on concurrent accept vs revoke",
+    async () => {
+      const {
+        acceptOrgInvitation,
+        createOrgInvitation,
+        declineOrgInvitation,
+        revokeOrgInvitation,
+      } = await import("./invitation-repo");
+
+      const owner = await createUser({
+        workosUserId: `it-inv-owner-${suffix}`,
+        email: `it-inv-owner-${suffix}@test.id`,
+      });
+      const admin = await createUser({
+        workosUserId: `it-inv-admin-${suffix}`,
+        email: `it-inv-admin-${suffix}@test.id`,
+      });
+      const invitee1 = await createUser({
+        workosUserId: `it-inv-u1-${suffix}`,
+        email: `IT-INV-U1-${suffix}@test.id`,
+      });
+      const invitee2 = await createUser({
+        workosUserId: `it-inv-u2-${suffix}`,
+        email: `it-inv-u2-${suffix}@test.id`,
+      });
+      trackUser(owner.id);
+      trackUser(admin.id);
+      trackUser(invitee1.id);
+      trackUser(invitee2.id);
+
+      const org = await createOrg(
+        { name: "Invite Guard Org", slug: `it-inv-${suffix}` },
+        owner.id,
+      );
+      createdOrgIds.push(org.id);
+      await addMember(owner.id, org.id, admin.id, "admin");
+
+      // Owner creates an "owner" invite; plain admin must NOT overwrite/downgrade it.
+      const ownerInvite = await createOrgInvitation(
+        owner.id,
+        org.id,
+        invitee1.email.toLowerCase(),
+        "owner",
+      );
+      await expect(
+        createOrgInvitation(admin.id, org.id, invitee1.email, "member"),
+      ).rejects.toThrow(OrgScopeError);
+
+      // Invitee1 with null currentOrgId accepts -> membership created + currentOrgId backfilled.
+      const accepted = await acceptOrgInvitation(invitee1.id, ownerInvite.id);
+      expect(accepted).toEqual({ orgId: org.id, role: "owner" });
+      const [u1After] = await db
+        .select({ currentOrgId: users.currentOrgId })
+        .from(users)
+        .where(eq(users.id, invitee1.id))
+        .limit(1);
+      expect(u1After?.currentOrgId).toBe(org.id);
+
+      // Concurrent accept vs revoke must serialize cleanly without 40P01 deadlock.
+      const raceInvite = await createOrgInvitation(
+        owner.id,
+        org.id,
+        invitee2.email,
+        "member",
+      );
+      const settled = await Promise.allSettled([
+        acceptOrgInvitation(invitee2.id, raceInvite.id),
+        revokeOrgInvitation(owner.id, org.id, raceInvite.id),
+      ]);
+      const fulfilled = settled.filter((r) => r.status === "fulfilled");
+      const rejected = settled.filter(
+        (r): r is PromiseRejectedResult => r.status === "rejected",
+      );
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect(rejected[0].reason).toBeInstanceOf(NotFoundError);
+
+      // Repo-level UUID validation on invitationId (rejects before DB 22P02).
+      await expect(
+        revokeOrgInvitation(owner.id, org.id, "not-a-uuid"),
+      ).rejects.toThrow(ValidationError);
+      await expect(
+        acceptOrgInvitation(invitee2.id, "not-a-uuid"),
+      ).rejects.toThrow(ValidationError);
+      await expect(
+        declineOrgInvitation(invitee2.id, "not-a-uuid"),
+      ).rejects.toThrow(ValidationError);
+
+      // Concurrent decline vs revoke must serialize cleanly via per-org advisory
+      // lock without 40P01 AB-BA deadlock.
+      const invitee3 = await createUser({
+        workosUserId: `it-inv-u3-${suffix}`,
+        email: `it-inv-u3-${suffix}@test.id`,
+      });
+      trackUser(invitee3.id);
+      const declineRaceInvite = await createOrgInvitation(
+        owner.id,
+        org.id,
+        invitee3.email,
+        "member",
+      );
+      // Unrelated user cannot decline another recipient's invitation.
+      await expect(
+        declineOrgInvitation(invitee1.id, declineRaceInvite.id),
+      ).rejects.toThrow(NotFoundError);
+      const declineSettled = await Promise.allSettled([
+        declineOrgInvitation(invitee3.id, declineRaceInvite.id),
+        revokeOrgInvitation(owner.id, org.id, declineRaceInvite.id),
+      ]);
+      const declineFulfilled = declineSettled.filter(
+        (r) => r.status === "fulfilled",
+      );
+      const declineRejected = declineSettled.filter(
+        (r): r is PromiseRejectedResult => r.status === "rejected",
+      );
+      expect(declineFulfilled).toHaveLength(1);
+      expect(declineRejected).toHaveLength(1);
+      expect(declineRejected[0].reason).toBeInstanceOf(NotFoundError);
+
+      // acceptOrgInvitation recovers a user whose currentOrgId is non-null but
+      // points to a revoked membership or an org they no longer belong to, while
+      // preserving currentOrgId when it already points to an active membership.
+      const secondOrg = await createOrg(
+        { name: "Invite Recovery Org", slug: `it-inv-rec-${suffix}` },
+        owner.id,
+      );
+      createdOrgIds.push(secondOrg.id);
+      const thirdOrg = await createOrg(
+        { name: "Invite Active Org", slug: `it-inv-act-${suffix}` },
+        owner.id,
+      );
+      createdOrgIds.push(thirdOrg.id);
+
+      // Case A: stale currentOrgId pointing to a soft-revoked membership.
+      const revokedUser = await createUser({
+        workosUserId: `it-inv-revoked-${suffix}`,
+        email: `it-inv-revoked-${suffix}@test.id`,
+      });
+      trackUser(revokedUser.id);
+      await addMember(owner.id, org.id, revokedUser.id, "member");
+      await db
+        .update(orgMemberships)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(
+            eq(orgMemberships.orgId, org.id),
+            eq(orgMemberships.userId, revokedUser.id),
+          ),
+        );
+      await db
+        .update(users)
+        .set({ currentOrgId: org.id })
+        .where(eq(users.id, revokedUser.id));
+
+      const recInvite = await createOrgInvitation(
+        owner.id,
+        secondOrg.id,
+        revokedUser.email,
+        "member",
+      );
+      await acceptOrgInvitation(revokedUser.id, recInvite.id);
+      const [revokedAfter] = await db
+        .select({ currentOrgId: users.currentOrgId })
+        .from(users)
+        .where(eq(users.id, revokedUser.id))
+        .limit(1);
+      expect(revokedAfter?.currentOrgId).toBe(secondOrg.id);
+
+      // Case B: stale currentOrgId pointing to an org with no membership row.
+      const nonMemberUser = await createUser({
+        workosUserId: `it-inv-nomem-${suffix}`,
+        email: `it-inv-nomem-${suffix}@test.id`,
+      });
+      trackUser(nonMemberUser.id);
+      await db
+        .update(users)
+        .set({ currentOrgId: org.id })
+        .where(eq(users.id, nonMemberUser.id));
+
+      const nonMemInvite = await createOrgInvitation(
+        owner.id,
+        secondOrg.id,
+        nonMemberUser.email,
+        "member",
+      );
+      await acceptOrgInvitation(nonMemberUser.id, nonMemInvite.id);
+      const [nonMemAfter] = await db
+        .select({ currentOrgId: users.currentOrgId })
+        .from(users)
+        .where(eq(users.id, nonMemberUser.id))
+        .limit(1);
+      expect(nonMemAfter?.currentOrgId).toBe(secondOrg.id);
+
+      // Case C: active currentOrgId is preserved when accepting another org's invite.
+      const preserveInvite = await createOrgInvitation(
+        owner.id,
+        thirdOrg.id,
+        revokedUser.email,
+        "member",
+      );
+      await acceptOrgInvitation(revokedUser.id, preserveInvite.id);
+      const [preservedAfter] = await db
+        .select({ currentOrgId: users.currentOrgId })
+        .from(users)
+        .where(eq(users.id, revokedUser.id))
+        .limit(1);
+      expect(preservedAfter?.currentOrgId).toBe(secondOrg.id);
+
+      // Case D: concurrent acceptOrgInvitation(secondOrg) vs removeMember(org)
+      // when currentOrgId points to org must never strand currentOrgId as null.
+      for (const order of ["accept-first", "remove-first"] as const) {
+        const raceUser = await createUser({
+          workosUserId: `it-inv-cr-${order}-${suffix}`,
+          email: `it-inv-cr-${order}-${suffix}@test.id`,
+          currentOrgId: org.id,
+        });
+        trackUser(raceUser.id);
+        await addMember(owner.id, org.id, raceUser.id, "member");
+        const raceSecondInvite = await createOrgInvitation(
+          owner.id,
+          secondOrg.id,
+          raceUser.email,
+          "member",
+        );
+        const tasks =
+          order === "accept-first"
+            ? [
+                acceptOrgInvitation(raceUser.id, raceSecondInvite.id),
+                removeMember(owner.id, org.id, raceUser.id),
+              ]
+            : [
+                removeMember(owner.id, org.id, raceUser.id),
+                acceptOrgInvitation(raceUser.id, raceSecondInvite.id),
+              ];
+        const raceOutcome = await Promise.allSettled(tasks);
+        expect(raceOutcome.every((r) => r.status === "fulfilled")).toBe(true);
+        const [raceAfter] = await db
+          .select({ currentOrgId: users.currentOrgId })
+          .from(users)
+          .where(eq(users.id, raceUser.id))
+          .limit(1);
+        expect(raceAfter?.currentOrgId).toBe(secondOrg.id);
+      }
+
+      // Case E: concurrent removeMember(org) vs removeMember(secondOrg) must
+      // clear currentOrgId to null (never leave it dangling on a removed org).
+      const doubleRemoveUser = await createUser({
+        workosUserId: `it-inv-dblrm-${suffix}`,
+        email: `it-inv-dblrm-${suffix}@test.id`,
+        currentOrgId: org.id,
+      });
+      trackUser(doubleRemoveUser.id);
+      await addMember(owner.id, org.id, doubleRemoveUser.id, "member");
+      await addMember(owner.id, secondOrg.id, doubleRemoveUser.id, "member");
+      const dblOutcome = await Promise.allSettled([
+        removeMember(owner.id, org.id, doubleRemoveUser.id),
+        removeMember(owner.id, secondOrg.id, doubleRemoveUser.id),
+      ]);
+      expect(dblOutcome.every((r) => r.status === "fulfilled")).toBe(true);
+      const [dblAfter] = await db
+        .select({ currentOrgId: users.currentOrgId })
+        .from(users)
+        .where(eq(users.id, doubleRemoveUser.id))
+        .limit(1);
+      expect(dblAfter?.currentOrgId).toBeNull();
+
+      // Case F: concurrent declineOrgInvitation vs createOrgInvitation (re-invite)
+      // serializes via per-org advisory lock without 40P01 deadlock.
+      const reinviteUser = await createUser({
+        workosUserId: `it-inv-reinv-${suffix}`,
+        email: `it-inv-reinv-${suffix}@test.id`,
+      });
+      trackUser(reinviteUser.id);
+      const reinviteInitial = await createOrgInvitation(
+        owner.id,
+        org.id,
+        reinviteUser.email,
+        "member",
+      );
+      const reinviteOutcome = await Promise.allSettled([
+        declineOrgInvitation(reinviteUser.id, reinviteInitial.id),
+        createOrgInvitation(owner.id, org.id, reinviteUser.email, "admin"),
+      ]);
+      expect(reinviteOutcome.every((r) => r.status === "fulfilled")).toBe(true);
     },
   );
 });

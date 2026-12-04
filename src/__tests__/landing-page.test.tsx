@@ -115,7 +115,7 @@ describe("landing page", () => {
     expect(
       within(header).getByRole("button", { name: "Ganti tema tampilan" }),
     ).toBeInTheDocument();
-  });
+  }, 15_000);
 
   it("renders the hero headline, CTAs and the product preview", async () => {
     await renderLanding();

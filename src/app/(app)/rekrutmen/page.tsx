@@ -76,7 +76,8 @@ async function RecruitmentSection({
 }) {
   const [jobs, candidates, departments, branches] = await Promise.all([
     listJobPostings(orgId),
-    listCandidates(userId, orgId),
+    // H16: Never fetch or display candidate PII (email, phone, HR notes) for plain members.
+    isAdmin ? listCandidates(userId, orgId) : Promise.resolve([]),
     isAdmin ? listDepartments(orgId) : Promise.resolve([]),
     isAdmin ? listBranches(userId, orgId) : Promise.resolve([]),
   ]);
@@ -86,7 +87,13 @@ async function RecruitmentSection({
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <div
+        className={
+          isAdmin
+            ? "grid grid-cols-1 gap-4 sm:grid-cols-3"
+            : "grid grid-cols-1 gap-4 sm:grid-cols-1"
+        }
+      >
         <StatCard
           label="Lowongan Dibuka"
           value={openJobs.length}
@@ -94,28 +101,34 @@ async function RecruitmentSection({
           icon={BriefcaseBusiness}
           tone="brand"
         />
-        <StatCard
-          label="Total Kandidat"
-          value={candidates.length}
-          sublabel="Dalam seluruh tahap pipeline"
-          icon={Users}
-          tone="teal"
-        />
-        <StatCard
-          label="Kandidat Diterima"
-          value={hiredCount}
-          sublabel="Siap atau sudah onboard ke karyawan"
-          icon={UserCheck}
-          tone="success"
-        />
+        {isAdmin && (
+          <>
+            <StatCard
+              label="Total Kandidat"
+              value={candidates.length}
+              sublabel="Dalam seluruh tahap pipeline"
+              icon={Users}
+              tone="teal"
+            />
+            <StatCard
+              label="Kandidat Diterima"
+              value={hiredCount}
+              sublabel="Siap atau sudah onboard ke karyawan"
+              icon={UserCheck}
+              tone="success"
+            />
+          </>
+        )}
       </div>
 
-      <Tabs defaultValue="pipeline" className="gap-4">
+      <Tabs defaultValue={isAdmin ? "pipeline" : "jobs"} className="gap-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <TabsList>
-            <TabsTrigger value="pipeline">
-              Pipeline Kandidat ({candidates.length})
-            </TabsTrigger>
+            {isAdmin && (
+              <TabsTrigger value="pipeline">
+                Pipeline Kandidat ({candidates.length})
+              </TabsTrigger>
+            )}
             <TabsTrigger value="jobs">
               Daftar Lowongan ({jobs.length})
             </TabsTrigger>
@@ -136,80 +149,74 @@ async function RecruitmentSection({
           )}
         </div>
 
-        <TabsContent value="pipeline">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Pipeline Rekrutmen</CardTitle>
-              <CardDescription>
-                Pantau progres kandidat dari tahap melamar hingga onboarding
-                menjadi karyawan.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              {candidates.length === 0 ? (
-                <EmptyState
-                  icon={Users}
-                  title="Belum ada kandidat"
-                  description={
-                    isAdmin
-                      ? "Tambahkan kandidat untuk lowongan yang sedang dibuka."
-                      : "Belum ada kandidat terdaftar pada pipeline rekrutmen."
-                  }
-                />
-              ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Kandidat</TableHead>
-                      <TableHead>Posisi</TableHead>
-                      <TableHead>Tahap</TableHead>
-                      <TableHead className="hidden md:table-cell">
-                        Jadwal / Profil
-                      </TableHead>
-                      {isAdmin && (
+        {isAdmin && (
+          <TabsContent value="pipeline">
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Pipeline Rekrutmen</CardTitle>
+                <CardDescription>
+                  Pantau progres kandidat dari tahap melamar hingga onboarding
+                  menjadi karyawan.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                {candidates.length === 0 ? (
+                  <EmptyState
+                    icon={Users}
+                    title="Belum ada kandidat"
+                    description="Tambahkan kandidat untuk lowongan yang sedang dibuka."
+                  />
+                ) : (
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Kandidat</TableHead>
+                        <TableHead>Posisi</TableHead>
+                        <TableHead>Tahap</TableHead>
+                        <TableHead className="hidden md:table-cell">
+                          Jadwal / Profil
+                        </TableHead>
                         <TableHead className="text-right">Aksi</TableHead>
-                      )}
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {candidates.map((c) => {
-                      const meta = STAGE_META[c.stage];
-                      return (
-                        <TableRow key={c.id}>
-                          <TableCell>
-                            <span className="font-medium text-foreground">
-                              {c.name}
-                            </span>
-                            <span className="block text-xs text-muted-foreground">
-                              {c.email}
-                              {c.phone ? ` · ${c.phone}` : ""}
-                            </span>
-                          </TableCell>
-                          <TableCell>{c.jobTitle}</TableCell>
-                          <TableCell>
-                            <Badge variant={meta.variant} dot>
-                              {meta.label}
-                            </Badge>
-                          </TableCell>
-                          <TableCell className="hidden text-xs text-muted-foreground md:table-cell">
-                            {c.employeeId ? (
-                              <Button
-                                asChild
-                                variant="link"
-                                size="sm"
-                                className="h-auto p-0 text-xs"
-                              >
-                                <Link href={`/karyawan/${c.employeeId}`}>
-                                  Lihat Profil Karyawan
-                                </Link>
-                              </Button>
-                            ) : c.interviewAt ? (
-                              `Wawancara: ${formatWIB(c.interviewAt)}`
-                            ) : (
-                              (c.notes ?? "—")
-                            )}
-                          </TableCell>
-                          {isAdmin && (
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {candidates.map((c) => {
+                        const meta = STAGE_META[c.stage];
+                        return (
+                          <TableRow key={c.id}>
+                            <TableCell>
+                              <span className="font-medium text-foreground">
+                                {c.name}
+                              </span>
+                              <span className="block text-xs text-muted-foreground">
+                                {c.email}
+                                {c.phone ? ` · ${c.phone}` : ""}
+                              </span>
+                            </TableCell>
+                            <TableCell>{c.jobTitle}</TableCell>
+                            <TableCell>
+                              <Badge variant={meta.variant} dot>
+                                {meta.label}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="hidden text-xs text-muted-foreground md:table-cell">
+                              {c.employeeId ? (
+                                <Button
+                                  asChild
+                                  variant="link"
+                                  size="sm"
+                                  className="h-auto p-0 text-xs"
+                                >
+                                  <Link href={`/karyawan/${c.employeeId}`}>
+                                    Lihat Profil Karyawan
+                                  </Link>
+                                </Button>
+                              ) : c.interviewAt ? (
+                                `Wawancara: ${formatWIB(c.interviewAt)}`
+                              ) : (
+                                (c.notes ?? "—")
+                              )}
+                            </TableCell>
                             <TableCell className="text-right">
                               <CandidatePipelineActions
                                 candidateId={c.id}
@@ -217,16 +224,16 @@ async function RecruitmentSection({
                                 stage={c.stage}
                               />
                             </TableCell>
-                          )}
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              )}
-            </CardContent>
-          </Card>
-        </TabsContent>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+        )}
 
         <TabsContent value="jobs">
           <Card>

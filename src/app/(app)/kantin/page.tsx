@@ -60,7 +60,7 @@ async function KantinSection({
 }) {
   const todayISO = jakartaDateISO(new Date());
   const [menus, claims, members, employees] = await Promise.all([
-    listCanteenMenus(orgId),
+    listCanteenMenus(userId, orgId),
     listCanteenClaims(userId, orgId),
     listMembers(userId, orgId),
     isAdmin ? listEmployees(orgId, { limit: 500 }) : Promise.resolve([]),
@@ -119,6 +119,7 @@ async function KantinSection({
             employees={employees.map((e) => ({
               id: e.id,
               label: `${e.name} (${e.employeeNo})`,
+              userId: e.userId,
             }))}
             isAdmin={isAdmin}
             todayISO={todayISO}
@@ -225,7 +226,8 @@ async function KantinSection({
                         </Badge>
                       </TableCell>
                       <TableCell className="text-right">
-                        {c.status === "pending" &&
+                        {isAdmin &&
+                        c.status === "pending" &&
                         c.currentApproverId === userId ? (
                           <CanteenApprovalButtons claimId={c.id} />
                         ) : (

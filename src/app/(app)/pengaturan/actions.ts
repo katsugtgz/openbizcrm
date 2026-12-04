@@ -1,18 +1,21 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { isUuid } from "@/app/api/_lib/guards";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { assertInternalId, requireOrgRole, type Role } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
 import { createBranch } from "@/lib/repos/branch-repo";
 import {
-  addMember,
-  getMembership,
-  updateMemberRole,
-} from "@/lib/repos/member-repo";
+  acceptOrgInvitation,
+  createOrgInvitation,
+  declineOrgInvitation,
+  revokeOrgInvitation,
+} from "@/lib/repos/invitation-repo";
+import { removeMember, updateMemberRole } from "@/lib/repos/member-repo";
 import { setOrgWaNotifyEnabled, updateOrg } from "@/lib/repos/org-repo";
-import { getUserByEmail } from "@/lib/repos/user-repo";
+import { getUserByWorkosId } from "@/lib/repos/user-repo";
 import { safeActionError, ValidationError } from "@/lib/safe-redirect-error";
 
 export type PengaturanActionResult =
@@ -40,6 +43,19 @@ async function requireSessionIds() {
     throw new ValidationError("Organisasi aktif tidak ditemukan.");
   }
   return ids;
+}
+
+/** Resolve authenticated user's internal ID even when they have no active org yet (M1 + H4). */
+async function requireAuthenticatedUserId(): Promise<string> {
+  const user = await session.getSession();
+  if (!user) {
+    throw new ValidationError("Sesi tidak ditemukan. Silakan masuk kembali.");
+  }
+  const dbUser = await getUserByWorkosId(user.id);
+  if (!dbUser) {
+    throw new ValidationError("Akun pengguna tidak ditemukan.");
+  }
+  return dbUser.id;
 }
 
 export async function updateOrgProfileAction(
@@ -136,6 +152,12 @@ export async function createBranchAction(
   }
 }
 
+/**
+ * Invite a member by email (H4 + M3).
+ * Creates a pending invitation requiring recipient consent rather than probing
+ * global `users` or forcing non-consensual membership, eliminating cross-tenant
+ * account enumeration and PII disclosure.
+ */
 export async function addMemberByEmailAction(
   formData: FormData,
 ): Promise<PengaturanActionResult> {
@@ -153,54 +175,97 @@ export async function addMemberByEmailAction(
       throw new ValidationError("Peran anggota tidak valid.");
     }
 
-    // Authorize BEFORE looking up user/membership so members cannot probe
-    // registered emails or org membership.
     await requireOrgRole(
       userId,
       orgId,
       roleRaw === "owner" ? "owner" : "admin",
     );
 
-    const targetUser = await getUserByEmail(email);
-    if (!targetUser) {
-      throw new ValidationError(
-        "Pengguna dengan email tersebut belum terdaftar di OpenBizCRM.",
-      );
-    }
-
-    const existing = await getMembership(orgId, targetUser.id);
-    if (existing) {
-      throw new ValidationError(
-        "Pengguna tersebut sudah menjadi anggota organisasi ini.",
-      );
-    }
-
     try {
-      await addMember(userId, orgId, targetUser.id, roleRaw);
+      await createOrgInvitation(userId, orgId, email, roleRaw);
     } catch (err) {
       if (isPgUniqueViolation(err)) {
         throw new ValidationError(
-          "Pengguna sudah terdaftar sebagai anggota organisasi ini.",
+          "Undangan aktif untuk email tersebut sudah ada.",
         );
       }
       throw err;
     }
 
-    await recordAudit({
-      orgId,
-      userId,
-      action: "org.member.add",
-      entity: "org_membership",
-      entityId: targetUser.id,
-      metadata: { email, role: roleRaw },
-    });
-
     revalidatePath("/pengaturan");
-    return { ok: true, message: `${email} ditambahkan sebagai ${roleRaw}.` };
+    return {
+      ok: true,
+      message: `Undangan untuk ${email} (${roleRaw}) dikirim. Penerima perlu menyetujui undangan untuk bergabung.`,
+    };
   } catch (error) {
     return {
       ok: false,
-      error: safeActionError(error, "Gagal menambahkan anggota."),
+      error: safeActionError(error, "Gagal mengirim undangan anggota."),
+    };
+  }
+}
+
+export async function revokeInvitationAction(
+  formData: FormData,
+): Promise<PengaturanActionResult> {
+  try {
+    const { userId, orgId } = await requireSessionIds();
+    const invitationId = String(formData.get("invitationId") ?? "").trim();
+    if (!isUuid(invitationId)) {
+      throw new ValidationError("ID undangan tidak valid.");
+    }
+    await revokeOrgInvitation(userId, orgId, invitationId);
+    revalidatePath("/pengaturan");
+    return { ok: true, message: "Undangan dibatalkan." };
+  } catch (error) {
+    return {
+      ok: false,
+      error: safeActionError(error, "Gagal membatalkan undangan."),
+    };
+  }
+}
+
+export async function acceptInvitationAction(
+  formData: FormData,
+): Promise<PengaturanActionResult> {
+  try {
+    const userId = await requireAuthenticatedUserId();
+    const invitationId = String(formData.get("invitationId") ?? "").trim();
+    if (!isUuid(invitationId)) {
+      throw new ValidationError("ID undangan tidak valid.");
+    }
+    await acceptOrgInvitation(userId, invitationId);
+    revalidatePath("/pengaturan");
+    revalidatePath("/", "layout");
+    return {
+      ok: true,
+      message:
+        "Undangan diterima. Organisasi kini tersedia di pemilih organisasi.",
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      error: safeActionError(error, "Gagal menerima undangan."),
+    };
+  }
+}
+
+export async function declineInvitationAction(
+  formData: FormData,
+): Promise<PengaturanActionResult> {
+  try {
+    const userId = await requireAuthenticatedUserId();
+    const invitationId = String(formData.get("invitationId") ?? "").trim();
+    if (!isUuid(invitationId)) {
+      throw new ValidationError("ID undangan tidak valid.");
+    }
+    await declineOrgInvitation(userId, invitationId);
+    revalidatePath("/pengaturan");
+    return { ok: true, message: "Undangan ditolak." };
+  } catch (error) {
+    return {
+      ok: false,
+      error: safeActionError(error, "Gagal menolak undangan."),
     };
   }
 }
@@ -239,6 +304,35 @@ export async function updateMemberRoleAction(
     return {
       ok: false,
       error: safeActionError(error, "Gagal memperbarui peran anggota."),
+    };
+  }
+}
+
+export async function removeMemberAction(
+  formData: FormData,
+): Promise<PengaturanActionResult> {
+  try {
+    const { userId, orgId } = await requireSessionIds();
+    const targetUserId = String(formData.get("targetUserId") ?? "").trim();
+    try {
+      assertInternalId("userId", targetUserId);
+    } catch {
+      throw new ValidationError("ID anggota tidak valid.");
+    }
+    await removeMember(userId, orgId, targetUserId);
+    await recordAudit({
+      orgId,
+      userId,
+      action: "org.member.remove",
+      entity: "org_membership",
+      entityId: targetUserId,
+    });
+    revalidatePath("/pengaturan");
+    return { ok: true, message: "Akses anggota telah dicabut." };
+  } catch (error) {
+    return {
+      ok: false,
+      error: safeActionError(error, "Gagal mencabut akses anggota."),
     };
   }
 }

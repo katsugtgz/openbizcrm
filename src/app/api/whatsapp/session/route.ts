@@ -11,18 +11,23 @@ import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
 import {
+  disconnectWhatsappSession,
+  requestWhatsappPairing,
   requireSession,
-  transitionWhatsappSession,
 } from "@/lib/whatsapp/service";
 import type { WhatsappSession } from "@/db/schema";
 import {
   checkRateLimit,
   isAllowedOrigin,
+  PayloadTooLargeError,
+  readJsonWithLimit,
   toDomainErrorResponse,
 } from "@/app/api/_lib/guards";
 
 const WA_SESSION_RATE_LIMIT = 20;
 const WA_SESSION_RATE_WINDOW_MS = 60_000;
+const MAX_WA_SESSION_BODY_BYTES = 4 * 1024;
+const WORKER_HEARTBEAT_TTL_MS = 90_000;
 
 export interface WaSessionApiPayload {
   status: WhatsappSession["status"];
@@ -33,21 +38,43 @@ export interface WaSessionApiPayload {
   workerHint: string;
 }
 
-function resolveWorkerStatus(): {
+function resolveWorkerStatus(row: WhatsappSession): {
   workerConfigured: boolean;
   workerHint: string;
 } {
-  const hasAuthDir = Boolean(process.env.WA_AUTH_DIR?.trim());
-  const hasWorkerUser = Boolean(process.env.WORKER_USER_ID?.trim());
-  const workerConfigured = hasAuthDir && hasWorkerUser;
-  const workerHint = workerConfigured
-    ? "Worker WhatsApp terkonfigurasi. Klik Mulai Pairing QR lalu pindai QR dari aplikasi WhatsApp."
-    : "Worker WhatsApp (WA_AUTH_DIR / WORKER_USER_ID) belum dikonfigurasi di server ini. Jalankan worker `bun run wa:worker` di host persisten untuk memunculkan QR pairing.";
+  // L11: Prefer DB worker heartbeat (accurate in split-host / multi-org
+  // deployments), falling back to local env detection when co-located.
+  const hasRecentHeartbeat = Boolean(
+    row.workerHeartbeatAt &&
+    Date.now() - new Date(row.workerHeartbeatAt).getTime() <=
+      WORKER_HEARTBEAT_TTL_MS,
+  );
+  const configuredOrgs = (
+    process.env.WORKER_ORG_IDS ??
+    process.env.WORKER_ORG_ID ??
+    ""
+  )
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const orgMatchesLocalWorker =
+    configuredOrgs.length === 0 || configuredOrgs.includes(row.orgId);
+  const hasLocalEnv = Boolean(
+    process.env.WA_AUTH_DIR?.trim() &&
+    process.env.WORKER_USER_ID?.trim() &&
+    orgMatchesLocalWorker,
+  );
+  const workerConfigured = hasRecentHeartbeat || hasLocalEnv;
+  const workerHint = hasRecentHeartbeat
+    ? "Worker WhatsApp aktif dan terhubung ke database. Klik Mulai Pairing QR lalu pindai QR dari aplikasi WhatsApp."
+    : workerConfigured
+      ? "Worker WhatsApp terkonfigurasi. Klik Mulai Pairing QR lalu pindai QR dari aplikasi WhatsApp."
+      : "Worker WhatsApp (WA_AUTH_DIR / WORKER_USER_ID) belum terdeteksi aktif untuk organisasi ini. Jalankan worker `bun run wa:worker` di host persisten untuk memunculkan QR pairing.";
   return { workerConfigured, workerHint };
 }
 
 function serializeSession(row: WhatsappSession): WaSessionApiPayload {
-  const { workerConfigured, workerHint } = resolveWorkerStatus();
+  const { workerConfigured, workerHint } = resolveWorkerStatus(row);
   return {
     status: row.status,
     qrCode: row.qrCode,
@@ -124,9 +151,18 @@ export async function POST(request: Request) {
 
   let action: string;
   try {
-    const body = (await request.json()) as { action?: unknown };
-    action = typeof body.action === "string" ? body.action.trim() : "";
-  } catch {
+    const body = await readJsonWithLimit<{ action?: unknown }>(
+      request,
+      MAX_WA_SESSION_BODY_BYTES,
+    );
+    action = typeof body?.action === "string" ? body.action.trim() : "";
+  } catch (e) {
+    if (e instanceof PayloadTooLargeError) {
+      return Response.json(
+        { error: "Ukuran payload melebihi batas maksimum." },
+        { status: 413 },
+      );
+    }
     return Response.json({ error: "Body JSON tidak valid." }, { status: 400 });
   }
   if (action !== "request_qr" && action !== "disconnect") {
@@ -137,20 +173,12 @@ export async function POST(request: Request) {
   }
 
   try {
-    let row: WhatsappSession;
-    if (action === "disconnect") {
-      row = await transitionWhatsappSession(
-        ids.userId,
-        ids.orgId,
-        "disconnected",
-      );
-    } else {
-      const current = await requireSession(ids.orgId);
-      row =
-        current.status === "disconnected"
-          ? await transitionWhatsappSession(ids.userId, ids.orgId, "qr")
-          : current;
-    }
+    // H12: Atomic advisory-locked control actions signal desiredStatus to the
+    // worker process and eliminate the TOCTOU 409 race on request_qr.
+    const row =
+      action === "disconnect"
+        ? await disconnectWhatsappSession(ids.userId, ids.orgId)
+        : await requestWhatsappPairing(ids.userId, ids.orgId);
     return Response.json(serializeSession(row), {
       headers: { "Cache-Control": "no-store, private" },
     });

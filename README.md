@@ -2,7 +2,7 @@
 
 Open-source all-in-one business platform — HRM, CRM, Accounting, Projects, Chat (Kolabo feature-parity clone, original code).
 
-[![CI](https://img.shields.io/github/actions/workflow/status/openbizcrm/openbizcrm/ci.yml?branch=main&label=CI&logo=github)](https://github.com/openbizcrm/openbizcrm/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=githubactions&logoColor=white)](./.github/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Bun](https://img.shields.io/badge/bun-1.4-f472b6?logo=bun)](https://bun.sh)
 [![Next.js](https://img.shields.io/badge/Next.js-16-black?logo=nextdotjs)](https://nextjs.org)
@@ -59,7 +59,7 @@ original code. Product names and trademarks belong to their respective owners.
 
 | Layer     | Technology                                      |
 | --------- | ----------------------------------------------- |
-| Framework | Next.js 16.4.2 (App Router) + React 19.3        |
+| Framework | Next.js 16.4.6 (App Router) + React 19.3        |
 | Language  | TypeScript (strict), `src/` layout, `@/*` alias |
 | UI        | Tailwind CSS v4 + shadcn/ui (radix-nova style)  |
 | Database  | PostgreSQL (Neon in prod, Docker in dev)        |
@@ -80,8 +80,8 @@ bun run dev
 Then open http://localhost:3000. For a local database:
 
 ```sh
-docker compose up -d   # Postgres on localhost:5432
-bun run db:push
+docker compose -f docker-compose.dev.yml up -d   # Postgres on localhost:5432
+bun run db:migrate
 bun run db:seed
 ```
 
@@ -107,26 +107,32 @@ seeds before running tests.
 | `bun run test:e2e`            | Playwright shell smoke (needs Postgres + seed) |
 | `bun run test:e2e:install`    | Install Playwright chromium                    |
 | `bun run db:generate`         | Generate Drizzle migrations                    |
-| `bun run db:push`             | Push schema to the database                    |
-| `bun run db:studio`           | Open Drizzle Studio                            |
+| `bun run db:migrate`          | Apply SQL migrations from `drizzle/`           |
+| `bun run db:migrate:repair`   | Reconcile partial/drifted migration journals   |
+| `bun run db:push`             | Push schema directly to a local dev database   |
 | `bun run db:seed`             | Seed the database with sample data             |
+| `bun run wa:worker`           | Run the background WhatsApp outbox worker      |
 
 ## Project Structure
 
 ```
-src/
-├── app/              # Next.js App Router: routes, layouts, API handlers
-│   ├── (auth)/       #   Sign-in and onboarding routes
-│   ├── (dashboard)/  #   Authenticated app shell and module pages
-│   └── api/          #   REST endpoints
-├── components/
-│   ├── ui/           # shadcn/ui primitives (radix-nova style)
-│   └── ...           # Feature components
-├── db/               # Drizzle schema, migrations, seed scripts
-├── lib/              # Shared utilities (auth, env, formatters)
-├── hooks/            # React hooks
-├── config/           # App and module configuration
-└── types/            # Shared TypeScript types
+├── drizzle/            # Versioned SQL migrations + journal
+├── e2e/                # Playwright end-to-end smoke suite
+├── scripts/            # Migration repair & maintenance scripts
+└── src/
+    ├── app/            # Next.js App Router: routes, layouts, API handlers
+    │   ├── (app)/      #   Authenticated app shell & 29 module routes
+    │   ├── actions/    #   Shared Server Actions (auth/org switching)
+    │   ├── api/        #   Route Handlers (auth, AI, WhatsApp, export)
+    │   ├── login/      #   Sign-in / demo showcase login route
+    │   ├── r/ & f/     #   Public token-gated 360 review form routes
+    ├── components/
+    │   ├── ui/         #   shadcn/ui primitives (radix-nova style)
+    │   └── ...         #   Feature & shell components
+    ├── config/         #   App navigation & module configuration
+    ├── db/             #   Drizzle schema & idempotent seed scripts
+    ├── hooks/          #   React hooks
+    └── lib/            #   Domain services, repos, auth, payroll, AI, WA
 ```
 
 > Note: the repository documentation, README, and code comments are in English.
@@ -147,12 +153,12 @@ Locked phasing (see [docs/phasing.md](./docs/phasing.md), issues
 
 Deploy split (detail: [docs/infra-deploy.md](./docs/infra-deploy.md)):
 
-| Aspect       | Cloudflare Pages                  | Vercel Hobby                         |
-| ------------ | --------------------------------- | ------------------------------------ |
-| Role         | **Prod**                          | **Demo only**                        |
-| Revenue use? | Yes                               | **No — Hobby ToS is non-commercial** |
-| Database     | Neon Singapore (`DB_DRIVER=neon`) | Anything but the prod DB             |
-| `AUTH_FAKE`  | **Never `1`**                     | `1` allowed for demos                |
+| Aspect                        | Cloudflare Pages                    | Netlify Showcase (`netlify.toml`)                | Vercel Hobby                                |
+| ----------------------------- | ----------------------------------- | ------------------------------------------------ | ------------------------------------------- |
+| Role                          | **Prod**                            | **Showcase / Demo**                              | **Demo only**                               |
+| Revenue use?                  | Yes                                 | Per Netlify plan (configured for showcase)       | **No — Hobby ToS is non-commercial**        |
+| Database                      | Neon Singapore (`DB_DRIVER=neon`)   | Neon Singapore (`DB_DRIVER=neon`, non-prod DB)   | Anything but the prod DB                    |
+| `AUTH_FAKE` / `SHOWCASE_MODE` | **Never enabled** (WorkOS required) | `SHOWCASE_MODE=1` (no `WORKOS_*`), `AUTH_FAKE=0` | `SHOWCASE_MODE=1` (no `WORKOS_*`) for demos |
 
 More: [review gates](./docs/review-gates.md), [WhatsApp
 rollout](./docs/whatsapp-rollout.md), [module
@@ -164,7 +170,7 @@ spec](./docs/SPEC-shell-and-tracks.md).
 - [x] App shell (auth, navigation, multi-company switcher)
 - [x] HRM track (attendance, payroll with PPh 21 TER + BPJS, leave, 360 feedback, LMS, recruitment)
 - [x] CRM + Projects track (pipeline, kanban, gantt, timesheet, quotations)
-- [x] Finance track (double-entry ledger, invoicing with PPN, AR/AP, budgeting, fixed assets, POS)
+- [x] Finance track (double-entry ledger, invoicing with PPN & AR, budgeting, fixed assets, POS)
 - [x] Collaboration track (chat, cloud drive, forms, WhatsApp seam, AI assistant seam, 360 reports)
 - [x] Landing page (Indonesian marketing page, text-morph hero, disclaimer)
 - [x] Demo seed script (idempotent, env-guarded, all tracks)

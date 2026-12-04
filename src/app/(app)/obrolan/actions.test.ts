@@ -14,10 +14,25 @@ const fake = vi.hoisted(() => ({
     userId: "22222222-2222-4222-8222-222222222222",
     orgId: "11111111-1111-4111-8111-111111111111",
   },
+  requireConversation: vi.fn(),
   confirmUpload: vi.fn(),
+  pendingFile: {
+    id: "00000000-0000-4000-8000-000000000011",
+    uploadedBy: "22222222-2222-4222-8222-222222222222",
+  } as { id: string; uploadedBy: string } | null,
 }));
 
-vi.mock("@/db", () => ({ db: {} }));
+vi.mock("@/db", () => ({
+  db: {
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => (fake.pendingFile ? [fake.pendingFile] : []),
+        }),
+      }),
+    }),
+  },
+}));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("@/lib/auth", () => ({
@@ -32,6 +47,7 @@ vi.mock("@/lib/org-scope", async (importOriginal) => ({
 }));
 vi.mock("@/lib/chat/service", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/chat/service")>()),
+  requireConversation: fake.requireConversation,
   requireMember: vi.fn(),
 }));
 vi.mock("@/lib/chat/realtime", () => ({ publishChatMessage: vi.fn() }));
@@ -54,7 +70,15 @@ const sendForm = (fileId = "00000000-0000-4000-8000-000000000011") => {
 };
 
 beforeEach(() => {
+  fake.requireConversation.mockReset();
+  fake.requireConversation.mockResolvedValue({
+    id: "55555555-5555-4555-8555-555555555555",
+  });
   fake.confirmUpload.mockReset();
+  fake.pendingFile = {
+    id: "00000000-0000-4000-8000-000000000011",
+    uploadedBy: fake.ids.userId,
+  };
 });
 
 describe("sendVoiceNoteAction", () => {
@@ -99,6 +123,28 @@ describe("sendVoiceNoteAction", () => {
     ).resolves.toStrictEqual({
       ok: false,
       error: "Berkas audio tak valid.",
+    });
+    expect(fake.confirmUpload).not.toHaveBeenCalled();
+  });
+
+  it("H10: rejects cross-org conversation before calling confirmUpload", async () => {
+    fake.requireConversation.mockRejectedValueOnce(
+      new NotFoundError("Percakapan tidak ditemukan."),
+    );
+    const res = await sendVoiceNoteAction(sendForm());
+    expect(res.ok).toBe(false);
+    expect(fake.confirmUpload).not.toHaveBeenCalled();
+  });
+
+  it("M14: rejects unowned or missing driveFile before calling confirmUpload", async () => {
+    fake.pendingFile = {
+      id: "00000000-0000-4000-8000-000000000011",
+      uploadedBy: "99999999-9999-4999-8999-999999999999",
+    };
+    const res = await sendVoiceNoteAction(sendForm());
+    expect(res).toStrictEqual({
+      ok: false,
+      error: "Berkas audio tidak valid.",
     });
     expect(fake.confirmUpload).not.toHaveBeenCalled();
   });

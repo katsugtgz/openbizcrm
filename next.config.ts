@@ -1,16 +1,42 @@
 import type { NextConfig } from "next";
 
+const JITSI_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
 function resolveJitsiOrigin(): string | null {
+  // M18: Treat blank JITSI_DOMAIN="" as unset so NEXT_PUBLIC_JITSI_DOMAIN is not masked.
   const raw = (
-    process.env.JITSI_DOMAIN ??
-    process.env.NEXT_PUBLIC_JITSI_DOMAIN ??
+    process.env.JITSI_DOMAIN?.trim() ||
+    process.env.NEXT_PUBLIC_JITSI_DOMAIN?.trim() ||
     ""
   ).trim();
-  if (!raw) return null;
+  if (!raw || /\s/.test(raw) || raw.startsWith("//")) return null;
+  if (
+    /^[a-z][a-z0-9+.-]*:/i.test(raw) &&
+    !/^https?:\/\//i.test(raw) &&
+    !/^[a-z0-9.-]+:\d+(?:\/|$)/i.test(raw)
+  ) {
+    return null;
+  }
   const candidate = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
   try {
     const parsed = new URL(candidate);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return null;
+    }
+    // M18: Never allow plaintext http: origin in production Permissions-Policy.
+    if (process.env.NODE_ENV === "production" && parsed.protocol !== "https:") {
+      return null;
+    }
+    if (parsed.username || parsed.password) return null;
+    const h = parsed.hostname;
+    if (
+      !h ||
+      (h.toLowerCase() !== "localhost" &&
+        (h.startsWith(".") ||
+          h.endsWith(".") ||
+          h.split(".").length < 2 ||
+          !h.split(".").every((l) => JITSI_LABEL_RE.test(l))))
+    ) {
       return null;
     }
     return parsed.origin;
