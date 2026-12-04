@@ -7,6 +7,7 @@ import { resolveSessionIds } from "@/lib/auth/ids";
 import { hasRole, requireOrgRole } from "@/lib/org-scope";
 import { listProjects } from "@/lib/repos/project-repo";
 import { listCompanies } from "@/lib/repos/crm-repo";
+import { projectStatusMeta } from "@/lib/tasks/labels";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
@@ -30,20 +31,6 @@ import {
 import { NewProjectDialog, ProjectStatusSelect } from "./project-dialogs";
 
 export const metadata = { title: "Proyek" };
-
-const STATUS_META: Record<
-  string,
-  {
-    label: string;
-    variant: "warning" | "success" | "orange" | "info" | "destructive";
-  }
-> = {
-  planning: { label: "Perencanaan", variant: "warning" },
-  active: { label: "Aktif", variant: "success" },
-  on_hold: { label: "Ditahan", variant: "orange" },
-  done: { label: "Selesai", variant: "info" },
-  cancelled: { label: "Dibatalkan", variant: "destructive" },
-};
 
 async function ProjectTable({
   orgId,
@@ -95,10 +82,7 @@ async function ProjectTable({
             </TableHeader>
             <TableBody>
               {projects.map((p) => {
-                const meta = STATUS_META[p.status] ?? {
-                  label: p.status,
-                  variant: "info" as const,
-                };
+                const meta = projectStatusMeta(p.status);
                 return (
                   <TableRow key={p.id}>
                     <TableCell className="font-mono text-xs text-muted-foreground tabular-nums">

@@ -8,11 +8,13 @@ import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
 import {
   CRM_LIST_DEFAULT_LIMIT,
+  listCompanies,
+} from "@/lib/repos/crm-repo";
+import {
   countDealsByCompany,
   getOrCreateDefaultPipeline,
-  listCompanies,
   listDeals,
-} from "@/lib/repos/crm-repo";
+} from "@/lib/deals/service";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";

@@ -20,17 +20,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { QUOT_LABEL } from "@/lib/deals/labels";
-
-const NEXT_BY_STATUS: Record<string, { value: string; label: string }[]> = {
-  draft: [{ value: "sent", label: "Kirim Quotation" }],
-  sent: [
-    { value: "accepted", label: "Quotation Diterima" },
-    { value: "rejected", label: "Quotation Ditolak" },
-  ],
-  accepted: [],
-  rejected: [],
-};
+import {
+  ACTIVITY_TYPE_OPTIONS,
+  NEXT_QUOTATION_STATUS,
+  QUOT_LABEL,
+  type QuotationStatus,
+} from "@/lib/deals/labels";
 
 export function DealActions({
   dealId,
@@ -42,7 +37,10 @@ export function DealActions({
   status: string;
 }) {
   const [pending, startTransition] = useTransition();
-  const nexts = NEXT_BY_STATUS[quotationStatus] ?? [];
+  const nexts =
+    status === "open"
+      ? (NEXT_QUOTATION_STATUS[quotationStatus as QuotationStatus] ?? [])
+      : [];
 
   function quotation(next: string) {
     startTransition(async () => {
@@ -248,10 +246,11 @@ export function ActivityForm({ dealId }: { dealId: string }) {
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="call">Telepon</SelectItem>
-            <SelectItem value="meeting">Meeting</SelectItem>
-            <SelectItem value="task">Tugas</SelectItem>
-            <SelectItem value="note">Catatan</SelectItem>
+            {ACTIVITY_TYPE_OPTIONS.map((opt) => (
+              <SelectItem key={opt.value} value={opt.value}>
+                {opt.label}
+              </SelectItem>
+            ))}
           </SelectContent>
         </Select>
       </div>

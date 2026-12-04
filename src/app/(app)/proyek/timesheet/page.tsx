@@ -1,14 +1,11 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
-import { and, eq, isNull } from "drizzle-orm";
-import { db } from "@/db";
-import { tasks, timesheets } from "@/db/schema";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
+import { assertISODate } from "@/lib/accounting/engine";
 import { jakartaDateISO } from "@/lib/attendance/rules";
-import { listMine } from "@/lib/timesheet/service";
+import { getOpenTimer, listMine } from "@/lib/timesheet/service";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -47,31 +44,15 @@ async function TimesheetView({
   orgId: string;
   weekStart: string;
 }) {
-  await requireOrgRole(userId, orgId, "member");
   const from = weekStart;
   const to = new Date(new Date(`${from}T00:00:00Z`).getTime() + 6 * DAY_MS)
     .toISOString()
     .slice(0, 10);
 
-  const [rows, openTimerRows] = await Promise.all([
+  const [rows, open] = await Promise.all([
     // listMine memfilter tanggal WIB, bukan UTC.
     listMine(userId, orgId, { from, to }),
-    db
-      .select({
-        startedAt: timesheets.startedAt,
-        taskTitle: tasks.title,
-        projectId: tasks.projectId,
-      })
-      .from(timesheets)
-      .innerJoin(tasks, eq(timesheets.taskId, tasks.id))
-      .where(
-        and(
-          eq(timesheets.orgId, orgId),
-          eq(timesheets.userId, userId),
-          isNull(timesheets.endedAt),
-        ),
-      )
-      .limit(1),
+    getOpenTimer(userId, orgId),
   ]);
 
   // Rekap per hari (Senin-Minggu).
@@ -91,7 +72,6 @@ async function TimesheetView({
     }
   }
   const total = rows.reduce((sum, r) => sum + (r.minutes ?? 0), 0);
-  const open = openTimerRows[0] ?? null;
 
   return (
     <div className="space-y-6">
@@ -218,19 +198,12 @@ export default async function TimesheetPage({
   const sp = await searchParams;
   // WIB kalender, bukan UTC.
   const today = jakartaDateISO(new Date());
-  // Regex meloloskan "2024-13-01"; Date.parse menerima overflow
-  // ("2024-02-31" jadi 2 Maret) dan nilai tak valid membuat toISOString()
-  // melempar — cek validitas lalu bandingkan ISO ternormalisasi dengan input,
-  // kalau tidak sama fallback ke hari ini.
-  const weekParam = /^\d{4}-\d{2}-\d{2}$/.test(sp.week ?? "") ? sp.week! : null;
   let validWeek: string | null = null;
-  if (weekParam) {
-    const parsed = new Date(`${weekParam}T00:00:00Z`);
-    if (
-      !Number.isNaN(parsed.getTime()) &&
-      parsed.toISOString().slice(0, 10) === weekParam
-    ) {
-      validWeek = weekParam;
+  if (sp.week) {
+    try {
+      validWeek = assertISODate(sp.week, "Minggu");
+    } catch {
+      validWeek = null;
     }
   }
   const weekStart = mondayOf(validWeek ?? today);

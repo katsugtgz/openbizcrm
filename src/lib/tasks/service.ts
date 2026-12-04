@@ -1,17 +1,29 @@
-import { and, asc, eq, inArray, max, sql } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, inArray, max, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { projects, tasks, timesheets } from "@/db/schema";
-import { NotFoundError, OrgScopeError, requireOrgRole } from "@/lib/org-scope";
-import { recordAudit } from "@/lib/repos/audit-repo";
+import { projects, tasks, taskTemplates, timesheets, users } from "@/db/schema";
+import { assertISODate } from "@/lib/accounting/engine";
+import { jakartaDateISO } from "@/lib/attendance/rules";
+import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
+import { recordAudit, recordAuditBatch } from "@/lib/repos/audit-repo";
 import { requireProject } from "@/lib/repos/project-repo";
-import { moveAndRenumber } from "./reorder";
+import { ValidationError } from "@/lib/safe-redirect-error";
+import { planBoardReorder } from "./reorder";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export type Task = typeof tasks.$inferSelect;
+export type ProjectTask = Task & { assigneeName: string | null };
+export type TaskTemplate = typeof taskTemplates.$inferSelect;
 
 export type TaskStatus = "todo" | "in_progress" | "review" | "done" | "blocked";
 export type TaskPriority = "low" | "medium" | "high" | "urgent";
+
+const VALID_PRIORITIES: readonly TaskPriority[] = [
+  "low",
+  "medium",
+  "high",
+  "urgent",
+];
 
 /** Tenant guard: task milik org lain => NotFoundError. */
 export async function requireTask(
@@ -42,18 +54,15 @@ async function assertParent(
     .where(and(eq(tasks.id, parentId), eq(tasks.orgId, orgId)))
     .limit(1);
   if (!parent || parent.projectId !== projectId) {
-    throw new OrgScopeError(
-      "NO_MEMBERSHIP",
-      "Parent task tidak ditemukan di proyek ini.",
-    );
+    throw new ValidationError("Parent task tidak ditemukan di proyek ini.");
   }
 }
 
 /**
  * Cycle guard (cubic P2 tasks:129): parentId tidak boleh turunan dari task.
  * Jalan naik rantai parent dari kandidat sampai habis (tanpa batas depth);
- * kalau ketemu task => cycle. visited-Set menahan infinite loop kalau data
- * lama sudah membentuk cycle.
+ * kalau ketemu task => cycle. UNION dedupes visited nodes if legacy data
+ * already has a cycle.
  */
 async function assertNotDescendant(
   orgId: string,
@@ -61,10 +70,6 @@ async function assertNotDescendant(
   parentId: string,
   exec: Tx | typeof db = db,
 ): Promise<void> {
-  // Recursive CTE (cubic r5 P2): satu query, tanpa N round-trip —
-  // keturunan parentId yang menyentuh taskId = cycle.
-  // UNION (bukan ALL — cubic r6 P1 sisa): dedupe node yang sudah
-  // dikunjungi, jadi cycle data lama tak membuat rekursi tak berujung.
   const ancestors = await exec.execute(sql`
     WITH RECURSIVE chain AS (
       SELECT t.id, t.parent_id
@@ -83,8 +88,7 @@ async function assertNotDescendant(
       ? ancestors.rows
       : (ancestors as unknown as Record<string, unknown>[]);
   if (hits.length > 0) {
-    throw new OrgScopeError(
-      "NO_MEMBERSHIP",
+    throw new ValidationError(
       "Parent task tidak boleh merupakan turunan dari task ini.",
     );
   }
@@ -93,11 +97,30 @@ async function assertNotDescendant(
 /**
  * Batas judul (cubic P2 0010:3, tasks:87): title masuk unique index b-tree
  * (org, project, daily_for_date, title) — limit entri b-tree PostgreSQL
- * ~2704 byte. `.length` menghitung UTF-16, bukan byte UTF-8, jadi 2.000
- * karakter non-ASCII bisa melewati batas byte dan insert gagal dengan error
- * mentah. 500 UTF-16 unit × 4 byte UTF-8 maksimal = 2.000 byte < 2.704.
+ * ~2704 byte. 500 UTF-16 unit × 4 byte UTF-8 maksimal = 2.000 byte < 2.704.
  */
 export const TASK_TITLE_MAX = 500;
+
+const TITLE_VALIDATION_MESSAGES = {
+  task: {
+    empty: "Judul task wajib diisi.",
+    tooLong: "Judul task maksimal 500 karakter.",
+  },
+  template: {
+    empty: "Nama template wajib diisi.",
+    tooLong: "Nama template maksimal 500 karakter.",
+  },
+} as const;
+
+function assertTitleLength(value: string, kind: "task" | "template"): void {
+  const msg = TITLE_VALIDATION_MESSAGES[kind];
+  if (!value.trim()) {
+    throw new ValidationError(msg.empty);
+  }
+  if (value.length > TASK_TITLE_MAX) {
+    throw new ValidationError(msg.tooLong);
+  }
+}
 
 export interface TaskInput {
   title: string;
@@ -122,14 +145,9 @@ export async function createTask(
   if (input.assigneeId) {
     await requireOrgRole(input.assigneeId, orgId, "member");
   }
-  if (!input.title.trim()) {
-    throw new OrgScopeError("INSUFFICIENT_ROLE", "Judul task wajib diisi.");
-  }
-  if (input.title.length > TASK_TITLE_MAX) {
-    throw new OrgScopeError(
-      "INSUFFICIENT_ROLE",
-      `Judul task maksimal ${TASK_TITLE_MAX} karakter.`,
-    );
+  assertTitleLength(input.title, "task");
+  if (input.dueDate !== undefined && input.dueDate !== null) {
+    assertISODate(input.dueDate, "Tenggat");
   }
   if (input.parentId) {
     await assertParent(orgId, projectId, input.parentId);
@@ -192,19 +210,15 @@ export async function updateTask(
   if (input.assigneeId) {
     await requireOrgRole(input.assigneeId, orgId, "member");
   }
-  if (input.title !== undefined && !input.title.trim()) {
-    throw new OrgScopeError("INSUFFICIENT_ROLE", "Judul task wajib diisi.");
+  if (input.title !== undefined) {
+    assertTitleLength(input.title, "task");
   }
-  if (input.title !== undefined && input.title.length > TASK_TITLE_MAX) {
-    throw new OrgScopeError(
-      "INSUFFICIENT_ROLE",
-      `Judul task maksimal ${TASK_TITLE_MAX} karakter.`,
-    );
+  if (input.dueDate !== undefined && input.dueDate !== null) {
+    assertISODate(input.dueDate, "Tenggat");
   }
   if (input.parentId) {
     if (input.parentId === taskId) {
-      throw new OrgScopeError(
-        "NO_MEMBERSHIP",
+      throw new ValidationError(
         "Task tidak bisa menjadi parent dirinya sendiri.",
       );
     }
@@ -218,9 +232,6 @@ export async function updateTask(
   let row: Task;
   if (input.parentId !== undefined && input.parentId !== null) {
     const parentId: string = input.parentId;
-    // 64-bit key via hashtext (cubic r5 P1: a 128-bit concatenated key
-    // exceeds bigint range — every parent assignment failed at the lock).
-    // hashtext is order-independent; canonical pair = sorted ids joined.
     const [a, b] = [taskId, parentId].sort();
     const lockKey = `${a}|${b}`;
     row = await db.transaction(async (tx) => {
@@ -271,22 +282,12 @@ export async function deleteTask(
       .from(projects)
       .where(and(eq(projects.id, task.projectId), eq(projects.orgId, orgId)))
       .for("update");
-    // Kunci baris task SEBELUM snapshot (cubic pr10 tasks:277): startTimer
-    // memegang kunci yang sama — timer konkuren menunggu delete selesai
-    // (lalu gagal not-found) alih-alih lolos dari snapshot audit. Hasil
-    // lock dicek (cubic pr10 r3:9075): delete ganda tidak boleh menulis
-    // audit kedua dan mengembalikan sukses.
     const [locked] = await tx
       .select({ id: tasks.id })
       .from(tasks)
       .where(and(eq(tasks.id, taskId), eq(tasks.orgId, orgId)))
       .for("update");
     if (!locked) throw new NotFoundError("Task tidak ditemukan.");
-    // FK timesheets.task_id ON DELETE CASCADE: tanpa snapshot, hapus task
-    // menghapus bukti billing. Arsipkan time log ke audit SEBELUM delete
-    // (soft-delete penuh butuh kolom skema — di luar area service).
-    // Snapshot TERBATAS + count terpisah (cubic pr10 tasks:288): select
-    // tanpa limit memuat seluruh time log ke memori sebelum slice.
     const linked = await tx
       .select({
         id: timesheets.id,
@@ -300,18 +301,12 @@ export async function deleteTask(
       .where(and(eq(timesheets.taskId, taskId), eq(timesheets.orgId, orgId)))
       .orderBy(asc(timesheets.startedAt))
       .limit(DELETE_TIMESHEET_SNAPSHOT_MAX + 1)
-      // Kunci baris snapshot (cubic pr10 r3:9124): stopTimer konkuren tak
-      // boleh mengubah state timer setelah snapshot dibaca.
       .for("update");
     // react-doctor-disable-next-line react-doctor/server-sequential-independent-await -- both reads run on the same transaction connection, and the FOR UPDATE snapshot above must come first
     const [{ total }] = await tx
       .select({ total: sql<number>`count(*)::int` })
       .from(timesheets)
       .where(and(eq(timesheets.taskId, taskId), eq(timesheets.orgId, orgId)));
-    // Service-layer SET NULL (cubic pr10 schema:795): subtask FK is
-    // restrict — orphan subtasks to root before deleting the parent.
-    // ID yatim diaudit (cubic pr10 r2:2166): tanpa ini tak ada yang tahu
-    // anak mana yang kehilangan induk.
     const orphaned = await tx
       .update(tasks)
       .set({ parentId: null })
@@ -346,22 +341,25 @@ export async function deleteTask(
   });
 }
 
-export async function listTasks(
-  userId: string,
+/** Daftar task proyek beserta nama assignee, terurut posisi kanban. */
+export async function listProjectTasks(
   orgId: string,
   projectId: string,
-): Promise<Task[]> {
-  await requireOrgRole(userId, orgId, "member");
+): Promise<ProjectTask[]> {
   return db
-    .select()
+    .select({
+      ...getTableColumns(tasks),
+      assigneeName: users.name,
+    })
     .from(tasks)
-    .where(and(eq(tasks.orgId, orgId), eq(tasks.projectId, projectId)))
+    .leftJoin(users, eq(tasks.assigneeId, users.id))
+    .where(and(eq(tasks.projectId, projectId), eq(tasks.orgId, orgId)))
     .orderBy(asc(tasks.position));
 }
 
 /**
  * Kanban reorder: pindahkan task ke status & index tujuan, renumber kolom
- * asal + tujuan. Urutan relatif item lain dijaga (moveAndRenumber, TDD).
+ * asal + tujuan. Urutan relatif item lain dijaga (planBoardReorder, TDD).
  * Lock row project FOR UPDATE sebelum baca kolom mana pun — snapshot kolom
  * konkuren jadi serial, tidak ada duplicate position (cubic P2 tasks:257).
  */
@@ -383,10 +381,6 @@ export async function reorderTask(
       .where(and(eq(projects.id, task.projectId), eq(projects.orgId, orgId)))
       .for("update");
 
-    // Snapshot pre-lock bisa basi: reorder queued lain sudah memindahkan
-    // task. Re-read + FOR UPDATE baris task di dalam lock — delete konkuren
-    // harus menunggu lock ini, jadi snapshot tidak bisa dibatalkan (cubic
-    // P2 tasks:277) — task hilang = request basi, tolak eksplisit.
     const [current] = await tx
       .select()
       .from(tasks)
@@ -396,13 +390,8 @@ export async function reorderTask(
     if (!current) {
       throw new Error("Permintaan reorder basi; task sudah tidak ada.");
     }
-    // Status sumber di-lock: dipakai untuk branching dan audit 'from'
-    // (cubic P2 tasks:328).
     const fromStatus: TaskStatus = current.status;
 
-    // FOR UPDATE pada snapshot kolom: baris yang dibaca terkunci sampai tx
-    // commit, jadi delete task manapun di kolom di-serialize (cubic P2
-    // tasks:277) — tidak ada position korup dari snapshot basi.
     const readColumn = (status: TaskStatus) =>
       tx
         .select({ id: tasks.id, position: tasks.position })
@@ -417,34 +406,27 @@ export async function reorderTask(
         .orderBy(asc(tasks.position))
         .for("update");
 
-    if (current.status === toStatus) {
-      // WITHIN: kolom tujuan = kolom asal (task masih di dalamnya).
-      const col = await readColumn(toStatus);
-      const { updates } = moveAndRenumber(col, taskId, toIndex);
-      await persistPositions(tx, orgId, updates);
-    } else {
-      // BETWEEN: renumber KEDUA kolom (cubic P2 tasks:209) dan persist
-      // position kolom tujuan termasuk task yang dipindah (cubic P1 tasks:222).
-      const source = await readColumn(current.status);
-      const sourceRest = source.filter((t) => t.id !== taskId);
-      const sourceUpdates = sourceRest
-        .map((t, i) => ({ id: t.id, position: i }))
-        .filter((u, i) => u.position !== sourceRest[i].position);
-
-      const target = await readColumn(toStatus);
-      const index = Math.min(Math.max(toIndex, 0), target.length);
-      const inserted = [
-        ...target.slice(0, index),
-        { id: taskId, position: current.position },
-        ...target.slice(index),
-      ];
-      const { updates } = moveAndRenumber(inserted, taskId, index);
+    const sourceColumn = await readColumn(fromStatus);
+    const targetColumn =
+      fromStatus === toStatus ? undefined : await readColumn(toStatus);
+    const plan = planBoardReorder({
+      taskId,
+      fromStatus,
+      toStatus,
+      toIndex,
+      sourceColumn,
+      targetColumn,
+    });
+    if (plan.statusUpdate) {
       await tx
         .update(tasks)
-        .set({ status: toStatus, position: index })
+        .set({
+          status: plan.statusUpdate.status,
+          position: plan.statusUpdate.position,
+        })
         .where(and(eq(tasks.id, taskId), eq(tasks.orgId, orgId)));
-      await persistPositions(tx, orgId, [...sourceUpdates, ...updates]);
     }
+    await persistPositions(tx, orgId, plan.positionUpdates);
     return fromStatus;
   });
 
@@ -456,8 +438,6 @@ export async function reorderTask(
     entity: "task",
     entityId: taskId,
     metadata: { from: fromStatus, to: toStatus, toIndex },
-    // fromStatus = hasil reread in-lock (bukan snapshot pre-lock `task.status`
-    // yang basi — cubic P2 tasks:328).
   });
 }
 
@@ -467,15 +447,11 @@ async function persistPositions(
   updates: { id: string; position: number }[],
 ): Promise<void> {
   if (updates.length === 0) return;
-  // Satu UPDATE ... CASE (bukan N UPDATE): kolom besar tidak lagi menahan
-  // lock project selama N round-trip. Guard org + id sama persis dengan loop.
   const whens = updates.map(
     (u) => sql`when ${tasks.id} = ${u.id} then ${u.position}`,
   );
   await tx.execute(sql`
     update ${tasks}
-    -- SET target must be unqualified: PG rejects SET "tasks"."position"
-    -- (42703). Qualified refs remain fine in WHEN/WHERE below.
     set "position" = (case ${sql.join(whens, sql` `)} end)::integer
     where ${and(
       eq(tasks.orgId, orgId),
@@ -487,15 +463,175 @@ async function persistPositions(
   `);
 }
 
-/** Project milik org? (helper UI actions) */
-export async function assertProjectInOrg(
+// ---------------- Daily Task Templates & Generation ----------------
+
+export async function listTaskTemplates(
+  orgId: string,
+): Promise<TaskTemplate[]> {
+  return db
+    .select()
+    .from(taskTemplates)
+    .where(eq(taskTemplates.orgId, orgId))
+    .orderBy(asc(taskTemplates.name));
+}
+
+export async function createTaskTemplate(
+  userId: string,
+  orgId: string,
+  input: {
+    name: string;
+    description?: string | null;
+    priority?: TaskPriority;
+  },
+): Promise<TaskTemplate> {
+  await requireOrgRole(userId, orgId, "admin");
+  const name = input.name.trim();
+  assertTitleLength(name, "template");
+  const priority = input.priority ?? "medium";
+  if (!VALID_PRIORITIES.includes(priority)) {
+    throw new ValidationError("Prioritas template tidak valid.");
+  }
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .insert(taskTemplates)
+      .values({
+        orgId,
+        name,
+        description: input.description ?? null,
+        priority,
+      })
+      .returning();
+    await recordAudit(
+      {
+        orgId,
+        userId,
+        action: "task_template.create",
+        entity: "task_template",
+        entityId: row.id,
+        metadata: { name: row.name, priority: row.priority },
+      },
+      tx,
+    );
+    return row;
+  });
+}
+
+export async function deleteTaskTemplate(
+  userId: string,
+  orgId: string,
+  templateId: string,
+): Promise<void> {
+  await requireOrgRole(userId, orgId, "admin");
+  await db.transaction(async (tx) => {
+    const [deleted] = await tx
+      .delete(taskTemplates)
+      .where(
+        and(eq(taskTemplates.id, templateId), eq(taskTemplates.orgId, orgId)),
+      )
+      .returning();
+    if (!deleted) {
+      throw new NotFoundError("Template tugas tidak ditemukan.");
+    }
+    await recordAudit(
+      {
+        orgId,
+        userId,
+        action: "task_template.delete",
+        entity: "task_template",
+        entityId: templateId,
+        metadata: { name: deleted.name },
+      },
+      tx,
+    );
+  });
+}
+
+/**
+ * Generate task harian dari seluruh template ke proyek pilihan secara atomik.
+ * Template yang sudah dibuat untuk `todayISO` pada proyek tersebut dilewati.
+ */
+export async function generateDailyTasks(
+  userId: string,
   orgId: string,
   projectId: string,
-): Promise<void> {
-  const [p] = await db
-    .select({ id: projects.id })
-    .from(projects)
-    .where(and(eq(projects.id, projectId), eq(projects.orgId, orgId)))
-    .limit(1);
-  if (!p) throw new NotFoundError("Proyek tidak ditemukan.");
+  todayISO: string = jakartaDateISO(new Date()),
+): Promise<{ created: number }> {
+  assertISODate(todayISO, "Tanggal tugas harian");
+  await requireOrgRole(userId, orgId, "member");
+  await requireProject(orgId, projectId);
+
+  const templates = await listTaskTemplates(orgId);
+  if (templates.length === 0) {
+    throw new ValidationError("Belum ada template tugas.");
+  }
+
+  let created = 0;
+  await db.transaction(async (tx) => {
+    await tx
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(eq(projects.id, projectId), eq(projects.orgId, orgId)))
+      .for("update");
+    const existing = await tx
+      .select({ title: tasks.title })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.orgId, orgId),
+          eq(tasks.projectId, projectId),
+          eq(tasks.source, "daily"),
+          eq(tasks.dailyForDate, todayISO),
+        ),
+      );
+    const existingTitles = new Set(existing.map((r) => r.title));
+    const [{ maxPos }] = await tx
+      .select({ maxPos: max(tasks.position) })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.orgId, orgId),
+          eq(tasks.projectId, projectId),
+          eq(tasks.status, "todo"),
+        ),
+      );
+    let nextPos = (maxPos ?? -1) + 1;
+    const createdRows: { id: string; title: string }[] = [];
+    for (const t of templates) {
+      if (existingTitles.has(t.name)) continue;
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi; nextPos bergantung pada hasil sisipan sebelumnya (onConflictDoNothing)
+      const [row] = await tx
+        .insert(tasks)
+        .values({
+          orgId,
+          projectId,
+          title: t.name,
+          description: t.description,
+          priority: t.priority,
+          dueDate: todayISO,
+          source: "daily",
+          dailyForDate: todayISO,
+          position: nextPos,
+        })
+        .onConflictDoNothing()
+        .returning();
+      if (row) {
+        created++;
+        nextPos++;
+        createdRows.push({ id: row.id, title: row.title });
+      }
+    }
+    await recordAuditBatch(
+      createdRows.map((row) => ({
+        orgId,
+        userId,
+        action: "task.create",
+        entity: "task",
+        entityId: row.id,
+        metadata: { projectId, title: row.title, daily: true },
+      })),
+      tx,
+    );
+  });
+
+  return { created };
 }

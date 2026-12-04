@@ -4,11 +4,11 @@ import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
 import {
-  getDeal,
   getCompany,
   listActivities,
   listContacts,
 } from "@/lib/repos/crm-repo";
+import { getDeal } from "@/lib/deals/service";
 import { listAuditLogsByEntity } from "@/lib/repos/audit-repo";
 import { formatIDR } from "@/lib/money";
 import { Badge } from "@/components/ui/badge";
@@ -20,37 +20,14 @@ import {
   DeleteDealButton,
   EditDealForm,
 } from "./deal-actions";
-import { QUOT_LABEL } from "@/lib/deals/labels";
+import {
+  ACTIVITY_TYPE_LABEL,
+  DEAL_HISTORY_LABEL,
+  QUOT_LABEL,
+  dealStatusMeta,
+} from "@/lib/deals/labels";
 
 export const metadata = { title: "Detail Deal" };
-
-const TYPE_LABEL: Record<string, string> = {
-  call: "Telepon",
-  meeting: "Meeting",
-  task: "Tugas",
-  note: "Catatan",
-};
-
-const STATUS_VARIANT: Record<string, "warning" | "success" | "destructive"> = {
-  open: "warning",
-  won: "success",
-  lost: "destructive",
-};
-
-const STATUS_LABEL: Record<string, string> = {
-  open: "Terbuka",
-  won: "Menang",
-  lost: "Kalah",
-};
-
-const HISTORY_LABEL: Record<string, string> = {
-  "crm.deal.create": "Deal dibuat",
-  "crm.deal.update": "Deal diubah",
-  "crm.deal.move": "Pindah tahap",
-  "crm.deal.won": "Close Won",
-  "crm.deal.lost": "Close Lost",
-  "crm.deal.quotation_status": "Quotation",
-};
 
 export const instant = false;
 
@@ -85,8 +62,8 @@ export default async function DealDetailPage({
             <h1 className="text-2xl font-semibold tracking-tight">
               {deal.title}
             </h1>
-            <Badge variant={STATUS_VARIANT[deal.status] ?? "neutral"} dot>
-              {STATUS_LABEL[deal.status] ?? deal.status}
+            <Badge variant={dealStatusMeta(deal.status).variant} dot>
+              {dealStatusMeta(deal.status).label}
             </Badge>
           </div>
           <p className="mt-1 text-sm text-muted-foreground">
@@ -159,7 +136,7 @@ export default async function DealDetailPage({
                           : ""
                       }`
                     : h.action === "crm.deal.move" && meta.status
-                      ? `status: ${STATUS_LABEL[meta.status] ?? meta.status}`
+                      ? `status: ${dealStatusMeta(meta.status).label}`
                       : null;
                 return (
                   <li
@@ -168,7 +145,7 @@ export default async function DealDetailPage({
                   >
                     <div>
                       <p className="text-sm font-medium">
-                        {HISTORY_LABEL[h.action] ?? h.action}
+                        {DEAL_HISTORY_LABEL[h.action] ?? h.action}
                       </p>
                       {detail && (
                         <p className="text-xs text-muted-foreground">{detail}</p>
@@ -204,7 +181,7 @@ export default async function DealDetailPage({
                 <li key={a.id} className="rounded-md border p-3">
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
                     <Badge variant="secondary">
-                      {TYPE_LABEL[a.type] ?? a.type}
+                      {ACTIVITY_TYPE_LABEL[a.type] ?? a.type}
                     </Badge>
                     <time dateTime={a.createdAt.toISOString()}>
                       {a.createdAt.toLocaleString("id-ID")}

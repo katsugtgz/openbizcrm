@@ -26,6 +26,7 @@ import {
   deleteTemplateAction,
   generateTodayAction,
 } from "@/app/(app)/proyek/actions";
+import { TASK_PRIORITY_OPTIONS } from "@/lib/tasks/labels";
 
 export function NewTaskDialog({ projectId }: { projectId: string }) {
   const [open, setOpen] = useState(false);
@@ -89,10 +90,11 @@ export function NewTaskDialog({ projectId }: { projectId: string }) {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="low">Rendah</SelectItem>
-                  <SelectItem value="medium">Sedang</SelectItem>
-                  <SelectItem value="high">Tinggi</SelectItem>
-                  <SelectItem value="urgent">Mendesak</SelectItem>
+                  {TASK_PRIORITY_OPTIONS.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>
@@ -209,10 +211,11 @@ export function TemplateForm() {
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="low">Rendah</SelectItem>
-            <SelectItem value="medium">Sedang</SelectItem>
-            <SelectItem value="high">Tinggi</SelectItem>
-            <SelectItem value="urgent">Mendesak</SelectItem>
+            {TASK_PRIORITY_OPTIONS.map((opt) => (
+              <SelectItem key={opt.value} value={opt.value}>
+                {opt.label}
+              </SelectItem>
+            ))}
           </SelectContent>
         </Select>
       </div>

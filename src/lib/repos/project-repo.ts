@@ -1,9 +1,10 @@
 import { and, asc, count, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { projects, tasks } from "@/db/schema";
-import { NotFoundError, OrgScopeError, requireOrgRole } from "@/lib/org-scope";
+import { projects } from "@/db/schema";
+import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
 import { requireOrgCompany } from "@/lib/repos/crm-repo";
 import { recordAudit } from "@/lib/repos/audit-repo";
+import { ValidationError } from "@/lib/safe-redirect-error";
 
 export type Project = typeof projects.$inferSelect;
 
@@ -98,7 +99,7 @@ export async function createProject(
 ): Promise<Project> {
   await requireOrgRole(userId, orgId, "admin");
   if (!input.name.trim()) {
-    throw new OrgScopeError("INSUFFICIENT_ROLE", "Nama proyek wajib diisi.");
+    throw new ValidationError("Nama proyek wajib diisi.");
   }
   if (input.clientCompanyId) {
     await requireOrgCompany(orgId, input.clientCompanyId);
@@ -180,18 +181,4 @@ export async function deleteProject(
     entity: "project",
     entityId: projectId,
   });
-}
-
-/** Proyek + jumlah task per status (badge kanban ringan). */
-export async function getProjectTaskCounts(
-  orgId: string,
-  projectId: string,
-): Promise<Record<string, number>> {
-  await requireProject(orgId, projectId);
-  const rows = await db
-    .select({ status: tasks.status, n: count() })
-    .from(tasks)
-    .where(and(eq(tasks.orgId, orgId), eq(tasks.projectId, projectId)))
-    .groupBy(tasks.status);
-  return Object.fromEntries(rows.map((r) => [r.status, Number(r.n)]));
 }
