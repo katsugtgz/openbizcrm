@@ -2,7 +2,8 @@ import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
-import { getEmployeeByUser } from "@/lib/leave/repo";
+import { getEmployeeByUser } from "@/lib/repos/hrm-repo";
+import { jakartaDateISO } from "@/lib/attendance/rules";
 import { PageHeader } from "@/components/page-header";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -20,7 +21,7 @@ async function CalendarSection({
   userId: string;
   month: string;
 }) {
-  const employee = await getEmployeeByUser(userId, orgId);
+  const employee = await getEmployeeByUser(orgId, userId);
   return (
     <MiniCalendar
       orgId={orgId}
@@ -59,7 +60,7 @@ export default async function PresensiPage({
   const sp = await searchParams;
   const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(sp.m ?? "")
     ? sp.m!
-    : new Date().toISOString().slice(0, 7);
+    : jakartaDateISO(new Date()).slice(0, 7);
 
   return (
     <div className="flex flex-col gap-6">

@@ -2,7 +2,6 @@ import { redirect } from "next/navigation";
 import { ShieldAlert, ShieldCheck } from "lucide-react";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
-import { hasRole, requireOrgRole } from "@/lib/org-scope";
 import { listEmployees } from "@/lib/repos/hrm-repo";
 import {
   PENALTY_LIST_LIMIT,
@@ -128,13 +127,11 @@ export default async function PenaltiPage() {
   if (!user) redirect("/login");
   const ids = await resolveSessionIds(user);
   if (!ids) redirect("/dashboard");
-  const { role } = await requireOrgRole(ids.userId, ids.orgId, "member");
-  const canIssue = hasRole(role, "admin");
-
-  const [result, employees] = await Promise.all([
-    listPenalties(ids.userId, ids.orgId),
-    canIssue ? listEmployees(ids.orgId, { limit: 500 }) : Promise.resolve([]),
-  ]);
+  const result = await listPenalties(ids.userId, ids.orgId);
+  const canIssue = result.scope === "all";
+  const employees = canIssue
+    ? await listEmployees(ids.orgId, { limit: 500 })
+    : [];
 
   return (
     <div className="flex flex-col gap-6">

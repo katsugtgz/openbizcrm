@@ -16,18 +16,12 @@ import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
 import { sendWaNotify } from "@/lib/whatsapp/hr-notify";
 import {
+  PenaltyValidationError,
   assertPenaltyNote,
   assertPenaltyPoints,
   assertPenaltyReason,
   assertPenaltySeverity,
 } from "./validate";
-
-export class PenaltyError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "PenaltyError";
-  }
-}
 
 export interface IssuePenaltyInput {
   employeeId: string;
@@ -46,41 +40,49 @@ export async function issuePenalty(
   input: IssuePenaltyInput,
 ): Promise<EmployeePenalty> {
   await requireOrgRole(userId, orgId, "admin");
+  const employeeId = input.employeeId.trim();
+  if (!employeeId) throw new PenaltyValidationError("Pilih karyawan.");
   const severity: PenaltySeverity = assertPenaltySeverity(input.severity);
   assertPenaltyPoints(input.points);
   const reason = assertPenaltyReason(input.reason);
   const note = assertPenaltyNote(input.note ?? "");
 
-  const [employee] = await db
-    .select({ id: employees.id })
-    .from(employees)
-    .where(and(eq(employees.id, input.employeeId), eq(employees.orgId, orgId)))
-    .limit(1);
-  if (!employee) throw new NotFoundError("Karyawan tidak ditemukan.");
+  const row = await db.transaction(async (tx) => {
+    const [employee] = await tx
+      .select({ id: employees.id })
+      .from(employees)
+      .where(and(eq(employees.id, employeeId), eq(employees.orgId, orgId)))
+      .limit(1);
+    if (!employee) throw new NotFoundError("Karyawan tidak ditemukan.");
 
-  const [row] = await db
-    .insert(employeePenalties)
-    .values({
-      orgId,
-      employeeId: employee.id,
-      severity,
-      points: input.points,
-      reason,
-      note,
-      issuedBy: userId,
-    })
-    .returning();
-  await recordAudit({
-    orgId,
-    userId,
-    action: "penalty.issue",
-    entity: "employee_penalty",
-    entityId: row.id,
-    metadata: {
-      employeeId: employee.id,
-      severity,
-      points: input.points,
-    },
+    const [inserted] = await tx
+      .insert(employeePenalties)
+      .values({
+        orgId,
+        employeeId: employee.id,
+        severity,
+        points: input.points,
+        reason,
+        note,
+        issuedBy: userId,
+      })
+      .returning();
+    await recordAudit(
+      {
+        orgId,
+        userId,
+        action: "penalty.issue",
+        entity: "employee_penalty",
+        entityId: inserted.id,
+        metadata: {
+          employeeId: employee.id,
+          severity,
+          points: input.points,
+        },
+      },
+      tx,
+    );
+    return inserted;
   });
 
   // Best-effort setelah penalti tercatat (issue #21): notifikasi WA tidak
@@ -88,7 +90,7 @@ export async function issuePenalty(
   try {
     await sendWaNotify(userId, orgId, {
       kind: "penalty_issued",
-      employeeId: employee.id,
+      employeeId: row.employeeId,
       severity,
       points: input.points,
       reason,

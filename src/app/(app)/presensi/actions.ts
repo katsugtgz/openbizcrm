@@ -2,6 +2,7 @@
 
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
+import { OrgScopeError } from "@/lib/org-scope";
 import { AttendanceError, checkIn, checkOut } from "@/lib/attendance/service";
 import type { LatLng } from "@/lib/attendance/rules";
 
@@ -45,7 +46,13 @@ export async function checkInAction(
       message: `Presensi masuk tercatat (${result.result.status}).`,
     };
   } catch (err) {
-    return { ok: false, error: (err as Error).message };
+    if (err instanceof OrgScopeError) {
+      return { ok: false, error: "Akses ditolak." };
+    }
+    if (err instanceof AttendanceError) {
+      return { ok: false, error: err.message };
+    }
+    return { ok: false, error: "Terjadi kesalahan." };
   }
 }
 
@@ -65,6 +72,12 @@ export async function checkOutAction(): Promise<PresensiResult> {
           : "Presensi keluar tercatat.",
     };
   } catch (err) {
-    return { ok: false, error: (err as Error).message };
+    if (err instanceof OrgScopeError) {
+      return { ok: false, error: "Akses ditolak." };
+    }
+    if (err instanceof AttendanceError) {
+      return { ok: false, error: err.message };
+    }
+    return { ok: false, error: "Terjadi kesalahan." };
   }
 }

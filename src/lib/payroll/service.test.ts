@@ -15,6 +15,12 @@ const fake = vi.hoisted(() => ({
   slipInserts: [] as number[],
   /** Arguments of every innerJoin: [joined table, ON condition]. */
   joins: [] as unknown[][],
+  /** Recorded WHERE conditions and queued SELECT return values. */
+  wheres: [] as unknown[],
+  selectRows: [] as unknown[][],
+  requireOrgRole: vi.fn(
+    async () => ({ role: "admin" as "member" | "admin" | "owner" }),
+  ),
   /**
    * Ceiling of the real drivers, so a roster too large for one statement
    * fails here as it fails against the database. Postgres takes at most
@@ -27,8 +33,8 @@ const fake = vi.hoisted(() => ({
 }));
 
 vi.mock("@/db", () => {
-  // Chain thenable: from/innerJoin/where/limit mengembalikan chain, await
-  // mengembalikan daftar kosong (tidak ada run ganda, tidak ada izin).
+  // Chain thenable: from/innerJoin/where/orderBy/limit mengembalikan chain,
+  // await mengembalikan antrean selectRows (default daftar kosong).
   const chain = () => {
     const c: Record<string, unknown> = {
       from: () => c,
@@ -36,9 +42,14 @@ vi.mock("@/db", () => {
         fake.joins.push(args);
         return c;
       },
-      where: () => c,
+      where: (cond: unknown) => {
+        fake.wheres.push(cond);
+        return c;
+      },
+      orderBy: () => c,
       limit: () => c,
-      then: (done: (v: unknown[]) => unknown) => done([]),
+      then: (done: (v: unknown[]) => unknown) =>
+        done(fake.selectRows.shift() ?? []),
     };
     return c;
   };
@@ -80,8 +91,9 @@ vi.mock("@/db", () => {
   };
 });
 
-vi.mock("@/lib/org-scope", () => ({
-  requireOrgRole: async () => ({ role: "admin" }),
+vi.mock("@/lib/org-scope", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/org-scope")>()),
+  requireOrgRole: fake.requireOrgRole,
 }));
 vi.mock("@/lib/repos/hrm-repo", () => ({
   listEmployeesForPayroll: async () => fake.staff,
@@ -93,9 +105,11 @@ vi.mock("@/lib/whatsapp/hr-notify", () => ({
   sendWaNotifyBatch: vi.fn(async () => []),
 }));
 
+import { OrgScopeError } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
 import { sendWaNotifyBatch } from "@/lib/whatsapp/hr-notify";
-import { runPayroll } from "./service";
+import * as payrollService from "./service";
+import { PayrollError, runPayroll } from "./service";
 
 const ORG = "11111111-1111-4111-8111-111111111111";
 const USER = "22222222-2222-4222-8222-222222222222";
@@ -116,6 +130,9 @@ beforeEach(() => {
   fake.slips = [];
   fake.slipInserts = [];
   fake.joins = [];
+  fake.wheres = [];
+  fake.selectRows = [];
+  fake.requireOrgRole.mockResolvedValue({ role: "admin" });
   fake.staff = [emp("a"), emp("b", "inactive"), emp("c")];
 });
 
@@ -237,5 +254,98 @@ describe("runPayroll — unpaid leave join", () => {
     );
     expect(join?.sql).toContain('"approval_requests"."organization_id" =');
     expect(join?.params).toContain(ORG);
+  });
+});
+
+describe("listPayrollRuns, listPayslipsForViewer, getPayslipDetail & previewPayrollTotals", () => {
+  const dialect = new PgDialect();
+  const renderedWheres = () =>
+    fake.wheres
+      .filter((w): w is SQL => w instanceof SQL)
+      .map((w) => dialect.sqlToQuery(w));
+
+  it("listPayrollRuns enforces member role and scopes query to orgId", async () => {
+    const runs = [{ id: "run-1", orgId: ORG, year: 2026, month: 12, status: "draft" }];
+    fake.selectRows.push(runs);
+
+    await expect(payrollService.listPayrollRuns(USER, ORG)).resolves.toEqual(runs);
+    expect(fake.requireOrgRole).toHaveBeenCalledWith(USER, ORG, "member");
+    expect(renderedWheres()[0]?.params).toContain(ORG);
+  });
+
+  it("listPayslipsForViewer filters by employees.userId in SQL for members but not admins", async () => {
+    fake.requireOrgRole.mockResolvedValueOnce({ role: "admin" });
+    fake.selectRows.push([
+      {
+        slip: { breakdown: { employeeId: "a", name: "Ani", net: 1000 } },
+        name: "Ani",
+      },
+    ]);
+    const adminSlips = await payrollService.listPayslipsForViewer(USER, ORG, "run-1");
+    expect(adminSlips).toHaveLength(1);
+    expect(renderedWheres()[0]?.sql).not.toContain('"employees"."user_id"');
+
+    fake.wheres.length = 0;
+    fake.requireOrgRole.mockResolvedValueOnce({ role: "member" });
+    fake.selectRows.push([]);
+    await payrollService.listPayslipsForViewer(USER, ORG, "run-1");
+    const memberWhere = renderedWheres()[0];
+    expect(memberWhere?.sql).toContain('"employees"."user_id" =');
+    expect(memberWhere?.params).toContain(USER);
+  });
+
+  it("getPayslipDetail enforces run/slip existence and member ownership in SQL", async () => {
+    const run = { id: "run-1", orgId: ORG, year: 2026, month: 11, status: "draft" };
+    fake.requireOrgRole.mockResolvedValueOnce({ role: "admin" });
+    fake.selectRows.push([run], [{ breakdown: { net: 5000 }, employeeName: "Ani" }]);
+
+    const detail = await payrollService.getPayslipDetail(USER, ORG, "run-1", "a");
+    expect(detail.run).toEqual(run);
+    expect(detail.breakdown).toMatchObject({ net: 5000, name: "Ani" });
+
+    // Member accessing someone else's slip -> SQL filters userId -> NOT_FOUND
+    fake.wheres.length = 0;
+    fake.requireOrgRole.mockResolvedValueOnce({ role: "member" });
+    fake.selectRows.push([run], []);
+    await expect(
+      payrollService.getPayslipDetail(USER, ORG, "run-1", "other"),
+    ).rejects.toMatchObject({ name: "PayrollError", code: "NOT_FOUND" });
+    expect(
+      renderedWheres().some(
+        (w) => w.sql.includes('"employees"."user_id" =') && w.params.includes(USER),
+      ),
+    ).toBe(true);
+  });
+
+  it("previewPayrollTotals enforces admin role, validates period and empty run, and matches active roster", async () => {
+    fake.requireOrgRole.mockRejectedValueOnce(
+      new OrgScopeError("INSUFFICIENT_ROLE", "Butuh admin"),
+    );
+    await expect(
+      payrollService.previewPayrollTotals(USER, ORG, 2026, 11),
+    ).rejects.toThrow(OrgScopeError);
+
+    for (const [y, m] of [
+      [2026, 0],
+      [2026, 13],
+      [2026, 1.5],
+      [Number.NaN, 5],
+    ]) {
+      await expect(
+        payrollService.previewPayrollTotals(USER, ORG, y, m),
+      ).rejects.toMatchObject({ name: "PayrollError", code: "INVALID_MONTH" });
+    }
+
+    fake.staff = [emp("b", "inactive")];
+    await expect(
+      payrollService.previewPayrollTotals(USER, ORG, 2026, 11),
+    ).rejects.toMatchObject({ name: "PayrollError", code: "EMPTY_RUN" });
+
+    fake.staff = [emp("a"), emp("b", "inactive"), emp("c")];
+    const totals = await payrollService.previewPayrollTotals(USER, ORG, 2026, 11);
+    expect(totals.employeeCount).toBe(2);
+    expect(totals.totalBruto).toBe(10_000_000);
+    expect(totals.totalNet).toBeLessThan(totals.totalBruto);
+    expect(PayrollError).toBeDefined();
   });
 });

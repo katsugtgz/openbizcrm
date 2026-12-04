@@ -21,19 +21,26 @@ export const DEFAULT_WORKING_DAYS = 21;
 export type TaxStatusCode =
   "TK0" | "TK1" | "TK2" | "TK3" | "KI0" | "KI1" | "KI2" | "KI3";
 
+const TAX_STATUS_TO_TER = new Map<string, TerStatus>([
+  ["TK0", "TK/0"],
+  ["TK1", "TK/1"],
+  ["TK2", "TK/2"],
+  ["TK3", "TK/3"],
+  ["K0", "K/0"],
+  ["K1", "K/1"],
+  ["K2", "K/2"],
+  ["K3", "K/3"],
+  ["KI0", "K/I/0"],
+  ["KI1", "K/I/1"],
+  ["KI2", "K/I/2"],
+  ["KI3", "K/I/3"],
+]);
+
 /** "TK0" (enum DB) -> "TK/0" (kunci tabel TER). */
-export function terStatusFromTaxStatus(code: TaxStatusCode): TerStatus {
-  const m: Record<TaxStatusCode, TerStatus> = {
-    TK0: "TK/0",
-    TK1: "TK/1",
-    TK2: "TK/2",
-    TK3: "TK/3",
-    KI0: "K/I/0",
-    KI1: "K/I/1",
-    KI2: "K/I/2",
-    KI3: "K/I/3",
-  };
-  return m[code];
+export function terStatusFromTaxStatus(code: TaxStatusCode): TerStatus;
+export function terStatusFromTaxStatus(code: string): TerStatus | undefined;
+export function terStatusFromTaxStatus(code: string): TerStatus | undefined {
+  return TAX_STATUS_TO_TER.get(code.trim().toUpperCase());
 }
 
 // ---------------------------------------------------------------------------

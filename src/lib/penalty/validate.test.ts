@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { ValidationError } from "@/lib/safe-redirect-error";
 import {
   PENALTY_POINTS_MAX,
   PENALTY_POINTS_MIN,
@@ -8,7 +9,6 @@ import {
   assertPenaltyPoints,
   assertPenaltyReason,
   assertPenaltySeverity,
-  totalPenaltyPoints,
 } from "./validate";
 
 describe("assertPenaltySeverity", () => {
@@ -61,11 +61,10 @@ describe("assertPenaltyNote", () => {
   });
 });
 
-describe("totalPenaltyPoints", () => {
-  it("sums points and handles empty", () => {
-    expect(totalPenaltyPoints([])).toBe(0);
-    expect(
-      totalPenaltyPoints([{ points: 5 }, { points: 10 }, { points: 3 }]),
-    ).toBe(18);
+describe("PenaltyValidationError", () => {
+  it("extends ValidationError for safe user-facing feedback", () => {
+    expect(new PenaltyValidationError("Alasan wajib.")).toBeInstanceOf(
+      ValidationError,
+    );
   });
 });

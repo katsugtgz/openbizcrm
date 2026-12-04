@@ -3,9 +3,11 @@ import { notFound } from "next/navigation";
 import { redirect } from "next/navigation";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
-import { PayrollError, getRun, listPayslips } from "@/lib/payroll/service";
-import { hasRole, requireOrgRole } from "@/lib/org-scope";
-import { getEmployeeByUser } from "@/lib/leave/repo";
+import {
+  PayrollError,
+  getRun,
+  listPayslipsForViewer,
+} from "@/lib/payroll/service";
 import { formatIDR } from "@/lib/money";
 import { Button } from "@/components/ui/button";
 import {
@@ -47,27 +49,17 @@ export default async function RunDetailPage({
   if (!ids) redirect("/dashboard");
   const { userId, orgId } = ids;
 
-  const { role } = await requireOrgRole(userId, orgId, "member");
-  // Member hanya melihat baris slip miliknya sendiri; admin/owner semua.
-  const selfEmployee = hasRole(role, "admin") ? null : await getEmployeeByUser(userId, orgId);
   let run;
-  let slips;
+  let visible;
   try {
-    run = await getRun(userId, orgId, runId);
-    slips = await listPayslips(userId, orgId, runId);
+    [run, visible] = await Promise.all([
+      getRun(userId, orgId, runId),
+      listPayslipsForViewer(userId, orgId, runId),
+    ]);
   } catch (error) {
     if (error instanceof PayrollError && error.code === "NOT_FOUND") notFound();
     throw error;
   }
-
-  // Admin/owner sees every row; a linked member sees only their own; a
-  // member WITHOUT a linked employee sees nothing (cubic pr10: null must
-  // not mean admin).
-  const visible = hasRole(role, "admin")
-    ? slips
-    : selfEmployee
-      ? slips.filter((s) => s.employeeId === selfEmployee.id)
-      : [];
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
