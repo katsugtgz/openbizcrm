@@ -551,6 +551,7 @@ describe("penalti page", () => {
     expect(issueFormOptions()).toEqual(["Ani (EMP-001)", "Budi (EMP-002)"]);
     expect(wire.listEmployees).toHaveBeenCalledWith(ORG, { limit: 500 });
     expect(wire.listPenalties).toHaveBeenCalledWith(SELF, ORG);
+    expect(wire.requireOrgRole).not.toHaveBeenCalled();
   });
 
   it("member: own history only, no employee column and no form to record a penalty", async () => {

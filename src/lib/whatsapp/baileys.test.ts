@@ -2,12 +2,12 @@ import path from "node:path";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { WASocket } from "baileys";
 import type { WhatsappSession } from "@/db/schema";
-import { nextWhatsappStatus, type WhatsappStatus } from "./session-state";
 import {
   enqueueWhatsappMessage,
+  nextWhatsappStatus,
   requireSession,
   transitionWhatsappSession,
-  updateSessionQr,
+  type WhatsappStatus,
 } from "./service";
 import { findAutoReply } from "./auto-reply";
 import makeWASocket, {
@@ -21,25 +21,27 @@ import {
   createBaileysSession,
   createRealBaileysSocket,
   jidToPhone,
-  phoneToJid,
-  transitionPath,
   type BaileysSocketLike,
 } from "./baileys";
 
 // Unit test tanpa jaringan dan tanpa DB: socket disuntik lewat pabrik palsu,
-// modul service (DB) dan auto-reply di-mock di batas sistem. Modul `baileys`
-// asli tidak pernah dimuat (di sini juga di-mock, hanya untuk pabrik asli).
+// fungsi DB di service dan auto-reply di-mock di batas IO; state machine dan
+// helper phone/JID dari ./service dijalankan asli. Modul `baileys` asli juga
+// di-mock hanya untuk pabrik socket nyata.
 
 /** Status sesi di "DB" dan jejak transisi yang diminta worker. */
 let status: WhatsappStatus;
 const transitions: Array<{ to: WhatsappStatus; extra?: unknown }> = [];
 
-vi.mock("./service", () => ({
-  requireSession: vi.fn(),
-  transitionWhatsappSession: vi.fn(),
-  updateSessionQr: vi.fn(),
-  enqueueWhatsappMessage: vi.fn(),
-}));
+vi.mock("./service", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./service")>();
+  return {
+    ...actual,
+    requireSession: vi.fn(),
+    transitionWhatsappSession: vi.fn(),
+    enqueueWhatsappMessage: vi.fn(),
+  };
+});
 
 vi.mock("./auto-reply", () => ({
   findAutoReply: vi.fn(),
@@ -75,7 +77,6 @@ class FakeSocket implements BaileysSocketLike {
 
 const ME = "6281234567890:12@s.whatsapp.net";
 const PN = "6281234567890@s.whatsapp.net";
-const STATUSES = ["disconnected", "qr", "connecting", "connected"] as const;
 
 function fakeSocket(id?: string): FakeSocket {
   const sock = new FakeSocket();
@@ -171,7 +172,6 @@ beforeEach(() => {
       return { status } as WhatsappSession;
     },
   );
-  vi.mocked(updateSessionQr).mockResolvedValue(true);
   vi.mocked(findAutoReply).mockResolvedValue(null);
 });
 
@@ -180,21 +180,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("phoneToJid / jidToPhone (pure)", () => {
-  it("menormalkan 08 / +628 / 628 ke JID pengguna", () => {
-    expect(phoneToJid("081234567890")).toBe(PN);
-    expect(phoneToJid("+6281234567890")).toBe(PN);
-    expect(phoneToJid("6281234567890")).toBe(PN);
-    expect(phoneToJid("+62 812-3456-7890")).toBe(PN);
-  });
-
-  it("menolak input yang bukan nomor sah", () => {
-    expect(phoneToJid("")).toBeNull();
-    expect(phoneToJid("   ")).toBeNull();
-    expect(phoneToJid("123")).toBeNull();
-    expect(phoneToJid("bukan-nomor")).toBeNull();
-  });
-
+describe("jidToPhone (pure)", () => {
   it("mengambil nomor dari JID pengguna (dengan/tanpa device id)", () => {
     expect(jidToPhone(ME)).toBe("6281234567890");
     expect(jidToPhone(PN)).toBe("6281234567890");
@@ -209,52 +195,6 @@ describe("phoneToJid / jidToPhone (pure)", () => {
   });
 });
 
-describe("transitionPath (pure)", () => {
-  it("transisi langsung sesuai graf mesin status", () => {
-    expect(transitionPath("disconnected", "qr")).toEqual(["qr"]);
-    expect(transitionPath("qr", "connecting")).toEqual(["connecting"]);
-    expect(transitionPath("connecting", "connected")).toEqual(["connected"]);
-    expect(transitionPath("connected", "disconnected")).toEqual([
-      "disconnected",
-    ]);
-  });
-
-  it("lompatan maju/silang dipecah menjadi langkah yang sah", () => {
-    expect(transitionPath("disconnected", "connected")).toEqual([
-      "qr",
-      "connecting",
-      "connected",
-    ]);
-    expect(transitionPath("disconnected", "connecting")).toEqual([
-      "qr",
-      "connecting",
-    ]);
-    expect(transitionPath("qr", "connected")).toEqual([
-      "connecting",
-      "connected",
-    ]);
-    expect(transitionPath("connecting", "qr")).toEqual(["disconnected", "qr"]);
-    expect(transitionPath("connected", "qr")).toEqual(["disconnected", "qr"]);
-  });
-
-  it("status sama: tanpa langkah", () => {
-    expect(transitionPath("connected", "connected")).toEqual([]);
-  });
-
-  it("setiap pasangan status berakhir di tujuan lewat langkah yang sah", () => {
-    let cursor = "disconnected" as WhatsappStatus;
-    for (const from of STATUSES) {
-      for (const to of STATUSES) {
-        cursor = from;
-        for (const step of transitionPath(from, to)) {
-          cursor = nextWhatsappStatus(cursor, step); // melempar bila langkah tak sah
-        }
-        expect(cursor).toBe(to);
-      }
-    }
-  });
-});
-
 describe("createBaileysSession: QR", () => {
   it("QR pertama: disconnected ke qr, payload QR disimpan", async () => {
     const sock = fakeSocket();
@@ -266,16 +206,18 @@ describe("createBaileysSession: QR", () => {
     expect(console.error).not.toHaveBeenCalled();
   });
 
-  it("QR refresh saat status qr: hanya QR yang diperbarui, tanpa transisi ulang", async () => {
+  it("QR refresh saat status qr: transisi qr -> qr langsung memperbarui QR", async () => {
     const sock = fakeSocket();
     await createBaileysSession(sessionOpts(async () => sock));
     sock.emit("connection.update", { qr: "qr-1" });
     sock.emit("connection.update", { qr: "qr-2" });
     sock.emit("connection.update", { qr: "qr-3" });
     await settle();
-    expect(transitions).toEqual([{ to: "qr", extra: { qrCode: "qr-1" } }]);
-    expect(updateSessionQr).toHaveBeenCalledTimes(2);
-    expect(updateSessionQr).toHaveBeenLastCalledWith("org-1", "qr-3");
+    expect(transitions).toEqual([
+      { to: "qr", extra: { qrCode: "qr-1" } },
+      { to: "qr", extra: { qrCode: "qr-2" } },
+      { to: "qr", extra: { qrCode: "qr-3" } },
+    ]);
     expect(console.error).not.toHaveBeenCalled();
   });
 
@@ -293,7 +235,6 @@ describe("createBaileysSession: QR", () => {
       "qr",
     ]);
     expect(transitions.at(-1)?.extra).toEqual({ qrCode: "qr-2" });
-    expect(updateSessionQr).not.toHaveBeenCalled();
     expect(console.error).not.toHaveBeenCalled();
   });
 });
@@ -318,18 +259,15 @@ describe("createBaileysSession: tersambung", () => {
     expect(console.error).not.toHaveBeenCalled();
   });
 
-  it("reconnect dari disconnected lewat creds tersimpan: open melalui qr + connecting", async () => {
+  it("reconnect dari disconnected lewat creds tersimpan: transisi langsung ke connected tanpa qr/connecting palsu", async () => {
     const sock = fakeSocket(ME);
     const session = await createBaileysSession(sessionOpts(async () => sock));
     sock.emit("connection.update", { connection: "connecting", qr: undefined });
     sock.emit("connection.update", openEvent);
     await settle();
-    expect(transitions.map((t) => t.to)).toEqual([
-      "qr",
-      "connecting",
-      "connected",
+    expect(transitions).toEqual([
+      { to: "connected", extra: { phone: "6281234567890" } },
     ]);
-    expect(transitions.at(-1)?.extra).toEqual({ phone: "6281234567890" });
     expect(session.isConnected()).toBe(true);
     expect(console.error).not.toHaveBeenCalled();
   });
@@ -449,6 +387,7 @@ describe("createBaileysSession: putus dan sambung ulang", () => {
     current.emit("connection.update", openEvent);
     await vi.advanceTimersByTimeAsync(0);
     expect(session.isConnected()).toBe(true);
+    const countBeforeStale = transitions.length;
 
     old.emit("connection.update", { qr: "qr-usang" });
     old.emit("connection.update", closeEvent());
@@ -456,7 +395,7 @@ describe("createBaileysSession: putus dan sambung ulang", () => {
     expect(session.isConnected()).toBe(true);
     expect(session.socket).toBe(current);
     expect(status).toBe("connected");
-    expect(updateSessionQr).not.toHaveBeenCalled();
+    expect(transitions).toHaveLength(countBeforeStale);
     expect(console.error).not.toHaveBeenCalled();
     await session.stop();
   });

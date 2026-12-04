@@ -17,8 +17,8 @@ describe("payroll service integration", () => {
   let createUser!: (typeof import("@/lib/repos/user-repo"))["createUser"];
   let createOrg!: (typeof import("@/lib/repos/org-repo"))["createOrg"];
   let createEmployee!: (typeof import("@/lib/repos/hrm-repo"))["createEmployee"];
-  let createLeaveRequest!: (typeof import("@/lib/repos/hrm-repo"))["createLeaveRequest"];
-  let actLeaveApproval!: (typeof import("@/lib/repos/hrm-repo"))["actLeaveApproval"];
+  let submitLeave!: (typeof import("@/lib/leave/service"))["submitLeave"];
+  let decideLeave!: (typeof import("@/lib/leave/service"))["decideLeave"];
   let PayrollError!: PayrollService["PayrollError"];
   let runPayroll!: PayrollService["runPayroll"];
   let previewPayrollTotals!: PayrollService["previewPayrollTotals"];
@@ -31,8 +31,8 @@ describe("payroll service integration", () => {
     ({ db } = await import("@/db"));
     ({ createUser } = await import("@/lib/repos/user-repo"));
     ({ createOrg } = await import("@/lib/repos/org-repo"));
-    ({ createEmployee, createLeaveRequest, actLeaveApproval } =
-      await import("@/lib/repos/hrm-repo"));
+    ({ createEmployee } = await import("@/lib/repos/hrm-repo"));
+    ({ submitLeave, decideLeave } = await import("@/lib/leave/service"));
     ({
       PayrollError,
       runPayroll,
@@ -226,21 +226,24 @@ describe("payroll service integration", () => {
 
       const year = 2026;
       const month = 12;
-      const before = await previewPayrollTotals(org.id, year, month);
+      const before = await previewPayrollTotals(admin.id, org.id, year, month);
       expect(before.employeeCount).toBe(1);
 
       // Izin approved 3 hari kerja (Senin-Rabu, 7-9 Des 2026).
-      const { request } = await createLeaveRequest(admin.id, org.id, {
+      const { approvalId } = await submitLeave(admin.id, org.id, {
         employeeId: emp.id,
         type: "izin",
         startDate: "2026-12-07",
         endDate: "2026-12-09",
         approverId: approver.id,
       });
-      await actLeaveApproval(approver.id, org.id, request.id, "approve");
+      await decideLeave(approver.id, org.id, {
+        approvalId,
+        decision: "approve",
+      });
 
       // Preview mencerminkan izin: net turun setelah approval.
-      const after = await previewPayrollTotals(org.id, year, month);
+      const after = await previewPayrollTotals(admin.id, org.id, year, month);
       expect(after.totalNet).toBeLessThan(before.totalNet);
 
       // Run memakai input hitung yang sama persis: total identik.

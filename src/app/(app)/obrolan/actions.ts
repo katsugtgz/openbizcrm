@@ -1,42 +1,20 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
-import { and, eq, sql } from "drizzle-orm";
-import { db } from "@/db";
-import { chatMessages, chatVoiceNotes, type DriveFile } from "@/db/schema";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
 import {
-  ChatError,
+  runAction,
+  type ActionResult as BaseActionResult,
+} from "@/lib/action-gate";
+import {
+  VoiceReuploadError,
   createGroup,
-  listMembers,
-  listMessages,
   openDirect,
-  requireMember,
+  presignVoiceNote,
   sendMessage,
+  sendVoiceNote,
 } from "@/lib/chat/service";
-import { publishChatMessage } from "@/lib/chat/realtime";
-import {
-  ConfigError,
-  DriveError,
-  confirmUpload,
-  presignUpload,
-} from "@/lib/drive/service";
-import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
-import { recordAudit } from "@/lib/repos/audit-repo";
-import {
-  VoiceValidationError,
-  assertVoiceMime,
-  assertVoiceSize,
-  clampVoiceDuration,
-  voiceBodyText,
-} from "@/components/chat/voice-format";
+import { ValidationError } from "@/lib/safe-redirect-error";
 
-export interface ActionResult {
-  ok: boolean;
-  error?: string;
-  message?: string;
+export type ActionResult = BaseActionResult & {
   /**
    * true when the voice note upload no longer exists on the server: the
    * fileId the client holds is dead, the next Kirim must presign + re-upload.
@@ -46,273 +24,101 @@ export interface ActionResult {
   uploadUrl?: string;
   fileId?: string;
   contentType?: string;
-}
-
-/**
- * Auth boundary: WorkOS session IDs -> internal UUIDs (pola akuntansi/actions.ts).
- */
-async function requireSession() {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) throw new Error("Tidak ada organisasi aktif.");
-  return { user, ...ids };
-}
-
-function fail(error: unknown): ActionResult {
-  return {
-    ok: false,
-    error: error instanceof Error ? error.message : "Gagal.",
-  };
-}
+};
 
 export async function openDirectAction(
   formData: FormData,
 ): Promise<ActionResult & { conversationId?: string }> {
-  const { userId, orgId } = await requireSession();
   const otherUserId = String(formData.get("otherUserId") ?? "").trim();
-  let conversationId: string;
-  try {
-    conversationId = (await openDirect(userId, orgId, otherUserId))
-      .conversationId;
-  } catch (error) {
-    return fail(error);
-  }
-  revalidatePath("/obrolan");
-  return { ok: true, conversationId };
+  return runAction(
+    { scope: "obrolan", revalidate: "/obrolan" },
+    async ({ userId, orgId }) => {
+      const { conversationId } = await openDirect(userId, orgId, otherUserId);
+      return { conversationId };
+    },
+  );
 }
 
 export async function createGroupAction(
   formData: FormData,
 ): Promise<ActionResult & { conversationId?: string }> {
-  const { userId, orgId } = await requireSession();
   const name = String(formData.get("name") ?? "").trim();
-  let memberUserIds: string[] = [];
-  try {
-    memberUserIds = JSON.parse(
-      String(formData.get("memberUserIds") ?? "[]"),
-    ) as string[];
-  } catch {
-    return { ok: false, error: "Daftar anggota tidak valid." };
-  }
-  let conversationId: string;
-  try {
-    conversationId = (await createGroup(userId, orgId, { name, memberUserIds }))
-      .id;
-  } catch (error) {
-    return fail(error);
-  }
-  revalidatePath("/obrolan");
-  return { ok: true, conversationId };
+  const rawMembers = String(formData.get("memberUserIds") ?? "[]");
+  return runAction(
+    { scope: "obrolan", revalidate: "/obrolan" },
+    async ({ userId, orgId }) => {
+      let memberUserIds: string[];
+      try {
+        memberUserIds = JSON.parse(rawMembers) as string[];
+      } catch {
+        throw new ValidationError("Daftar anggota tidak valid.");
+      }
+      const { id } = await createGroup(userId, orgId, { name, memberUserIds });
+      return { conversationId: id };
+    },
+  );
 }
 
 export async function sendMessageAction(
   formData: FormData,
 ): Promise<ActionResult> {
-  const { userId, orgId } = await requireSession();
   const conversationId = String(formData.get("conversationId") ?? "").trim();
   const body = String(formData.get("body") ?? "");
   const clientMsgId =
     String(formData.get("clientMsgId") ?? "").trim() || undefined;
-  try {
-    await sendMessage(userId, orgId, conversationId, body, { clientMsgId });
-  } catch (error) {
-    return fail(error);
-  }
-  revalidatePath("/obrolan");
-  return { ok: true };
+  return runAction(
+    { scope: "obrolan", revalidate: "/obrolan" },
+    async ({ userId, orgId }) => {
+      await sendMessage(userId, orgId, conversationId, body, { clientMsgId });
+    },
+  );
 }
 
-/**
- * Presign unggah voice note (SPEC #62): validasi audio dulu, lalu reservasi
- * baris drive_files (kuota ikut dihitung drive). folderId null — voice note
- * tampil di Cloud root (follow-up: folder khusus + sembunyikan dari list).
- */
+/** Presign unggah voice note (SPEC #62). */
 export async function presignVoiceNoteAction(
   formData: FormData,
 ): Promise<ActionResult> {
-  const { userId, orgId } = await requireSession();
   const fileName = String(formData.get("fileName") ?? "");
   const mimeType = String(formData.get("mimeType") ?? "");
   const sizeBytes = Number(formData.get("sizeBytes") ?? "0");
-  try {
-    const safeMime = assertVoiceMime(mimeType);
-    assertVoiceSize(sizeBytes);
-    const result = await presignUpload(
-      userId,
-      orgId,
+  return runAction({ scope: "obrolan" }, async ({ userId, orgId }) => {
+    const result = await presignVoiceNote(userId, orgId, {
       fileName,
-      safeMime,
+      mimeType,
       sizeBytes,
-      null,
-    );
+    });
     return {
-      ok: true,
       uploadUrl: result.uploadUrl,
       fileId: result.fileId,
       contentType: result.contentType,
     };
-  } catch (error) {
-    return failVoice(error);
-  }
+  });
 }
 
-/**
- * Kirim voice note: konfirmasi objek R2 (HEAD size ala confirmUpload),
- * lalu sisip pesan + baris chat_voice_notes dalam SATU tx. Idempotensi
- * cermin sendMessage: kunci klien WAJIB; retry kunci-sama menempelkan
- * voice yang hilang (kegagalan parsial) atau no-op sukses.
- */
+/** Kirim voice note lewat service obrolan (idempoten per clientMsgId). */
 export async function sendVoiceNoteAction(
   formData: FormData,
 ): Promise<ActionResult> {
-  const { userId, orgId } = await requireSession();
   const conversationId = String(formData.get("conversationId") ?? "").trim();
   const fileId = String(formData.get("fileId") ?? "").trim();
-  const durationSec = clampVoiceDuration(
-    Number(formData.get("durationSec") ?? "0"),
-  );
+  const durationSec = Number(formData.get("durationSec") ?? "0");
   const clientMsgId = String(formData.get("clientMsgId") ?? "").trim();
-  try {
-    if (!conversationId) throw new VoiceValidationError("Percakapan tak valid.");
-    if (!fileId) throw new VoiceValidationError("Berkas audio tak valid.");
-    if (!clientMsgId || clientMsgId.length > 64) {
-      throw new VoiceValidationError("Kunci idempotensi tidak valid.");
-    }
-    await requireOrgRole(userId, orgId, "member");
-    await requireMember(conversationId, userId);
-
-    // Verifikasi objek + flip confirmed (gagal = DriveError/ConfigError).
-    let file: DriveFile;
-    try {
-      file = await confirmUpload(userId, orgId, fileId);
-    } catch (error) {
-      // The reservation is gone (cleaned up because it expired, or because
-      // the object size differs): the reupload signal makes the client
-      // presign + upload again on the next Kirim. Without this the client
-      // uses a dead fileId on every Kirim. Failing here happens before the
-      // message transaction, so this attempt has stored nothing for its
-      // client key.
-      if (error instanceof NotFoundError || error instanceof DriveError) {
-        return { ok: false, error: error.message, reupload: true };
-      }
-      throw error;
-    }
-    // Lampirkan hanya berkas milik pengirim (cegah comot fileId orang).
-    if (file.uploadedBy !== userId) {
-      throw new VoiceValidationError("Berkas audio tidak valid.");
-    }
-    assertVoiceMime(file.mimeType);
-    assertVoiceSize(file.sizeBytes);
-
-    const body = voiceBodyText(durationSec);
-    const { msg, inserted } = await db.transaction(async (tx) => {
-      await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtext(${`chat-msg:${conversationId}`}))`,
-      );
-      const [fresh] = await tx
-        .insert(chatMessages)
-        .values({ conversationId, orgId, userId, body, clientMsgId })
-        .onConflictDoNothing({
-          target: [chatMessages.conversationId, chatMessages.clientMsgId],
-        })
-        .returning();
-      let msg = fresh;
-      let inserted = true;
-      if (!msg) {
-        // Retry kunci-sama: pemenang harus milik + isi sama (pola service).
-        const [winner] = await tx
-          .select()
-          .from(chatMessages)
-          .where(
-            and(
-              eq(chatMessages.conversationId, conversationId),
-              eq(chatMessages.clientMsgId, clientMsgId),
-            ),
-          )
-          .limit(1);
-        if (!winner || winner.userId !== userId || winner.body !== body) {
-          throw new ChatError("Pesan gagal dikirim, coba lagi.");
-        }
-        msg = winner;
-        inserted = false;
-      }
-      // Tempel voice (no-op bila retry penuh; mismatch bila audio diganti
-      // sambil memakai ulang kunci — kelas error sama dgn teks-edit).
-      const [voice] = await tx
-        .insert(chatVoiceNotes)
-        .values({
-          orgId,
-          messageId: msg.id,
-          fileId: file.id,
-          durationSec,
-          mimeType: file.mimeType,
-          sizeBytes: file.sizeBytes,
-        })
-        .onConflictDoNothing({
-          target: [chatVoiceNotes.messageId],
-        })
-        .returning();
-      if (!voice) {
-        const [existing] = await tx
-          .select({ fileId: chatVoiceNotes.fileId })
-          .from(chatVoiceNotes)
-          .where(eq(chatVoiceNotes.messageId, msg.id))
-          .limit(1);
-        if (!existing || existing.fileId !== file.id) {
-          throw new ChatError("Pesan gagal dikirim, coba lagi.");
-        }
-      } else {
-        await recordAudit(
-          {
-            orgId,
-            userId,
-            action: "chat.message.send",
-            entity: "chat_message",
-            entityId: msg.id,
-            metadata: { conversationId, voice: true },
-          },
-          tx,
-        );
-      }
-      return { msg, inserted };
-    });
-    if (inserted) {
-      void publishChatMessage({
+  return runAction(
+    {
+      scope: "obrolan",
+      revalidate: "/obrolan",
+      onError: (error) =>
+        error instanceof VoiceReuploadError
+          ? { ok: false, error: error.message, reupload: true }
+          : undefined,
+    },
+    async ({ userId, orgId }) => {
+      await sendVoiceNote(userId, orgId, {
         conversationId,
-        orgId,
-        messageId: msg.id,
-        userId,
-        body: msg.body,
-        createdAt: msg.createdAt.toISOString(),
+        fileId,
+        durationSec,
+        clientMsgId,
       });
-    }
-  } catch (error) {
-    return failVoice(error);
-  }
-  revalidatePath("/obrolan");
-  return { ok: true };
-}
-
-function failVoice(error: unknown): ActionResult {
-  if (
-    error instanceof VoiceValidationError ||
-    error instanceof ChatError ||
-    error instanceof DriveError ||
-    error instanceof ConfigError
-  ) {
-    return { ok: false, error: error.message };
-  }
-  console.error("[obrolan] voice note gagal:", error);
-  return { ok: false, error: "Terjadi kesalahan. Coba lagi." };
-}
-
-export async function listMessagesAction(conversationId: string) {
-  const { userId, orgId } = await requireSession();
-  return listMessages(userId, orgId, conversationId);
-}
-
-export async function listMembersAction(conversationId: string) {
-  const { userId, orgId } = await requireSession();
-  return listMembers(userId, orgId, conversationId);
+    },
+  );
 }

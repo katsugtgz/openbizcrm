@@ -1,8 +1,7 @@
 import { Suspense } from "react";
-import { redirect } from "next/navigation";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { getEmployeeByUser } from "@/lib/leave/repo";
+import { jakartaMonthISO, periodFromRaw } from "@/lib/date";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
+import { getEmployeeByUser } from "@/lib/repos/hrm-repo";
 import { PageHeader } from "@/components/page-header";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -20,7 +19,7 @@ async function CalendarSection({
   userId: string;
   month: string;
 }) {
-  const employee = await getEmployeeByUser(userId, orgId);
+  const employee = await getEmployeeByUser(orgId, userId);
   return (
     <MiniCalendar
       orgId={orgId}
@@ -50,16 +49,9 @@ export default async function PresensiPage({
 }: {
   searchParams: Promise<{ m?: string }>;
 }) {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  // WorkOS session IDs -> internal UUIDs, resolved once for the whole page
-  // (userId juga dilempar ke CalendarSection, tidak di-resolve ulang).
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
+  const { userId, orgId } = await requireWorkspaceSession("member");
   const sp = await searchParams;
-  const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(sp.m ?? "")
-    ? sp.m!
-    : new Date().toISOString().slice(0, 7);
+  const month = periodFromRaw(sp.m) ?? jakartaMonthISO(new Date());
 
   return (
     <div className="flex flex-col gap-6">
@@ -78,11 +70,7 @@ export default async function PresensiPage({
           </CardContent>
         </Card>
         <Suspense fallback={<CalendarSkeleton />}>
-          <CalendarSection
-            orgId={ids.orgId}
-            userId={ids.userId}
-            month={month}
-          />
+          <CalendarSection orgId={orgId} userId={userId} month={month} />
         </Suspense>
       </div>
     </div>

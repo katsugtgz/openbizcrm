@@ -16,16 +16,13 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import type { CrmDeal, CrmStage } from "@/lib/repos/crm-repo";
+import type { CrmDeal, CrmStage } from "@/lib/deals/service";
+import { dealStatusMeta, stageOutcome } from "@/lib/deals/labels";
 import { formatIDR, formatIDRTotal } from "@/lib/money";
 import { Badge } from "@/components/ui/badge";
 import { closeDealAction, moveDealAction } from "./actions";
 import { stageJumpCoordinateGetter } from "./stage-jump";
 import { cn } from "cn";
-
-function normStageName(name: string): string {
-  return name.trim().toLowerCase();
-}
 
 const OUTCOME_SURFACE: Record<string, string> = {
   won: "border-status-success-border bg-status-success-bg/55",
@@ -106,7 +103,7 @@ function DealCard({ deal }: { deal: BoardDeal }) {
             variant={deal.status === "won" ? "success" : "destructive"}
             className="h-5 shrink-0 px-1.5 text-[11px]"
           >
-            {deal.status === "won" ? "Menang" : "Kalah"}
+            {dealStatusMeta(deal.status).label}
           </Badge>
         )}
       </div>
@@ -124,13 +121,7 @@ function Column({
   index: number;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: stage.id });
-  const normName = normStageName(stage.name);
-  const outcome =
-    normName === "close won"
-      ? "won"
-      : normName === "close lost"
-        ? "lost"
-        : "open";
+  const outcome = stageOutcome(stage.name);
   const stageTotal = deals.reduce((sum, d) => sum + d.value, 0);
 
   return (
@@ -267,13 +258,8 @@ export function DealBoard({
     const deal = deals.find((d) => d.id === dealId);
     if (!deal || deal.stageId === stageId) return;
     const target = stages.find((s) => s.id === stageId);
-    const targetName = target ? normStageName(target.name) : "";
-    const closeOutcome =
-      targetName === "close won"
-        ? ("won" as const)
-        : targetName === "close lost"
-          ? ("lost" as const)
-          : null;
+    const outcome = target ? stageOutcome(target.name) : "open";
+    const closeOutcome = outcome === "open" ? null : outcome;
     startTransition(async () => {
       try {
         const result = closeOutcome

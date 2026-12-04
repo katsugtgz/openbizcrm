@@ -1,6 +1,6 @@
 /**
- * Mesin cocok auto-reply WhatsApp — MURNI (tanpa DB/IO), pasangan dari
- * session-state.ts. CRUD + evaluasi DB ada di ./auto-reply.ts.
+ * Mesin cocok auto-reply WhatsApp — MURNI (tanpa DB/IO). CRUD + evaluasi DB
+ * ada di ./auto-reply.ts.
  *
  * Aturan evaluasi (findAutoReplyMatch): hanya aturan aktif, diurutkan
  * priority menaik (stabil), cocok pertama menang, kembalikan reply-nya.
@@ -22,6 +22,8 @@ export const MAX_AUTO_REPLY_RULES = 100;
  * if some rule needs it.
  */
 export const MAX_REGEX_INPUT_LENGTH = 500;
+/** Batas entri cache NFA regex (LRU) agar memori tetap terbatas. */
+export const MAX_REGEX_CACHE_SIZE = 256;
 
 export interface AutoReplyRuleLike {
   keyword: string;
@@ -633,6 +635,7 @@ function buildRegexMatcher(pattern: string): (text: string) => boolean {
 
   return (text: string): boolean => {
     cur.fill(0);
+    stack.length = 0;
     mark(cur, start);
     for (let p = 0; ; p++) {
       // Epsilon closure: marked states spread through eps and through
@@ -683,20 +686,36 @@ function buildRegexMatcher(pattern: string): (text: string) => boolean {
   };
 }
 
+const REGEX_CACHE = new Map<string, ((text: string) => boolean) | null>();
+
 /**
  * Linear-time tester for the pattern, or null when the pattern is unsafe or
- * unsupported (never throws). The match path uses this, not the native
- * engine: old DB rows that fail validation still never match.
+ * unsupported (never throws), backed by a bounded LRU cache. The match path
+ * uses this, not the native engine: old DB rows that fail validation still
+ * never match.
  */
-function compileRegexMatcher(
+export function compileRegexMatcher(
   pattern: string,
 ): ((text: string) => boolean) | null {
-  try {
-    return buildRegexMatcher(pattern);
-  } catch (e) {
-    if (e instanceof UnsafeRegexError) return null;
-    throw e;
+  if (REGEX_CACHE.has(pattern)) {
+    const cached = REGEX_CACHE.get(pattern)!;
+    REGEX_CACHE.delete(pattern);
+    REGEX_CACHE.set(pattern, cached);
+    return cached;
   }
+  let matcher: ((text: string) => boolean) | null;
+  try {
+    matcher = buildRegexMatcher(pattern);
+  } catch (e) {
+    if (e instanceof UnsafeRegexError) matcher = null;
+    else throw e;
+  }
+  if (REGEX_CACHE.size >= MAX_REGEX_CACHE_SIZE) {
+    const oldest = REGEX_CACHE.keys().next().value;
+    if (oldest !== undefined) REGEX_CACHE.delete(oldest);
+  }
+  REGEX_CACHE.set(pattern, matcher);
+  return matcher;
 }
 
 /**

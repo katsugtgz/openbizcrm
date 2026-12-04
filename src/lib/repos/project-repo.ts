@@ -1,9 +1,11 @@
 import { and, asc, count, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { projects, tasks } from "@/db/schema";
-import { NotFoundError, OrgScopeError, requireOrgRole } from "@/lib/org-scope";
+import { projects } from "@/db/schema";
+import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
+import { nextDocNumber } from "@/lib/doc-number";
 import { requireOrgCompany } from "@/lib/repos/crm-repo";
 import { recordAudit } from "@/lib/repos/audit-repo";
+import { ValidationError } from "@/lib/safe-redirect-error";
 
 export type Project = typeof projects.$inferSelect;
 
@@ -32,12 +34,22 @@ export async function requireProject(
   return project;
 }
 
-export async function listProjects(orgId: string): Promise<Project[]> {
+export const PROJECT_LIST_DEFAULT_LIMIT = 500;
+
+export async function listProjects(
+  orgId: string,
+  limit = PROJECT_LIST_DEFAULT_LIMIT,
+): Promise<Project[]> {
+  const raw = Number.isFinite(limit)
+    ? Math.trunc(limit)
+    : PROJECT_LIST_DEFAULT_LIMIT;
+  const safeLimit = Math.min(Math.max(raw, 1), 5000);
   return db
     .select()
     .from(projects)
     .where(eq(projects.orgId, orgId))
-    .orderBy(asc(projects.code));
+    .orderBy(asc(projects.code))
+    .limit(safeLimit);
 }
 
 /** Number of "active" projects in the org; aggregate query, no rows loaded. */
@@ -72,25 +84,6 @@ export async function getProject(
   }
 }
 
-/**
- * Auto-gen code "PRJ-001" per org: max numeric suffix + 1, dibaca lewat
- * client transaksi sehingga konsisten dengan insert di tx yang sama.
- */
-async function nextProjectCode(
-  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
-  orgId: string,
-): Promise<string> {
-  const [row] = await tx
-    .select({
-      maxSeq: sql<number>`coalesce(max((regexp_replace(${projects.code}, '^PRJ-', ''))::int), 0)`,
-    })
-    .from(projects)
-    .where(
-      and(eq(projects.orgId, orgId), sql`${projects.code} ~ '^PRJ-[0-9]+$'`),
-    );
-  return `PRJ-${String((row?.maxSeq ?? 0) + 1).padStart(3, "0")}`;
-}
-
 export async function createProject(
   userId: string,
   orgId: string,
@@ -98,7 +91,7 @@ export async function createProject(
 ): Promise<Project> {
   await requireOrgRole(userId, orgId, "admin");
   if (!input.name.trim()) {
-    throw new OrgScopeError("INSUFFICIENT_ROLE", "Nama proyek wajib diisi.");
+    throw new ValidationError("Nama proyek wajib diisi.");
   }
   if (input.clientCompanyId) {
     await requireOrgCompany(orgId, input.clientCompanyId);
@@ -110,7 +103,7 @@ export async function createProject(
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtext('openbizcrm-project-code:' || ${orgId}))`,
     );
-    const code = await nextProjectCode(tx, orgId);
+    const code = await nextDocNumber(tx, orgId, "projects", "PRJ");
     const [r] = await tx
       .insert(projects)
       .values({
@@ -180,18 +173,4 @@ export async function deleteProject(
     entity: "project",
     entityId: projectId,
   });
-}
-
-/** Proyek + jumlah task per status (badge kanban ringan). */
-export async function getProjectTaskCounts(
-  orgId: string,
-  projectId: string,
-): Promise<Record<string, number>> {
-  await requireProject(orgId, projectId);
-  const rows = await db
-    .select({ status: tasks.status, n: count() })
-    .from(tasks)
-    .where(and(eq(tasks.orgId, orgId), eq(tasks.projectId, projectId)))
-    .groupBy(tasks.status);
-  return Object.fromEntries(rows.map((r) => [r.status, Number(r.n)]));
 }

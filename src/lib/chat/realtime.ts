@@ -10,17 +10,46 @@
  * itu (membership di-enforce saat penerbitan token, bukan filter klien).
  */
 
+export interface ChatRealtimeChannel {
+  publish(name: string, data: unknown): Promise<unknown>;
+}
+
+export interface ChatRealtimeClient {
+  channels: {
+    get(name: string): ChatRealtimeChannel;
+  };
+}
+
+export type RealtimeClientFactory = (
+  apiKey: string,
+) => Promise<ChatRealtimeClient>;
+
+const defaultClientFactory: RealtimeClientFactory = async (apiKey) => {
+  const Ably = (await import("ably")).default;
+  return new Ably.Rest(apiKey);
+};
+
 let warned = false;
+let cachedApiKey: string | undefined;
 
 /**
- * Satu REST client per proses — cache PROMISE-nya (bukan hasil): dua publish
- * konkuren pertama berbagi satu init. Tanpa ini dua Rest client dibuat dan
- * satu bocor; tanpa cache sama sekali tiap pesan membuat client baru.
+ * Satu REST client per API key — cache PROMISE-nya (bukan hasil): dua publish
+ * konkuren pertama berbagi satu init. Jika ABLY_API_KEY kosong atau berubah,
+ * cache lama tidak bocor ke panggilan berikutnya.
  */
-let clientPromise: Promise<import("ably").Rest | null> | undefined;
+let clientPromise: Promise<ChatRealtimeClient> | undefined;
+let clientFactory: RealtimeClientFactory = defaultClientFactory;
 
 /** Batas tunggu satu publish Ably — outage tidak boleh menumpuk promise. */
 export const PUBLISH_TIMEOUT_MS = 10_000;
+
+/** Reset singleton & opsional pasang adapter/factory kustom (untuk pengujian). */
+export function resetRealtimeClient(factory?: RealtimeClientFactory): void {
+  clientPromise = undefined;
+  cachedApiKey = undefined;
+  warned = false;
+  clientFactory = factory ?? defaultClientFactory;
+}
 
 async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -48,7 +77,7 @@ export interface ChatRealtimeEvent {
   createdAt: string;
 }
 
-async function initClient(): Promise<import("ably").Rest | null> {
+async function getClient(): Promise<ChatRealtimeClient | null> {
   const key = process.env.ABLY_API_KEY;
   if (!key) {
     if (!warned) {
@@ -59,14 +88,11 @@ async function initClient(): Promise<import("ably").Rest | null> {
     }
     return null;
   }
-  const Ably = (await import("ably")).default;
-  return new Ably.Rest(key);
-}
-
-async function getClient(): Promise<import("ably").Rest | null> {
-  if (!clientPromise) {
-    clientPromise = initClient().catch((e) => {
+  if (!clientPromise || cachedApiKey !== key) {
+    cachedApiKey = key;
+    clientPromise = clientFactory(key).catch((e) => {
       clientPromise = undefined; // gagal init boleh dicoba lagi
+      cachedApiKey = undefined;
       throw e;
     });
   }

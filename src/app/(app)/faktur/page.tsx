@@ -1,14 +1,11 @@
 import { Suspense } from "react";
 import Link from "next/link";
-import { redirect } from "next/navigation";
 import { CheckCircle2, Clock3, Receipt } from "lucide-react";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
+import { jakartaDateISO } from "@/lib/date";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { invoiceStatusMeta } from "@/lib/invoicing/labels";
 import { getInvoiceStats, listInvoices } from "@/lib/invoicing/service";
 import { listCompanies } from "@/lib/repos/crm-repo";
-import { jakartaDateISO } from "@/lib/attendance/rules";
 import { formatIDR, formatIDRTotal } from "@/lib/money";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
@@ -34,14 +31,7 @@ import { NewInvoiceDialog } from "./new-invoice-dialog";
 
 export const metadata = { title: "Faktur" };
 
-async function InvoiceTable({
-  orgId,
-  userId,
-}: {
-  orgId: string;
-  userId: string;
-}) {
-  await requireOrgRole(userId, orgId, "member");
+async function InvoiceTable({ orgId }: { orgId: string }) {
   const [invoices, companies, stats] = await Promise.all([
     listInvoices(orgId),
     listCompanies(orgId),
@@ -182,11 +172,7 @@ function TableSkeleton() {
 export const instant = false;
 
 export default async function FakturPage() {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids!;
+  const { orgId } = await requireWorkspaceSession("member");
 
   return (
     <div className="flex flex-col gap-6">
@@ -196,25 +182,18 @@ export default async function FakturPage() {
         description="Invoice penjualan dengan posting jurnal piutang usaha (AR) otomatis."
         actions={
           <Suspense fallback={null}>
-            <NewInvoiceGate orgId={orgId} userId={userId} />
+            <NewInvoiceGate orgId={orgId} />
           </Suspense>
         }
       />
       <Suspense fallback={<TableSkeleton />}>
-        <InvoiceTable orgId={orgId} userId={userId} />
+        <InvoiceTable orgId={orgId} />
       </Suspense>
     </div>
   );
 }
 
-async function NewInvoiceGate({
-  orgId,
-  userId,
-}: {
-  orgId: string;
-  userId: string;
-}) {
-  await requireOrgRole(userId, orgId, "member");
+async function NewInvoiceGate({ orgId }: { orgId: string }) {
   const companies = await listCompanies(orgId);
   const today = jakartaDateISO(new Date());
   return (

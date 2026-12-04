@@ -1,6 +1,7 @@
 import Link from "next/link";
-import { monthDays, shiftMonth } from "@/lib/calendar";
-import { listAttendances } from "@/lib/repos/hrm-repo";
+import { monthDays } from "@/lib/calendar";
+import { jakartaDateISO, shiftMonth } from "@/lib/date";
+import { listAttendances } from "@/lib/attendance/service";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -42,7 +43,7 @@ export async function MiniCalendar({
   const byDate = new Map(attendances.map((a) => [a.date, a]));
 
   const days = monthDays(y, m);
-  const todayISO = new Date().toISOString().slice(0, 10);
+  const todayISO = jakartaDateISO(new Date());
   const prev = shiftMonth(month, -1);
   const next = shiftMonth(month, 1);
 

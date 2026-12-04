@@ -1,16 +1,39 @@
 import { describe, it, expect } from "vitest";
+import { ValidationError } from "@/lib/safe-redirect-error";
 import {
   VOICE_MAX_BYTES,
   VOICE_MAX_DURATION_SEC,
   VOICE_MIN_DURATION_SEC,
-  VoiceValidationError,
-  assertVoiceMime,
-  assertVoiceSize,
   clampVoiceDuration,
   formatVoiceDuration,
+  newClientMsgId,
+  newVoiceClientMsgId,
   voiceBodyText,
   voiceFileExtension,
 } from "./voice-format";
+import {
+  VoiceValidationError,
+  assertVoiceMime,
+  assertVoiceSize,
+} from "./voice-validation";
+
+describe("VoiceValidationError", () => {
+  it("extends ValidationError", () => {
+    const err = new VoiceValidationError("Format audio tidak didukung.");
+    expect(err).toBeInstanceOf(ValidationError);
+    expect(err.name).toBe("VoiceValidationError");
+  });
+});
+
+describe("newClientMsgId", () => {
+  it("generates unique non-empty client message keys", () => {
+    const a = newClientMsgId();
+    const b = newVoiceClientMsgId();
+    expect(a.length).toBeGreaterThan(0);
+    expect(b.length).toBeGreaterThan(0);
+    expect(a).not.toBe(b);
+  });
+});
 
 describe("formatVoiceDuration", () => {
   it("formats M:SS with zero-padded seconds", () => {

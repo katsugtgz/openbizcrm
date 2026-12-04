@@ -1,15 +1,11 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { redirect } from "next/navigation";
 import { ArrowRight, Wallet } from "lucide-react";
-import { desc, eq } from "drizzle-orm";
-import { db } from "@/db";
-import { payrollRuns } from "@/db/schema";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
+import { MONTHS } from "@/lib/date";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
+import { listPayrollRuns } from "@/lib/payroll/service";
 import { RunPayrollDialog } from "./run-dialog";
-import { PayrollToasts } from "./toasts";
+import { SearchParamToasts } from "@/components/search-param-toasts";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
@@ -33,27 +29,14 @@ import {
 
 export const metadata = { title: "Penggajian" };
 
-const MONTHS = [
-  "Januari",
-  "Februari",
-  "Maret",
-  "April",
-  "Mei",
-  "Juni",
-  "Juli",
-  "Agustus",
-  "September",
-  "Oktober",
-  "November",
-  "Desember",
-];
-
-async function RunsTable({ orgId }: { orgId: string }) {
-  const runs = await db
-    .select()
-    .from(payrollRuns)
-    .where(eq(payrollRuns.orgId, orgId))
-    .orderBy(desc(payrollRuns.year), desc(payrollRuns.month));
+async function RunsTable({
+  userId,
+  orgId,
+}: {
+  userId: string;
+  orgId: string;
+}) {
+  const runs = await listPayrollRuns(userId, orgId);
 
   return (
     <Card>
@@ -133,13 +116,10 @@ export default async function PenggajianPage({
 }: {
   searchParams: Promise<{ ok?: string; error?: string }>;
 }) {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids;
-  await requireOrgRole(userId, orgId, "member");
-  const sp = await searchParams;
+  const [sp, { userId, orgId }] = await Promise.all([
+    searchParams,
+    requireWorkspaceSession("member"),
+  ]);
   // Stempel waktu default untuk dialog payroll dihitung server lalu dikirim
   // sebagai angka — klien tidak memanggil new Date() saat render.
   const now = new Date().getTime();
@@ -154,10 +134,10 @@ export default async function PenggajianPage({
       />
 
       <Suspense fallback={<RunsSkeleton />}>
-        <RunsTable orgId={orgId} />
+        <RunsTable userId={userId} orgId={orgId} />
       </Suspense>
 
-      <PayrollToasts ok={sp.ok} error={sp.error} />
+      <SearchParamToasts ok={sp.ok} error={sp.error} />
     </div>
   );
 }

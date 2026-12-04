@@ -1,14 +1,15 @@
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { redirect } from "next/navigation";
 import { CalendarCheck, CalendarClock, CalendarOff } from "lucide-react";
+import { jakartaDateISO } from "@/lib/date";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import {
+  computeDuration,
+  getEmployeeLeaveBalance,
   listLeaveRequests,
-  listBalances,
-  getEmployeeByUser,
-} from "@/lib/leave/repo";
+  type LeaveBalanceSummary,
+} from "@/lib/leave/service";
+import { getEmployeeByUser } from "@/lib/repos/hrm-repo";
 import { submitLeaveAction, actLeaveAction } from "./actions";
-import { LeaveToasts } from "./toasts";
+import { SearchParamToasts } from "@/components/search-param-toasts";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
@@ -49,22 +50,19 @@ const STATUS_LABEL: Record<string, string> = {
   rejected: "Ditolak",
 };
 
-type Balances = Awaited<ReturnType<typeof listBalances>>;
-
 function BalanceCard({
   kind,
-  balances,
+  balance,
   year,
 }: {
   kind: "cuti" | "izin";
-  balances: Balances;
+  balance: LeaveBalanceSummary | null;
   year: number;
 }) {
-  const bal = balances[0];
-  const remaining = bal
+  const remaining = balance
     ? kind === "cuti"
-      ? bal.cutiRemaining
-      : bal.izinRemaining
+      ? balance.cutiRemaining
+      : balance.izinRemaining
     : null;
   return (
     <StatCard
@@ -84,17 +82,21 @@ async function LeaveSection({
   userId: string;
   orgId: string;
 }) {
-  const year = new Date().getFullYear();
-  const requests = await listLeaveRequests(userId, orgId);
-  // react-doctor-disable-next-line react-doctor/server-sequential-independent-await -- listLeaveRequests memuat cek keanggotaan (requireOrgRole): baca berikutnya menunggu gerbang itu
-  const employee = await getEmployeeByUser(userId, orgId);
-  const balances = employee ? await listBalances(userId, orgId, year) : [];
+  const year = Number(jakartaDateISO(new Date()).slice(0, 4));
+  const [requests, employee] = await Promise.all([
+    listLeaveRequests(userId, orgId),
+    getEmployeeByUser(orgId, userId),
+  ]);
+  // react-doctor-disable-next-line react-doctor/server-sequential-independent-await -- getEmployeeLeaveBalance butuh employee.id dari getEmployeeByUser
+  const balance = employee
+    ? await getEmployeeLeaveBalance(userId, orgId, employee.id, year)
+    : null;
 
   return (
     <>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <BalanceCard kind="cuti" balances={balances} year={year} />
-        <BalanceCard kind="izin" balances={balances} year={year} />
+        <BalanceCard kind="cuti" balance={balance} year={year} />
+        <BalanceCard kind="izin" balance={balance} year={year} />
       </div>
 
       <Card>
@@ -160,10 +162,7 @@ async function LeaveSection({
                       {r.startDate} s/d {r.endDate}
                     </TableCell>
                     <TableCell className="tabular-nums">
-                      {Math.round(
-                        (Date.parse(r.endDate) - Date.parse(r.startDate)) /
-                          86_400_000,
-                      ) + 1}
+                      {computeDuration(r.startDate, r.endDate)}
                     </TableCell>
                     <TableCell>
                       <Badge
@@ -254,13 +253,10 @@ export default async function CutiPage({
 }: {
   searchParams: Promise<{ ok?: string; error?: string }>;
 }) {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  // WorkOS session IDs -> internal UUIDs (cubic P1 cuti-page:102).
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids;
-  const sp = await searchParams;
+  const [sp, { userId, orgId }] = await Promise.all([
+    searchParams,
+    requireWorkspaceSession("member"),
+  ]);
 
   return (
     <div className="flex flex-col gap-6">
@@ -273,7 +269,7 @@ export default async function CutiPage({
         <LeaveSection userId={userId} orgId={orgId} />
       </Suspense>
       {/* hasil server action via searchParams -> toast klien */}
-      <LeaveToasts ok={sp.ok} error={sp.error} />
+      <SearchParamToasts ok={sp.ok} error={sp.error} />
     </div>
   );
 }

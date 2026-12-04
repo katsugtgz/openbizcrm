@@ -1,13 +1,9 @@
-import { redirect } from "next/navigation";
 import { GraduationCap } from "lucide-react";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import {
   listCompletions,
-  listCourses,
-  listMaterials,
-} from "@/lib/review/service";
+  listCoursesWithMaterials,
+} from "@/lib/lms/service";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
 import { CourseCard } from "@/components/lms/course-card";
@@ -20,25 +16,12 @@ export const metadata = { title: "Pelatihan" };
 export const instant = false;
 
 export default async function PelatihanPage() {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/");
-  await requireOrgRole(ids.userId, ids.orgId, "member");
+  const { userId, orgId } = await requireWorkspaceSession("member");
   const [courses, completions] = await Promise.all([
-    listCourses(ids.orgId),
-    listCompletions(ids.orgId, ids.userId),
+    listCoursesWithMaterials(orgId),
+    listCompletions(orgId, userId),
   ]);
   const doneIds = new Set(completions.map((c) => c.courseId));
-  // Materi per kursus (cubic pelatihan/page.tsx:53): tanpa ini materi yang
-  // dibuat saat pembuatan kursus tidak pernah terlihat pembelajar.
-  const materialsByCourse = new Map(
-    await Promise.all(
-      courses.map(
-        async (c) => [c.id, await listMaterials(ids.orgId, c.id)] as const,
-      ),
-    ),
-  );
 
   return (
     <div className="flex flex-col gap-6">
@@ -66,7 +49,7 @@ export default async function PelatihanPage() {
               <CourseCard
                 key={c.id}
                 course={c}
-                materials={materialsByCourse.get(c.id) ?? []}
+                materials={c.materials}
                 done={done}
                 actions={
                   <div className="flex flex-wrap items-center gap-2 pt-1">

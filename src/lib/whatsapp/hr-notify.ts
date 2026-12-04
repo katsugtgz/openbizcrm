@@ -18,13 +18,13 @@ import {
   whatsappSessions,
   type PenaltySeverity,
 } from "@/db/schema";
+import { PENALTY_SEVERITY_LABEL } from "@/lib/penalty/validate";
 import {
+  enqueueWhatsappBatch,
+  enqueueWhatsappMessage,
   isValidPhone,
   normalizePhone,
-  notifyLateAttendance,
-  notifyPayslipReady,
-  notifyPenaltyIssued,
-} from "./notify";
+} from "./service";
 
 export type WaNotifySkipReason =
   | "org_disabled"
@@ -34,7 +34,8 @@ export type WaNotifySkipReason =
   | "session_disconnected";
 
 export type WaNotifyDecision =
-  { send: true; phone: string } | { send: false; reason: WaNotifySkipReason };
+  | { send: true; phone: string }
+  | { send: false; reason: WaNotifySkipReason };
 
 /** Keputusan kirim satu notifikasi — murni, tanpa DB. */
 export function shouldSendWaNotify(input: {
@@ -90,6 +91,51 @@ const MONTH_LABELS = [
   "November",
   "Desember",
 ];
+
+/** Bangun isi pesan notifikasi HR dari event — MURNI. */
+export function formatHrNotifyMessage(
+  event: HrNotifyEvent,
+  employeeName: string,
+  companyName?: string | null,
+): string {
+  const name = employeeName.trim();
+  if (!name) {
+    throw new Error("Nama karyawan wajib diisi.");
+  }
+  const company = companyName?.trim();
+  const header = company ? `*${company}*\n` : "";
+  switch (event.kind) {
+    case "attendance_late": {
+      const date = event.date.trim();
+      if (!date) {
+        throw new Error("Nama karyawan dan tanggal presensi wajib diisi.");
+      }
+      return `${header}Halo ${name}, presensi masuk Anda tanggal ${date} tercatat terlambat.`;
+    }
+    case "payroll_posted": {
+      const monthLabel = MONTH_LABELS[event.month - 1];
+      if (!monthLabel) {
+        throw new Error("Bulan periode slip gaji tidak valid.");
+      }
+      return (
+        `${header}Halo ${name}, slip gaji periode ` +
+        `${monthLabel} ${event.year} sudah tersedia. Silakan cek aplikasi untuk detailnya.`
+      );
+    }
+    case "penalty_issued": {
+      const reason = event.reason.trim();
+      if (!reason) {
+        throw new Error("Nama karyawan dan alasan pelanggaran wajib diisi.");
+      }
+      return (
+        `${header}Halo ${name}, ada catatan pelanggaran baru untuk Anda.\n` +
+        `Tingkat: ${PENALTY_SEVERITY_LABEL[event.severity]}\n` +
+        `Poin: ${event.points}\n` +
+        `Alasan: ${reason}`
+      );
+    }
+  }
+}
 
 /** Fakta satu org yang dipakai semua event dalam sebuah batch. */
 interface OrgContext {
@@ -150,14 +196,21 @@ async function loadEmployees(
     .where(and(inArray(employees.id, employeeIds), eq(employees.orgId, orgId)));
 }
 
-async function sendOne(
-  userId: string,
-  orgId: string,
+type PreparedEvent =
+  | {
+      ok: true;
+      phone: string;
+      message: string;
+      kind: HrNotifyEvent["kind"];
+    }
+  | { ok: false; reason: WaNotifySkipReason };
+
+function prepareEvent(
   ctx: OrgContext,
   event: HrNotifyEvent,
   employee: NotifyEmployee | undefined,
-): Promise<WaNotifyResult> {
-  if (!employee) return { enqueued: false, reason: "missing_phone" };
+): PreparedEvent {
+  if (!employee) return { ok: false, reason: "missing_phone" };
 
   const decision = shouldSendWaNotify({
     orgEnabled: ctx.orgEnabled,
@@ -165,42 +218,14 @@ async function sendOne(
     phone: employee.phone,
     sessionConnected: ctx.sessionConnected,
   });
-  if (!decision.send) return { enqueued: false, reason: decision.reason };
+  if (!decision.send) return { ok: false, reason: decision.reason };
 
-  const target = {
+  return {
+    ok: true,
     phone: decision.phone,
-    employeeName: employee.name,
-    companyName: ctx.companyName ?? undefined,
+    message: formatHrNotifyMessage(event, employee.name, ctx.companyName),
+    kind: event.kind,
   };
-  switch (event.kind) {
-    case "attendance_late":
-      return toResult(
-        await notifyLateAttendance(userId, orgId, {
-          ...target,
-          date: event.date,
-        }),
-      );
-    case "payroll_posted":
-      return toResult(
-        await notifyPayslipReady(userId, orgId, {
-          ...target,
-          periodLabel: `${MONTH_LABELS[event.month - 1]} ${event.year}`,
-        }),
-      );
-    case "penalty_issued":
-      return toResult(
-        await notifyPenaltyIssued(userId, orgId, {
-          ...target,
-          severity: event.severity,
-          points: event.points,
-          reason: event.reason,
-        }),
-      );
-  }
-}
-
-function toResult(row: { id: string }): WaNotifyResult {
-  return { enqueued: true, outboxId: row.id };
 }
 
 /**
@@ -216,38 +241,74 @@ export async function sendWaNotify(
     loadContext(orgId),
     loadEmployees(orgId, [event.employeeId]),
   ]);
-  return sendOne(userId, orgId, ctx, event, employee);
+  const prepared = prepareEvent(ctx, event, employee);
+  if (!prepared.ok) return { enqueued: false, reason: prepared.reason };
+
+  const row = await enqueueWhatsappMessage(userId, orgId, {
+    phone: prepared.phone,
+    message: prepared.message,
+  });
+  return { enqueued: true, outboxId: row.id };
 }
 
 /**
  * Beberapa event satu org (mis. seluruh payroll): org, sesi, dan seluruh
- * karyawan dibaca sekali (bersamaan). Pengantrean berurutan, bukan paralel
- * — outbox dikuras FIFO menurut createdAt, jadi paralel mengacak urutan
- * kirim. Hasil sejajar dengan events.
- *
- * ponytail: event yang melempar menghentikan sisa batch (pemanggil hanya
- * mencatat warning). Isolasi per-event saat satu baris karyawan bermasalah
- * pernah terbukti memotong notifikasi karyawan lain.
+ * karyawan dibaca sekali (bersamaan). Item yang layak masuk SATU transaksi
+ * enqueueWhatsappBatch (1 role check, 1 advisory lock, 1 multi-row INSERT,
+ * 1 audit) dalam urutan events. Hasil sejajar dengan events.
  */
 export async function sendWaNotifyBatch(
   userId: string,
   orgId: string,
   events: HrNotifyEvent[],
 ): Promise<WaNotifyResult[]> {
+  if (events.length === 0) return [];
   const [ctx, staff] = await Promise.all([
     loadContext(orgId),
-    loadEmployees(
-      orgId,
-      events.map((event) => event.employeeId),
-    ),
+    loadEmployees(orgId, [
+      ...new Set(events.map((event) => event.employeeId)),
+    ]),
   ]);
   const byId = new Map(staff.map((employee) => [employee.id, employee]));
-  const results: WaNotifyResult[] = [];
-  for (const event of events) {
-    results.push(
-      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- notifikasi masuk antrean WA satu per satu (FIFO); hasil mengikuti urutan event
-      await sendOne(userId, orgId, ctx, event, byId.get(event.employeeId)),
-    );
+  const results = new Array<WaNotifyResult>(events.length);
+  const pending: Array<{
+    index: number;
+    phone: string;
+    message: string;
+    kind: HrNotifyEvent["kind"];
+  }> = [];
+
+  for (const [index, event] of events.entries()) {
+    const prepared = prepareEvent(ctx, event, byId.get(event.employeeId));
+    if (!prepared.ok) {
+      results[index] = { enqueued: false, reason: prepared.reason };
+    } else {
+      pending.push({
+        index,
+        phone: prepared.phone,
+        message: prepared.message,
+        kind: prepared.kind,
+      });
+    }
   }
+
+  if (pending.length === 0) return results;
+
+  const rows = await enqueueWhatsappBatch(
+    userId,
+    orgId,
+    pending.map(({ phone, message }) => ({ phone, message })),
+    {
+      action: "whatsapp.hr_notify.batch",
+      metadata: {
+        enqueued: pending.length,
+        skipped: events.length - pending.length,
+        kinds: [...new Set(pending.map((p) => p.kind))],
+      },
+    },
+  );
+  rows.forEach((row, i) => {
+    results[pending[i]!.index] = { enqueued: true, outboxId: row.id };
+  });
   return results;
 }

@@ -83,6 +83,7 @@ describe("resolveSessionIds", () => {
       expect(resolved!.orgId).toMatch(
         /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
       );
+      expect(resolved!.role).toBe("owner");
     },
   );
 
@@ -187,6 +188,7 @@ describe("resolveSessionIds integration (seeded DB)", () => {
         expect(dbOrg.slug).toBe(workosOrgId);
         expect(first!.userId).toBe(dbUser.id);
         expect(first!.orgId).toBe(dbOrg.id);
+        expect(first!.role).toBe("member");
         const [membership] = await db
           .select()
           .from(orgMemberships)
@@ -282,7 +284,11 @@ describe("resolveSessionIds integration (seeded DB)", () => {
           .where(eq(organizations.workosOrgId, workosOrgId))
           .limit(1);
         createdOrgIds.push(dbOrg.id);
-        expect(withOrg).toEqual({ userId: dbUser.id, orgId: dbOrg.id });
+        expect(withOrg).toEqual({
+          userId: dbUser.id,
+          orgId: dbOrg.id,
+          role: "member",
+        });
         const [after] = await db
           .select()
           .from(users)
@@ -361,6 +367,7 @@ describe("resolveSessionIds integration (seeded DB)", () => {
           organizationId: collideSlug,
         });
         expect(resolved).not.toBeNull();
+        expect(resolved!.role).toBe("member");
         const [dbUser] = await db
           .select()
           .from(users)
@@ -374,7 +381,11 @@ describe("resolveSessionIds integration (seeded DB)", () => {
         // Slug unik: bukan slug penabrak, tetap turun dari WorkOS org id.
         expect(dbOrg.slug).not.toBe(collideSlug);
         expect(dbOrg.slug.startsWith(`${collideSlug}-`)).toBe(true);
-        expect(resolved).toEqual({ userId: dbUser.id, orgId: dbOrg.id });
+        expect(resolved).toEqual({
+          userId: dbUser.id,
+          orgId: dbOrg.id,
+          role: "member",
+        });
         expect(dbUser.needsOrg).toBe(false);
         expect(dbUser.currentOrgId).toBe(dbOrg.id);
         const [membership] = await db
@@ -436,6 +447,7 @@ describe("resolveSessionIds integration (seeded DB)", () => {
           organizationId: "org_contoh-sejahtera",
         });
         expect(resolved).not.toBeNull();
+        expect(resolved!.role).toBe("member");
         const [membership] = await db
           .select()
           .from(orgMemberships)

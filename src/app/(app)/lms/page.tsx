@@ -1,14 +1,10 @@
 import Link from "next/link";
-import { redirect } from "next/navigation";
 import { BookOpen } from "lucide-react";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import {
   listCompletions,
-  listCourses,
-  listMaterials,
-} from "@/lib/review/service";
+  listCoursesWithMaterials,
+} from "@/lib/lms/service";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
 import { CourseCard } from "@/components/lms/course-card";
@@ -22,24 +18,12 @@ export const metadata = { title: "LMS" };
 export const instant = false;
 
 export default async function LmsPage() {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  await requireOrgRole(ids.userId, ids.orgId, "member");
+  const { userId, orgId } = await requireWorkspaceSession("member");
   const [courses, completions] = await Promise.all([
-    listCourses(ids.orgId),
-    listCompletions(ids.orgId, ids.userId),
+    listCoursesWithMaterials(orgId),
+    listCompletions(orgId, userId),
   ]);
   const doneIds = new Set(completions.map((c) => c.courseId));
-  // Materi per kursus (cubic lms/page.tsx:5): konten kursus terlihat pembelajar.
-  const materialsByCourse = new Map(
-    await Promise.all(
-      courses.map(
-        async (c) => [c.id, await listMaterials(ids.orgId, c.id)] as const,
-      ),
-    ),
-  );
 
   return (
     <div className="flex flex-col gap-6">
@@ -76,7 +60,7 @@ export default async function LmsPage() {
               <CourseCard
                 key={c.id}
                 course={c}
-                materials={materialsByCourse.get(c.id) ?? []}
+                materials={c.materials}
                 done={done}
                 actions={!done && <CompleteCourseButton courseId={c.id} />}
               />

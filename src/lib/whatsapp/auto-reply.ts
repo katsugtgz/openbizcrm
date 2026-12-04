@@ -1,10 +1,10 @@
 /**
  * CRUD aturan auto-reply WhatsApp per org (story 82) + evaluasi pesan masuk.
  *
- * Pola sama dengan ./service.ts: org-guard, advisory lock `wa:{orgId}` per
- * tx, audit. Peran: CRUD = admin (permukaan konfigurasi); evaluasi pesan
- * masuk = system-level (dipanggil proses socket tanpa user, seperti
- * listQueuedOutbox/claimOutbox).
+ * Pola sama dengan ./service.ts: org-guard, advisory lock `wa-rules:{orgId}`
+ * per tx (terisolasi dari outbox `wa:{orgId}`), audit. Peran: CRUD = admin
+ * (permukaan konfigurasi); evaluasi pesan masuk = system-level (dipanggil
+ * proses socket tanpa user, seperti listQueuedOutbox/claimOutbox).
  *
  * CATATAN SKEMA: tabel whatsapp_auto_reply_rules kini di src/db/schema.ts
  * (migrasi drizzle 0034). Mesin cocok murni di ./match.ts.
@@ -34,6 +34,14 @@ export interface AutoReplyInput {
   reply: string;
   priority?: number;
   isActive?: boolean;
+}
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function lockOrgRules(tx: Tx, orgId: string): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtext(${`wa-rules:${orgId}`}))`,
+  );
 }
 
 function toLike(row: WhatsappAutoReplyRule): AutoReplyRuleLike {
@@ -72,9 +80,7 @@ export async function createAutoReplyRule(
   const invalid = validateAutoReplyInput(input);
   if (invalid) throw new Error(invalid);
   return db.transaction(async (tx) => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`wa:${orgId}`}))`,
-    );
+    await lockOrgRules(tx, orgId);
     const [{ n }] = await tx
       .select({ n: count() })
       .from(whatsappAutoReplyRules)
@@ -119,9 +125,7 @@ export async function updateAutoReplyRule(
 ): Promise<WhatsappAutoReplyRule> {
   await requireOrgRole(userId, orgId, "admin");
   return db.transaction(async (tx) => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`wa:${orgId}`}))`,
-    );
+    await lockOrgRules(tx, orgId);
     const [current] = await tx
       .select()
       .from(whatsappAutoReplyRules)
@@ -177,9 +181,7 @@ export async function deleteAutoReplyRule(
 ): Promise<void> {
   await requireOrgRole(userId, orgId, "admin");
   await db.transaction(async (tx) => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`wa:${orgId}`}))`,
-    );
+    await lockOrgRules(tx, orgId);
     const [current] = await tx
       .select()
       .from(whatsappAutoReplyRules)

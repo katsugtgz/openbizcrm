@@ -1,11 +1,9 @@
 import { Suspense } from "react";
-import { redirect } from "next/navigation";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { hasRole, requireOrgRole } from "@/lib/org-scope";
+import { hasRole } from "@/lib/org-scope";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { listAssets, monthlyDepreciation } from "@/lib/assets/service";
 import { listAccounts } from "@/lib/accounting/service";
-import { jakartaDateISO } from "@/lib/attendance/rules";
+import { jakartaDateISO } from "@/lib/date";
 import { formatIDR } from "@/lib/money";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -32,8 +30,7 @@ import { DisposeAssetButton } from "./dispose-asset-button";
 
 export const metadata = { title: "Aset Tetap" };
 
-async function Assets({ orgId, userId }: { orgId: string; userId: string }) {
-  const { role } = await requireOrgRole(userId, orgId, "member");
+async function Assets({ orgId, isAdmin }: { orgId: string; isAdmin: boolean }) {
   const [assets, accounts] = await Promise.all([
     listAssets(orgId),
     listAccounts(orgId),
@@ -41,6 +38,12 @@ async function Assets({ orgId, userId }: { orgId: string; userId: string }) {
   const accountName = new Map(
     accounts.map((a) => [a.id, `${a.code} ${a.name}`]),
   );
+  const expenseAccounts = accounts
+    .filter((a) => a.type === "expense")
+    .map((a) => ({ id: a.id, code: a.code, name: a.name }));
+  const assetAccounts = accounts
+    .filter((a) => a.type === "asset")
+    .map((a) => ({ id: a.id, code: a.code, name: a.name }));
   // Tanggal default dihitung server lalu dikirim sebagai string — klien tidak
   // memanggil new Date() saat render (hindari hydration mismatch).
   const today = jakartaDateISO(new Date());
@@ -56,13 +59,9 @@ async function Assets({ orgId, userId }: { orgId: string; userId: string }) {
         <div className="flex gap-2">
           <RunDepreciationDialog period={today.slice(0, 7)} />
           <AddAssetDialog
-            isAdmin={hasRole(role, "admin")}
-            expenseAccounts={accounts
-              .filter((a) => a.type === "expense")
-              .map((a) => ({ id: a.id, code: a.code, name: a.name }))}
-            assetAccounts={accounts
-              .filter((a) => a.type === "asset")
-              .map((a) => ({ id: a.id, code: a.code, name: a.name }))}
+            isAdmin={isAdmin}
+            expenseAccounts={expenseAccounts}
+            assetAccounts={assetAccounts}
             today={today}
           />
         </div>
@@ -82,7 +81,7 @@ async function Assets({ orgId, userId }: { orgId: string; userId: string }) {
                 <TableHead className="text-right">Per Bulan</TableHead>
                 <TableHead className="text-right">Tersusut</TableHead>
                 <TableHead>Status</TableHead>
-                <TableHead className="text-right">Aksi</TableHead>
+                {isAdmin && <TableHead className="text-right">Aksi</TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -115,28 +114,18 @@ async function Assets({ orgId, userId }: { orgId: string; userId: string }) {
                       {a.status === "active" ? "Aktif" : "Dilepas"}
                     </Badge>
                   </TableCell>
-                  <TableCell className="text-right">
-                    {a.status === "active" && (
-                      <DisposeAssetButton
-                        assetId={a.id}
-                        today={today}
-                        assetAccounts={accounts
-                          .filter((ac) => ac.type === "asset")
-                          .map((ac) => ({
-                            id: ac.id,
-                            code: ac.code,
-                            name: ac.name,
-                          }))}
-                        expenseAccounts={accounts
-                          .filter((ac) => ac.type === "expense")
-                          .map((ac) => ({
-                            id: ac.id,
-                            code: ac.code,
-                            name: ac.name,
-                          }))}
-                      />
-                    )}
-                  </TableCell>
+                  {isAdmin && (
+                    <TableCell className="text-right">
+                      {a.status === "active" && (
+                        <DisposeAssetButton
+                          assetId={a.id}
+                          today={today}
+                          assetAccounts={assetAccounts}
+                          expenseAccounts={expenseAccounts}
+                        />
+                      )}
+                    </TableCell>
+                  )}
                 </TableRow>
               ))}
             </TableBody>
@@ -154,11 +143,7 @@ function AssetsSkeleton() {
 export const instant = false;
 
 export default async function AsetPage() {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids!;
+  const { orgId, role } = await requireWorkspaceSession("member");
 
   return (
     <div className="flex flex-col gap-6">
@@ -169,7 +154,7 @@ export default async function AsetPage() {
       />
       <AkuntansiNav />
       <Suspense fallback={<AssetsSkeleton />}>
-        <Assets orgId={orgId} userId={userId} />
+        <Assets orgId={orgId} isAdmin={hasRole(role, "admin")} />
       </Suspense>
     </div>
   );

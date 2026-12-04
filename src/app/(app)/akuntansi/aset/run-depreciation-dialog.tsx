@@ -15,7 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { jakartaDateISO } from "@/lib/attendance/rules";
+import { jakartaMonthISO } from "@/lib/date";
 import { useOpenTimeValue } from "@/hooks/use-open-time-value";
 import { runDepreciationAction } from "../actions";
 
@@ -27,9 +27,7 @@ export function RunDepreciationDialog({
 }) {
   const [open, setOpen] = useState(false);
   const [pending, startTransition] = useTransition();
-  const periodEnd = useOpenTimeValue(period, () =>
-    jakartaDateISO(new Date()).slice(0, 7),
-  );
+  const periodEnd = useOpenTimeValue(period, () => jakartaMonthISO());
 
   function handleOpenChange(next: boolean) {
     setOpen(next);

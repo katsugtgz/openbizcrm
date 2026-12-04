@@ -15,24 +15,10 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
+import { MONTHS } from "@/lib/date";
 import { formatIDR } from "@/lib/money";
 import { useOpenTimeValue } from "@/hooks/use-open-time-value";
 import { previewPayrollAction, runPayrollAction } from "./actions";
-
-const MONTHS = [
-  "Januari",
-  "Februari",
-  "Maret",
-  "April",
-  "Mei",
-  "Juni",
-  "Juli",
-  "Agustus",
-  "September",
-  "Oktober",
-  "November",
-  "Desember",
-];
 
 interface Preview {
   employeeCount: number;

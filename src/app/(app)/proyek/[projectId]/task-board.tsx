@@ -15,7 +15,8 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import type { Task } from "@/db/schema";
+import type { ProjectTask } from "@/lib/tasks/service";
+import { taskPriorityMeta } from "@/lib/tasks/labels";
 import {
   reorderTaskAction,
   startTimerAction,
@@ -31,23 +32,7 @@ const COLUMNS = [
   { value: "blocked", label: "Terblokir" },
 ] as const;
 
-const PRIORITY_BADGE: Record<string, string> = {
-  low: "border border-status-neutral-border/75 bg-status-neutral-bg text-status-neutral-fg",
-  medium: "border border-status-info-border/75 bg-status-info-bg text-status-info-fg",
-  high: "border border-status-orange-border/75 bg-status-orange-bg text-status-orange-fg",
-  urgent: "border border-status-error-border/75 bg-status-error-bg text-status-error-fg",
-};
-
-const PRIORITY_LABEL: Record<string, string> = {
-  low: "Rendah",
-  medium: "Sedang",
-  high: "Tinggi",
-  urgent: "Mendesak",
-};
-
-interface TaskView extends Task {
-  assigneeName?: string | null;
-}
+type TaskView = ProjectTask;
 
 function TaskCard({
   task,
@@ -87,10 +72,10 @@ function TaskCard({
         <span
           className={cn(
             "rounded-full px-2 py-0.5 text-[11px] font-medium",
-            PRIORITY_BADGE[task.priority] ?? "",
+            taskPriorityMeta(task.priority).badgeClass,
           )}
         >
-          {PRIORITY_LABEL[task.priority] ?? task.priority}
+          {taskPriorityMeta(task.priority).label}
         </span>
         {task.dueDate && (
           <span className="text-[11px] text-muted-foreground tabular-nums">

@@ -4,6 +4,8 @@
  * (Number.MAX_SAFE_INTEGER), konsisten dengan src/lib/money.ts.
  */
 
+import { assertISODate as assertISODateBase } from "@/lib/date";
+
 export class AccountingError extends Error {
   constructor(message: string) {
     super(message);
@@ -109,19 +111,7 @@ export function validateEntry(lines: JournalLineInput[]): string[] {
  * rounded totals bisa membuat balanced salah. API tetap number.
  */
 export function assertISODate(dateISO: string, label = "Tanggal"): string {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateISO)) {
-    throw new AccountingError(`${label} harus format YYYY-MM-DD.`);
-  }
-  const [y, m, d] = dateISO.split("-").map(Number);
-  const roundTrip = new Date(Date.UTC(y, m - 1, d));
-  if (
-    roundTrip.getUTCFullYear() !== y ||
-    roundTrip.getUTCMonth() !== m - 1 ||
-    roundTrip.getUTCDate() !== d
-  ) {
-    throw new AccountingError(`${label} bukan tanggal kalender valid.`);
-  }
-  return dateISO;
+  return assertISODateBase(dateISO, label, (m) => new AccountingError(m));
 }
 
 export function sumExact(values: Iterable<number | bigint>): number {

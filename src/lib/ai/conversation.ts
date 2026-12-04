@@ -1,7 +1,7 @@
 /**
- * Persistensi percakapan AI org-scoped. Route: resolve sesi -> buat
- * conversation -> simpan pesan user -> provider complete -> simpan balasan
- * assistant. Semua tulisan dalam satu tx per langkah, audit per conversation.
+ * Persistensi percakapan AI org-scoped. Service: resolve ownership sekali ->
+ * baca riwayat terverifikasi -> simpan pesan user (dengan dedupe) -> provider
+ * complete -> simpan balasan assistant.
  */
 import { and, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
@@ -11,7 +11,7 @@ import {
   type AiConversation,
   type AiMessage,
 } from "@/db/schema";
-import { NotFoundError } from "@/lib/org-scope";
+import { NotFoundError, type DbExecutor } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
 
 /** Buat conversation baru org-scoped + audit. */
@@ -38,12 +38,55 @@ export async function createConversation(
   });
 }
 
+/** Cari conversation yang benar-benar dimiliki userId di dalam orgId (single SELECT). */
+export async function findOwnedConversation(
+  orgId: string,
+  userId: string,
+  conversationId: string,
+  exec: DbExecutor = db,
+): Promise<Pick<AiConversation, "id" | "orgId" | "userId"> | null> {
+  const [conv] = await exec
+    .select({
+      id: aiConversations.id,
+      orgId: aiConversations.orgId,
+      userId: aiConversations.userId,
+    })
+    .from(aiConversations)
+    .where(
+      and(
+        eq(aiConversations.id, conversationId),
+        eq(aiConversations.orgId, orgId),
+      ),
+    )
+    .limit(1);
+  if (!conv || conv.userId !== userId) return null;
+  return conv;
+}
+
+/**
+ * Sisipkan pesan ke conversation yang sudah diverifikasi kepemilikannya oleh caller.
+ * Composite FK ai_messages_conversation_org_fk tetap menegakkan integritas org di DB.
+ */
+export async function insertVerifiedMessage(
+  orgId: string,
+  conversationId: string,
+  role: "user" | "assistant",
+  content: string,
+  exec: DbExecutor = db,
+): Promise<AiMessage> {
+  const [row] = await exec
+    .insert(aiMessages)
+    .values({ conversationId, orgId, role, content })
+    .returning();
+  return row;
+}
+
 export async function appendMessage(
   orgId: string,
   conversationId: string,
   role: "user" | "assistant",
   content: string,
-  exec: Parameters<Parameters<typeof db.transaction>[0]>[0] | typeof db = db,
+  exec: DbExecutor = db,
 ): Promise<AiMessage> {
   // Guard org dulu (P1 cubic pr9): conversation milik org lain tidak boleh
   // disuntik pesan — sama seperti listMessages di bawah.
@@ -58,16 +101,37 @@ export async function appendMessage(
     )
     .limit(1);
   if (!conv) throw new NotFoundError("Percakapan tidak ditemukan.");
-  const [row] = await exec
-    .insert(aiMessages)
-    .values({ conversationId, orgId, role, content })
-    .returning();
-  return row;
+  return insertVerifiedMessage(orgId, conversationId, role, content, exec);
 }
 
 /** Jendela riwayat default untuk prompt: riwayat penuh bikin tiap POST makin lambat + mahal. */
 export const AI_HISTORY_DEFAULT_LIMIT = 100;
 export const AI_HISTORY_MAX_LIMIT = 500;
+
+/**
+ * Baca N pesan terbaru milik conversation terverifikasi (urut kronologis)
+ * tanpa mengulang SELECT ke ai_conversations.
+ */
+export async function listVerifiedConversationMessages(
+  orgId: string,
+  conversationId: string,
+  limit = AI_HISTORY_DEFAULT_LIMIT,
+  exec: DbExecutor = db,
+): Promise<AiMessage[]> {
+  const capped = Math.min(Math.max(limit, 1), AI_HISTORY_MAX_LIMIT);
+  const rows = await exec
+    .select()
+    .from(aiMessages)
+    .where(
+      and(
+        eq(aiMessages.conversationId, conversationId),
+        eq(aiMessages.orgId, orgId),
+      ),
+    )
+    .orderBy(desc(aiMessages.createdAt))
+    .limit(capped);
+  return rows.reverse();
+}
 
 /**
  * Pesan conversation urut waktu — hanya milik org terkait (guard org).
@@ -90,12 +154,5 @@ export async function listMessages(
     )
     .limit(1);
   if (!conv) return [];
-  const capped = Math.min(Math.max(limit, 1), AI_HISTORY_MAX_LIMIT);
-  const rows = await db
-    .select()
-    .from(aiMessages)
-    .where(eq(aiMessages.conversationId, conversationId))
-    .orderBy(desc(aiMessages.createdAt))
-    .limit(capped);
-  return rows.reverse();
+  return listVerifiedConversationMessages(orgId, conversationId, limit);
 }

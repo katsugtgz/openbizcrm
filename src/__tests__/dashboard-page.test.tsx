@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, within } from "@testing-library/react";
-import { jakartaDateISO } from "@/lib/attendance/rules";
+import { jakartaDateISO } from "@/lib/date";
 
 /**
  * Angka ringkasan dashboard: apa yang dibaca pengguna di kartu KPI. Bacaan
@@ -21,7 +21,7 @@ const wire = vi.hoisted(() => ({
   listInvoices: vi.fn(),
   getInvoiceStats: vi.fn(),
   listAnnouncements: vi.fn(),
-  financialReports: vi.fn(),
+  incomeStatement: vi.fn(),
 }));
 
 vi.mock("@/lib/auth", () => ({
@@ -33,9 +33,11 @@ vi.mock("@/lib/auth/ids", () => ({
 vi.mock("@/lib/repos/org-repo", () => ({ getOrg: wire.getOrg }));
 vi.mock("@/lib/repos/hrm-repo", () => ({
   getEmployeeStats: wire.getEmployeeStats,
+}));
+vi.mock("@/lib/attendance/service", () => ({
   countPresentToday: wire.countPresentToday,
 }));
-vi.mock("@/lib/leave/repo", () => ({
+vi.mock("@/lib/leave/service", () => ({
   countPendingLeaves: wire.countPendingLeaves,
 }));
 vi.mock("@/lib/repos/project-repo", () => ({
@@ -43,7 +45,7 @@ vi.mock("@/lib/repos/project-repo", () => ({
   countProjects: wire.countProjects,
   countActiveProjects: wire.countActiveProjects,
 }));
-vi.mock("@/lib/repos/crm-repo", () => ({
+vi.mock("@/lib/deals/service", () => ({
   listDeals: wire.listDeals,
   getDealStats: wire.getDealStats,
 }));
@@ -51,11 +53,11 @@ vi.mock("@/lib/invoicing/service", () => ({
   listInvoices: wire.listInvoices,
   getInvoiceStats: wire.getInvoiceStats,
 }));
-vi.mock("@/lib/review/service", () => ({
+vi.mock("@/lib/announcements/service", () => ({
   listAnnouncements: wire.listAnnouncements,
 }));
 vi.mock("@/lib/accounting/service", () => ({
-  financialReports: wire.financialReports,
+  incomeStatement: wire.incomeStatement,
 }));
 
 import DashboardPage from "@/app/(app)/dashboard/page";
@@ -144,7 +146,11 @@ const activity = () =>
 beforeEach(() => {
   vi.clearAllMocks();
   wire.getSession.mockResolvedValue(USER);
-  wire.resolveSessionIds.mockResolvedValue({ userId: SELF, orgId: ORG });
+  wire.resolveSessionIds.mockResolvedValue({
+    userId: SELF,
+    orgId: ORG,
+    role: "owner",
+  });
   wire.getOrg.mockResolvedValue({ id: ORG, name: "PT Maju" });
   wire.getEmployeeStats.mockResolvedValue({ total: 0, active: 0, inactive: 0 });
   wire.countPresentToday.mockResolvedValue(0);
@@ -163,9 +169,10 @@ beforeEach(() => {
   });
   wire.listInvoices.mockResolvedValue([]);
   wire.listAnnouncements.mockResolvedValue([]);
-  wire.financialReports.mockResolvedValue({
-    income: { revenue: [], expense: [], netIncome: 0 },
-    balance: {},
+  wire.incomeStatement.mockResolvedValue({
+    revenue: [],
+    expense: [],
+    netIncome: 0,
   });
 });
 
@@ -192,7 +199,7 @@ describe("dashboard summary", () => {
     try {
       render(await DashboardPage());
 
-      expect(wire.financialReports).toHaveBeenCalledWith(ORG, "2026-12");
+      expect(wire.incomeStatement).toHaveBeenCalledWith(ORG, "2026-12");
     } finally {
       vi.useRealTimers();
     }
@@ -204,14 +211,11 @@ describe("dashboard summary", () => {
     // with period, that month only.
     const month = jakartaDateISO(new Date()).slice(0, 7);
     const income = (netIncome: number) => ({
-      income: {
-        revenue: [],
-        expense: [{ balance: Math.abs(netIncome) }],
-        netIncome,
-      },
-      balance: {},
+      revenue: [],
+      expense: [{ balance: Math.abs(netIncome) }],
+      netIncome,
     });
-    wire.financialReports.mockImplementation(
+    wire.incomeStatement.mockImplementation(
       (_orgId: string, period?: string) =>
         Promise.resolve(income(period ? -5_000_000 : 200_000_000)),
     );
@@ -222,8 +226,8 @@ describe("dashboard summary", () => {
       within(box("Laba Bersih Berjalan")).getByText("-Rp5.000.000"),
     ).toBeInTheDocument();
     // Only the current month's report is read, once.
-    expect(wire.financialReports).toHaveBeenCalledTimes(1);
-    expect(wire.financialReports).toHaveBeenCalledWith(ORG, month);
+    expect(wire.incomeStatement).toHaveBeenCalledTimes(1);
+    expect(wire.incomeStatement).toHaveBeenCalledWith(ORG, month);
   });
 
   it("faktur belum lunas counts every sent invoice and no draft", async () => {

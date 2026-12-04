@@ -7,6 +7,8 @@ import { NotFoundError, OrgScopeError } from "@/lib/org-scope";
 // DB-touching modules load ONLY when RUN_DB_TESTS=1 (cubic pattern: static
 // top-level @/db imports initialize the DB stack even when skipped).
 type ReviewService = typeof import("@/lib/review/service");
+type LmsService = typeof import("@/lib/lms/service");
+type AnnouncementsService = typeof import("@/lib/announcements/service");
 type OrgRepo = typeof import("@/lib/repos/org-repo");
 type UserRepo = typeof import("@/lib/repos/user-repo");
 
@@ -14,6 +16,8 @@ const itDb = process.env.RUN_DB_TESTS === "1" ? it : it.skip;
 
 describe("review 360 integration", () => {
   let svc!: ReviewService;
+  let lmsSvc!: LmsService;
+  let annSvc!: AnnouncementsService;
   let createOrg!: OrgRepo["createOrg"];
   let createUser!: UserRepo["createUser"];
   let db!: Awaited<ReturnType<() => Promise<typeof import("@/db")>>>["db"];
@@ -53,6 +57,8 @@ describe("review 360 integration", () => {
     if (process.env.RUN_DB_TESTS !== "1") return;
     ({ db } = await import("@/db"));
     svc = await import("@/lib/review/service");
+    lmsSvc = await import("@/lib/lms/service");
+    annSvc = await import("@/lib/announcements/service");
     ({ createOrg } = await import("@/lib/repos/org-repo"));
     ({ createUser } = await import("@/lib/repos/user-repo"));
 
@@ -385,30 +391,35 @@ describe("review 360 integration", () => {
   });
 
   itDb("announcement + kursus LMS dasar", async () => {
-    const ann = await svc.createAnnouncement(owner.id, orgA.id, {
+    const ann = await annSvc.createAnnouncement(owner.id, orgA.id, {
       title: `Pengumuman ${suffix}`,
       body: "Rapat jam 10.",
     });
     expect(ann.orgId).toBe(orgA.id);
     // Member tak boleh buat pengumuman.
     await expect(
-      svc.createAnnouncement(peer1.id, orgA.id, { title: "X", body: "Y" }),
+      annSvc.createAnnouncement(peer1.id, orgA.id, { title: "X", body: "Y" }),
     ).rejects.toThrow(OrgScopeError);
 
-    const course = await svc.createCourse(owner.id, orgA.id, {
+    const course = await lmsSvc.createCourse(owner.id, orgA.id, {
       title: `Kursus ${suffix}`,
     });
-    await svc.addMaterial(owner.id, orgA.id, {
+    await lmsSvc.addMaterial(owner.id, orgA.id, {
       courseId: course.id,
       title: "Modul 1",
       content: "Isi modul.",
     });
-    const materials = await svc.listMaterials(orgA.id, course.id);
+    const materials = await lmsSvc.listMaterials(orgA.id, course.id);
     expect(materials).toHaveLength(1);
-    await svc.completeCourse(peer1.id, orgA.id, course.id);
+    const withMaterials = await lmsSvc.listCoursesWithMaterials(orgA.id);
+    expect(withMaterials.find((c) => c.id === course.id)?.materials).toHaveLength(
+      1,
+    );
+    await lmsSvc.completeCourse(peer1.id, orgA.id, course.id);
     // Idempoten.
-    await svc.completeCourse(peer1.id, orgA.id, course.id);
-    const done = await svc.listCompletions(orgA.id, peer1.id);
+    await lmsSvc.completeCourse(peer1.id, orgA.id, course.id);
+    const done = await lmsSvc.listCompletions(orgA.id, peer1.id);
     expect(done).toHaveLength(1);
+    await expect(lmsSvc.countCompletedCourses(orgA.id)).resolves.toBe(1);
   });
 });

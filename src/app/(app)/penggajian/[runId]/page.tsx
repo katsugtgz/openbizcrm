@@ -1,11 +1,12 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { redirect } from "next/navigation";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { PayrollError, getRun, listPayslips } from "@/lib/payroll/service";
-import { hasRole, requireOrgRole } from "@/lib/org-scope";
-import { getEmployeeByUser } from "@/lib/leave/repo";
+import { MONTHS } from "@/lib/date";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
+import {
+  PayrollError,
+  getRun,
+  listPayslipsForViewer,
+} from "@/lib/payroll/service";
 import { formatIDR } from "@/lib/money";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,21 +18,6 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
-const MONTHS = [
-  "Januari",
-  "Februari",
-  "Maret",
-  "April",
-  "Mei",
-  "Juni",
-  "Juli",
-  "Agustus",
-  "September",
-  "Oktober",
-  "November",
-  "Desember",
-];
-
 export const instant = false;
 
 export default async function RunDetailPage({
@@ -39,35 +25,22 @@ export default async function RunDetailPage({
 }: {
   params: Promise<{ runId: string }>;
 }) {
-  const [{ runId }, user] = await Promise.all([params, session.getSession()]);
-  if (!user) redirect("/login");
-  // WorkOS session IDs -> internal UUIDs; null juga berarti user belum
-  // terprovision, jadi redirect sesuai kontrak pages di ids.ts.
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids;
+  const [{ runId }, { userId, orgId }] = await Promise.all([
+    params,
+    requireWorkspaceSession("member"),
+  ]);
 
-  const { role } = await requireOrgRole(userId, orgId, "member");
-  // Member hanya melihat baris slip miliknya sendiri; admin/owner semua.
-  const selfEmployee = hasRole(role, "admin") ? null : await getEmployeeByUser(userId, orgId);
   let run;
-  let slips;
+  let visible;
   try {
-    run = await getRun(userId, orgId, runId);
-    slips = await listPayslips(userId, orgId, runId);
+    [run, visible] = await Promise.all([
+      getRun(userId, orgId, runId),
+      listPayslipsForViewer(userId, orgId, runId),
+    ]);
   } catch (error) {
     if (error instanceof PayrollError && error.code === "NOT_FOUND") notFound();
     throw error;
   }
-
-  // Admin/owner sees every row; a linked member sees only their own; a
-  // member WITHOUT a linked employee sees nothing (cubic pr10: null must
-  // not mean admin).
-  const visible = hasRole(role, "admin")
-    ? slips
-    : selfEmployee
-      ? slips.filter((s) => s.employeeId === selfEmployee.id)
-      : [];
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">

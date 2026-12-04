@@ -20,7 +20,7 @@ type UserRepo = typeof import("@/lib/repos/user-repo");
 type MemberRepo = typeof import("@/lib/repos/member-repo");
 type BranchRepo = typeof import("@/lib/repos/branch-repo");
 type AuditRepo = typeof import("@/lib/repos/audit-repo");
-type ApprovalStore = typeof import("@/lib/approval/store");
+type ApprovalStore = typeof import("@/lib/approval");
 
 const itDb = process.env.RUN_DB_TESTS === "1" ? it : it.skip;
 
@@ -71,7 +71,7 @@ describe("repos integration", () => {
       saveApprovalRequest,
       getApprovalRequest,
       getApprovalRequestByRowId,
-    } = await import("@/lib/approval/store"));
+    } = await import("@/lib/approval"));
   });
 
   // Every created resource is registered at creation time so cleanup deletes

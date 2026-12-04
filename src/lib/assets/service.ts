@@ -1,20 +1,16 @@
-import { and, asc, eq, sql } from "drizzle-orm";
-import { db } from "@/db";
-import {
-  accounts,
-  fixedAssets,
-  journalEntries,
-  journalLines,
-  type FixedAsset,
-} from "@/db/schema";
+import { and, asc, eq, inArray } from "drizzle-orm";
+import { db, type DbExecutor, type DbTx } from "@/db";
+import { accounts, fixedAssets, type FixedAsset } from "@/db/schema";
 import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
 import { assertSafeAmount } from "@/lib/money";
+import { assertISODate, sumExact } from "@/lib/accounting/engine";
 import {
-  assertISODate,
-  sumExact,
-  validateEntry,
-} from "@/lib/accounting/engine";
+  acquireAccountingLock,
+  assertPeriodOpen,
+  assertPeriodRangeOpen,
+  postJournalEntry,
+} from "@/lib/accounting/service";
 
 export class AssetError extends Error {
   constructor(message: string) {
@@ -22,8 +18,6 @@ export class AssetError extends Error {
     this.name = "AssetError";
   }
 }
-
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** "YYYY-MM" dari tanggal ISO. */
 function periodOf(dateISO: string): string {
@@ -39,7 +33,7 @@ async function requireDepreciationAccounts(
   orgId: string,
   expenseAccountId: string,
   accumulatedAccountId: string,
-  exec: Tx | typeof db = db,
+  exec: DbExecutor = db,
 ): Promise<void> {
   if (expenseAccountId === accumulatedAccountId) {
     throw new AssetError(
@@ -52,7 +46,7 @@ async function requireDepreciationAccounts(
     .where(
       and(
         eq(accounts.orgId, orgId),
-        sql`${accounts.id} in (${expenseAccountId}, ${accumulatedAccountId})`,
+        inArray(accounts.id, [expenseAccountId, accumulatedAccountId]),
       ),
     );
   const byId = new Map(rows.map((r) => [r.id, r.type]));
@@ -147,21 +141,12 @@ function lastDayOfMonth(period: string): string {
 
 /**
  * Jalankan depresiasi bulanan untuk semua aset active sampai periodEnd
- * "YYYY-MM" (inklusif). Advisory lock per org (sama dengan accounting:
- * "acct:<orgId>") diambil di awal transaksi SEBELUM aset dibaca, jadi snapshot
- * selalu terkunci — run konkuren serial, first-caller-wins per bulan
- * (run kedua melihat last_depreciated_period sudah maju dan skip).
+ * "YYYY-MM" (inklusif). Advisory lock per org ("acct:<orgId>") diambil di
+ * awal transaksi SEBELUM aset dibaca, jadi snapshot selalu terkunci — run
+ * konkuren serial, first-caller-wins per bulan.
  *
- * Semantik penjumlahan: bulan perolehan dihitung. Floor per bulan; seluruh
- * sisa dibulatkan dan diposting pada bulan terakhir umur ekonomis
- * (ke-usefulLifeMonths) — juga menutup kasus depreciable base < life
- * (floor 0 per bulan) sehingga setiap aset pasti habis terdepresiasi tepat
- * di akhir umurnya. Jurnal diposting tanggal hari terakhir bulan periode.
- *
- * Guard periode fiskal: bulan kalender tiap bulan dalam rentang diperiksa
- * terhadap fiscal_periods.closed di dalam transaksi yang sama — periode
- * tertutup memblokir, sama seperti postEntry. Aset fully-depreciated tetap
- * "active" (beda dengan disposal fisik).
+ * Expected-state conditional UPDATE dijalankan SEBELUM posting jurnal,
+ * sehingga skip akibat state berubah tidak pernah menulis entri jurnal yatim.
  */
 export async function runMonthlyDepreciation(
   userId: string,
@@ -179,9 +164,7 @@ export async function runMonthlyDepreciation(
 
   await db.transaction(async (tx) => {
     // Lock dulu, baca sesudahnya — snapshot tidak bisa basi.
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`acct:${orgId}`}))`,
-    );
+    await acquireAccountingLock(tx, orgId);
     const assetRows = await tx
       .select()
       .from(fixedAssets)
@@ -206,23 +189,10 @@ export async function runMonthlyDepreciation(
         continue;
       }
 
-      // Periode fiskal: bulan mana pun dalam rentang yang ditutup = blokir,
-      // replikasi guard postEntry (depresiasi tidak boleh menyusup ke bulan
-      // yang sudah ditutup).
+      // Periode fiskal: bulan mana pun dalam rentang yang ditutup = blokir.
       const monthsToRun = monthsBetweenExclusive(startPeriod, periodEnd);
-      // Rentang yang benar-benar diposting: bulan setelah startPeriod s/d periodEnd.
-      const closed = await tx.execute(
-        sql`SELECT to_char(period_start, 'YYYY-MM') AS period FROM fiscal_periods WHERE org_id = ${orgId} AND closed = true AND period_start > (${startPeriod} || '-01')::date AND period_start <= (${periodEnd} || '-01')::date LIMIT 1`,
-      );
-      const closedRows =
-        Array.isArray(closed) === false && "rows" in closed
-          ? closed.rows
-          : (closed as unknown as Record<string, unknown>[]);
-      if (closedRows.length > 0) {
-        throw new AssetError(
-          `Periode fiskal ${String((closedRows[0] as { period: string }).period)} sudah ditutup; depresiasi tidak bisa melewatinya.`,
-        );
-      }
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi dengan advisory lock: urutan update aset dan nomor jurnal wajib serial
+      await assertPeriodRangeOpen(tx, orgId, startPeriod, periodEnd);
 
       // Jumlah: floor per bulan kali bulan berjalan; saat periodEnd mencapai
       // (atau melewati) bulan terakhir umur ekonomis, posting seluruh sisa —
@@ -242,48 +212,9 @@ export async function runMonthlyDepreciation(
         continue;
       }
 
-      // Jurnal posted (satu entri per aset per run, tanggal akhir bulan).
-      const entryDate = lastDayOfMonth(periodEnd);
-      const [{ nextNum }] = await tx
-        .select({
-          nextNum: sql<number>`coalesce(max(${journalEntries.entryNumber}), 0) + 1`,
-        })
-        .from(journalEntries)
-        .where(eq(journalEntries.orgId, orgId));
-      const [entry] = await tx
-        .insert(journalEntries)
-        .values({
-          orgId,
-          entryNumber: nextNum,
-          date: entryDate,
-          description: `Penyusutan ${asset.name}`,
-          status: "posted",
-          source: "depreciation",
-          postedAt: new Date(),
-          createdBy: userId,
-        })
-        .returning();
-      await tx.insert(journalLines).values([
-        {
-          orgId,
-          entryId: entry.id,
-          accountId: asset.depreciationExpenseAccountId,
-          debit: amount,
-          credit: 0,
-        },
-        {
-          orgId,
-          entryId: entry.id,
-          accountId: asset.accumulatedDepreciationAccountId,
-          debit: 0,
-          credit: amount,
-        },
-      ]);
-
-      const newTotal = asset.totalDepreciated + amount;
-      // Expected-state: status masih active. Disposal konkuren (yang juga
-      // memegang advisory lock yang sama) tidak mungkin terjadi di dalam lock
-      // ini; predicate tetap dipertahankan sebagai lapis kedua.
+      const newTotal = sumExact([asset.totalDepreciated, amount]);
+      // Expected-state: jalankan UPDATE kondisional DULU sebelum menulis
+      // jurnal agar baris yang berubah tidak meninggalkan jurnal yatim.
       const [updated] = await tx
         .update(fixedAssets)
         .set({
@@ -294,17 +225,33 @@ export async function runMonthlyDepreciation(
           and(
             eq(fixedAssets.id, asset.id),
             eq(fixedAssets.orgId, orgId),
-            eq(fixedAssets.status, "active"), // expected-state
+            eq(fixedAssets.status, "active"),
             eq(fixedAssets.totalDepreciated, asset.totalDepreciated),
           ),
         )
         .returning();
       if (!updated) {
-        // Baris berubah di bawah kaki kita (mis. disposal) — jangan posting
-        // jurnal untuk state basi; hitung skip.
         skipped += 1;
         continue;
       }
+
+      await postJournalEntry(tx, orgId, userId, {
+        date: lastDayOfMonth(periodEnd),
+        description: `Penyusutan ${asset.name}`,
+        source: "depreciation",
+        lines: [
+          {
+            accountId: asset.depreciationExpenseAccountId,
+            debit: amount,
+            credit: 0,
+          },
+          {
+            accountId: asset.accumulatedDepreciationAccountId,
+            debit: 0,
+            credit: amount,
+          },
+        ],
+      });
       processed += 1;
       totalAmount = sumExact([totalAmount, amount]);
     }
@@ -357,27 +304,31 @@ export interface DisposeInput {
  * (aset=asset, rugi=expense, akumulasi=asset).
  */
 async function requireDisposalAccounts(
-  exec: Tx,
+  exec: DbTx,
   orgId: string,
   accumulatedAccountId: string,
   assetAccountId: string,
   lossAccountId: string,
-): Promise<{ accumCode: string; assetCode: string; lossCode: string }> {
+): Promise<void> {
   if (new Set([accumulatedAccountId, assetAccountId, lossAccountId]).size !== 3) {
     throw new AssetError(
       "Akun aset, akumulasi, dan rugi disposal harus berbeda.",
     );
   }
   const rows = await exec
-    .select({ id: accounts.id, type: accounts.type, code: accounts.code })
+    .select({ id: accounts.id, type: accounts.type })
     .from(accounts)
     .where(
       and(
         eq(accounts.orgId, orgId),
-        sql`${accounts.id} in (${accumulatedAccountId}, ${assetAccountId}, ${lossAccountId})`,
+        inArray(accounts.id, [
+          accumulatedAccountId,
+          assetAccountId,
+          lossAccountId,
+        ]),
       ),
     );
-  const byId = new Map(rows.map((r) => [r.id, r]));
+  const byId = new Map(rows.map((r) => [r.id, r.type]));
   if (
     !byId.has(accumulatedAccountId) ||
     !byId.has(assetAccountId) ||
@@ -385,20 +336,15 @@ async function requireDisposalAccounts(
   ) {
     throw new NotFoundError("Akun tidak ditemukan.");
   }
-  if (byId.get(assetAccountId)!.type !== "asset") {
+  if (byId.get(assetAccountId) !== "asset") {
     throw new AssetError("Akun aset disposal harus bertipe asset.");
   }
-  if (byId.get(lossAccountId)!.type !== "expense") {
+  if (byId.get(lossAccountId) !== "expense") {
     throw new AssetError("Akun rugi disposal harus bertipe expense.");
   }
-  if (byId.get(accumulatedAccountId)!.type !== "asset") {
+  if (byId.get(accumulatedAccountId) !== "asset") {
     throw new AssetError("Akun akumulasi penyusutan harus bertipe asset.");
   }
-  return {
-    accumCode: byId.get(accumulatedAccountId)!.code,
-    assetCode: byId.get(assetAccountId)!.code,
-    lossCode: byId.get(lossAccountId)!.code,
-  };
 }
 
 /**
@@ -419,9 +365,7 @@ export async function dispose(
   // Serialisasi dengan run depresiasi (lock sama "acct:<orgId>"): disposal
   // tidak bisa menyelinap di antara baca dan tulis run yang sedang berjalan.
   return db.transaction(async (tx) => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`acct:${orgId}`}))`,
-    );
+    await acquireAccountingLock(tx, orgId);
     const [asset] = await tx
       .select()
       .from(fixedAssets)
@@ -451,86 +395,15 @@ export async function dispose(
           "disposal tidak bisa mundur ke periode itu.",
       );
     }
-    const codes = await requireDisposalAccounts(
+    await requireDisposalAccounts(
       tx,
       orgId,
       asset.accumulatedDepreciationAccountId,
       input.assetAccountId,
       input.lossAccountId,
     );
-    // Bulan disposal tak boleh periode tertutup (pola guard depresiasi).
-    const closed = await tx.execute(
-      sql`SELECT 1 FROM fiscal_periods WHERE org_id = ${orgId} AND period_start = date_trunc('month', ${disposalDate}::text::date)::date AND closed = true LIMIT 1`,
-    );
-    const closedRows =
-      Array.isArray(closed) === false && "rows" in closed
-        ? closed.rows
-        : (closed as unknown as Record<string, unknown>[]);
-    if (closedRows.length > 0) {
-      throw new AssetError(
-        `Periode fiskal ${disposalDate.slice(0, 7)} sudah ditutup; disposal tidak bisa diposting.`,
-      );
-    }
-    const nbv = asset.cost - asset.totalDepreciated;
-    let journalEntryId: string | null = null;
-    if (asset.cost > 0) {
-      // Baris nol dilewati: CHECK journal_lines_amounts_check menuntut
-      // tepat satu sisi positif per baris.
-      const lines: { accountCode: string; accountId: string; debit: number; credit: number }[] = [];
-      if (asset.totalDepreciated > 0) {
-        lines.push({
-          accountCode: codes.accumCode,
-          accountId: asset.accumulatedDepreciationAccountId,
-          debit: asset.totalDepreciated,
-          credit: 0,
-        });
-      }
-      if (nbv > 0) {
-        lines.push({
-          accountCode: codes.lossCode,
-          accountId: input.lossAccountId,
-          debit: nbv,
-          credit: 0,
-        });
-      }
-      lines.push({
-        accountCode: codes.assetCode,
-        accountId: input.assetAccountId,
-        debit: 0,
-        credit: asset.cost,
-      });
-      const errors = validateEntry(lines);
-      if (errors.length > 0) throw new AssetError(errors.join(" "));
-      const [{ nextNum }] = await tx
-        .select({
-          nextNum: sql<number>`coalesce(max(${journalEntries.entryNumber}), 0) + 1`,
-        })
-        .from(journalEntries)
-        .where(eq(journalEntries.orgId, orgId));
-      const [entry] = await tx
-        .insert(journalEntries)
-        .values({
-          orgId,
-          entryNumber: nextNum,
-          date: disposalDate,
-          description: `Disposal ${asset.name}`,
-          status: "posted",
-          source: "manual",
-          postedAt: new Date(),
-          createdBy: userId,
-        })
-        .returning();
-      await tx.insert(journalLines).values(
-        lines.map((l) => ({
-          orgId,
-          entryId: entry.id,
-          accountId: l.accountId,
-          debit: l.debit,
-          credit: l.credit,
-        })),
-      );
-      journalEntryId = entry.id;
-    }
+    await assertPeriodOpen(tx, orgId, disposalDate);
+
     const [updated] = await tx
       .update(fixedAssets)
       .set({ status: "disposed", disposalDate })
@@ -543,8 +416,44 @@ export async function dispose(
         ),
       )
       .returning();
-    if (!updated)
+    if (!updated) {
       throw new NotFoundError("Aset tidak ditemukan / sudah disposed.");
+    }
+
+    const nbv = asset.cost - asset.totalDepreciated;
+    let journalEntryId: string | null = null;
+    if (asset.cost > 0) {
+      // Baris nol dilewati: CHECK journal_lines_amounts_check menuntut
+      // tepat satu sisi positif per baris.
+      const lines: { accountId: string; debit: number; credit: number }[] = [];
+      if (asset.totalDepreciated > 0) {
+        lines.push({
+          accountId: asset.accumulatedDepreciationAccountId,
+          debit: asset.totalDepreciated,
+          credit: 0,
+        });
+      }
+      if (nbv > 0) {
+        lines.push({
+          accountId: input.lossAccountId,
+          debit: nbv,
+          credit: 0,
+        });
+      }
+      lines.push({
+        accountId: input.assetAccountId,
+        debit: 0,
+        credit: asset.cost,
+      });
+      const { entry } = await postJournalEntry(tx, orgId, userId, {
+        date: disposalDate,
+        description: `Disposal ${asset.name}`,
+        source: "manual",
+        lines,
+      });
+      journalEntryId = entry.id;
+    }
+
     // cubic r3 assets:369 — audit ikut tx (in-tx pattern), jangan hilang
     // saat round-2 refactor dispose.
     await recordAudit(

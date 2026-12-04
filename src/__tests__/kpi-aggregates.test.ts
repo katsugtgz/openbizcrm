@@ -17,7 +17,8 @@ const fake = vi.hoisted(() => ({
   requireOrgRole: vi.fn(),
 }));
 
-vi.mock("@/db", async () => {
+vi.mock("@/db", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/db")>();
   const { drizzle } = await import("drizzle-orm/postgres-js");
   const schema = await import("@/db/schema");
   const db = drizzle.mock({ schema });
@@ -30,7 +31,7 @@ vi.mock("@/db", async () => {
     };
     return prepared as unknown as Prepared;
   }) as typeof db._.session.prepareQuery;
-  return { db };
+  return { ...actual, db };
 });
 vi.mock("@/lib/org-scope", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/org-scope")>()),
@@ -38,15 +39,12 @@ vi.mock("@/lib/org-scope", async (importOriginal) => ({
 }));
 
 import { getInvoiceStats } from "@/lib/invoicing/service";
-import {
-  countPendingLeaves,
-  getLeaveState,
-  listLeaveRequests,
-} from "@/lib/leave/repo";
-import { getDealStats } from "@/lib/repos/crm-repo";
-import { countPresentToday, getEmployeeStats } from "@/lib/repos/hrm-repo";
+import { countPendingLeaves, listLeaveRequests } from "@/lib/leave/service";
+import { getDealStats } from "@/lib/deals/service";
+import { countPresentToday } from "@/lib/attendance/service";
+import { getEmployeeStats } from "@/lib/repos/hrm-repo";
 import { countActiveProjects, countProjects } from "@/lib/repos/project-repo";
-import { listAnnouncements } from "@/lib/review/service";
+import { listAnnouncements } from "@/lib/announcements/service";
 
 const SELF = "11111111-1111-4111-8111-111111111111";
 const ORG = "22222222-2222-4222-8222-222222222222";
@@ -100,16 +98,6 @@ describe("KPI aggregates", () => {
       expect(params[Number(orgParam![1]) - 1]).toBe(ORG);
     },
   );
-
-  it("getLeaveState reads approval state from the same organisation only", async () => {
-    const approvalId = "33333333-3333-4333-8333-333333333333";
-    await getLeaveState(SELF, ORG, approvalId);
-
-    const { sql, params } = onlyQuery();
-    expect(sql).toContain('"approval_requests"."organization_id" = $2');
-    // The third parameter is limit 1.
-    expect(params.slice(0, 2)).toEqual([approvalId, ORG]);
-  });
 
   it("countPendingLeaves checks the member role before counting", async () => {
     fake.requireOrgRole.mockRejectedValue(new Error("NO_MEMBERSHIP"));

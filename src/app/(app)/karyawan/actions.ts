@@ -2,8 +2,6 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
 import { setOrgWaNotifyEnabled } from "@/lib/repos/org-repo";
 import {
   createEmployee,
@@ -14,6 +12,7 @@ import {
   ValidationError,
   safeRedirectError,
 } from "@/lib/safe-redirect-error";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 
 const TAX_STATUSES = [
   "TK0",
@@ -25,21 +24,6 @@ const TAX_STATUSES = [
   "KI2",
   "KI3",
 ] as const;
-
-async function requireSession() {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  // WorkOS session IDs -> internal UUIDs before the org-scoped guards.
-  const ids = await resolveSessionIds(user);
-  if (!ids) {
-    // Null mencakup user tanpa org ATAU user belum terprovision — pesan
-    // harus menutup kedua kasus.
-    throw new Error(
-      "Organisasi aktif tidak ditemukan atau akun belum terdaftar.",
-    );
-  }
-  return ids;
-}
 
 function parseInput(formData: FormData): EmployeeInput {
   const baseSalaryRaw = String(formData.get("baseSalary") ?? "").replace(
@@ -76,7 +60,7 @@ function failBack(form: "new" | "edit", message: string, id?: string): never {
 }
 
 export async function createEmployeeAction(formData: FormData): Promise<void> {
-  const { userId, orgId } = await requireSession();
+  const { userId, orgId } = await requireWorkspaceSession();
   const input = parseInput(formData);
   try {
     if (!input.employeeNo)
@@ -96,7 +80,7 @@ export async function createEmployeeAction(formData: FormData): Promise<void> {
 }
 
 export async function updateEmployeeAction(formData: FormData): Promise<void> {
-  const { userId, orgId } = await requireSession();
+  const { userId, orgId } = await requireWorkspaceSession();
   const id = String(formData.get("id") ?? "");
   const input = parseInput(formData);
   try {
@@ -121,7 +105,7 @@ export async function updateEmployeeAction(formData: FormData): Promise<void> {
 export async function toggleOrgWaNotifyAction(
   formData: FormData,
 ): Promise<void> {
-  const { userId, orgId } = await requireSession();
+  const { userId, orgId } = await requireWorkspaceSession();
   const enabled = formData.get("waNotifyEnabled") === "true";
   try {
     await setOrgWaNotifyEnabled(userId, orgId, enabled);

@@ -1,9 +1,6 @@
 import Link from "next/link";
-import { redirect } from "next/navigation";
 import { FileSpreadsheet } from "lucide-react";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { listForms } from "@/lib/review/service";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
@@ -32,12 +29,8 @@ const STATUS_LABEL: Record<string, string> = {
 export const instant = false;
 
 export default async function FormulirPage() {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  await requireOrgRole(ids.userId, ids.orgId, "member");
-  const forms = await listForms(ids.orgId);
+  const { orgId } = await requireWorkspaceSession("member");
+  const forms = await listForms(orgId);
 
   return (
     <div className="flex flex-col gap-6">
@@ -91,12 +84,13 @@ export default async function FormulirPage() {
                 </CardHeader>
                 <CardContent className="flex flex-wrap items-center justify-between gap-3">
                   {f.slug && f.status === "active" ? (
-                    <span
-                      className="rounded-md border border-border bg-muted/60 px-2 py-0.5 font-mono text-xs text-muted-foreground"
-                      title="Pratinjau — pengisian butuh tautan ber-token per penilai (?a=assignmentId) yang dibagikan dari halaman Penilaian"
+                    <Link
+                      href={`/r/${f.slug}`}
+                      className="rounded-md border border-border bg-muted/60 px-2 py-0.5 font-mono text-xs text-foreground underline-offset-4 hover:underline"
+                      title="Buka tautan formulir publik (/r/<slug>) — pengisian butuh token penilai (?a=assignmentId)"
                     >
-                      /r/{f.slug} (pratinjau)
-                    </span>
+                      /r/{f.slug}
+                    </Link>
                   ) : (
                     <span className="text-xs text-muted-foreground">
                       Tautan publik muncul setelah publish.

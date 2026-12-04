@@ -3,6 +3,10 @@
  * Waktu Jakarta = UTC+7 fixed (tanpa DST).
  */
 
+import { JAKARTA_OFFSET_MINUTES, jakartaDateISO } from "@/lib/date";
+
+export { jakartaDateISO };
+
 export const DEFAULT_GRACE_MINUTES = 15;
 export const DEFAULT_OVERTIME_THRESHOLD_MINUTES = 60;
 export const DEFAULT_RADIUS_M = 150;
@@ -44,18 +48,10 @@ export function wifiMatches(
   return allowedSsids.some((s) => s.toLowerCase() === lower);
 }
 
-const JAKARTA_OFFSET_MINUTES = 7 * 60;
-
 /** Menit sejak tengah malam WIB. */
 export function jakartaMinutes(date: Date): number {
   const utcMinutes = date.getUTCHours() * 60 + date.getUTCMinutes();
   return (utcMinutes + JAKARTA_OFFSET_MINUTES) % 1440;
-}
-
-/** Tanggal kalender WIB "YYYY-MM-DD". */
-export function jakartaDateISO(date: Date): string {
-  const shifted = new Date(date.getTime() + JAKARTA_OFFSET_MINUTES * 60_000);
-  return shifted.toISOString().slice(0, 10);
 }
 
 export function isLate(

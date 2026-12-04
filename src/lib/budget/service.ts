@@ -8,7 +8,7 @@ import {
   type Account,
   type Budget,
 } from "@/db/schema";
-import { NotFoundError, OrgScopeError, requireOrgRole } from "@/lib/org-scope";
+import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
 import { assertSafeAmount } from "@/lib/money";
 
@@ -196,5 +196,3 @@ export async function actualVsBudget(
     actual: actualByAccount.get(account.id) ?? 0,
   }));
 }
-
-void OrgScopeError;

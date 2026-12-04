@@ -1,11 +1,8 @@
 import { Suspense } from "react";
-import { redirect } from "next/navigation";
 import { ShoppingBag } from "lucide-react";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
+import { jakartaDateISO } from "@/lib/date";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import { listProducts, recentSales } from "@/lib/pos/service";
-import { jakartaDateISO } from "@/lib/attendance/rules";
 import { formatIDR } from "@/lib/money";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
@@ -32,8 +29,7 @@ import { RestockButton } from "./restock-button";
 
 export const metadata = { title: "POS" };
 
-async function PosData({ orgId, userId }: { orgId: string; userId: string }) {
-  await requireOrgRole(userId, orgId, "member");
+async function PosData({ orgId }: { orgId: string }) {
   const [products, sales] = await Promise.all([
     listProducts(orgId),
     recentSales(orgId, 10),
@@ -153,11 +149,7 @@ function PosSkeleton() {
 export const instant = false;
 
 export default async function PosPage() {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids!;
+  const { orgId } = await requireWorkspaceSession("member");
 
   return (
     <div className="flex flex-col gap-6">
@@ -168,7 +160,7 @@ export default async function PosPage() {
         actions={<AddProductDialog />}
       />
       <Suspense fallback={<PosSkeleton />}>
-        <PosData orgId={orgId} userId={userId} />
+        <PosData orgId={orgId} />
       </Suspense>
     </div>
   );

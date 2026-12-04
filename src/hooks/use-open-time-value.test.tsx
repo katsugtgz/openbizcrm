@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { act, renderHook } from "@testing-library/react";
-import { jakartaDateISO } from "@/lib/attendance/rules";
+import { jakartaDateISO } from "@/lib/date";
 import { useOpenTimeValue } from "./use-open-time-value";
 
 // 23:50 on 28 Nov in Jakarta is 16:50Z; ten minutes later it is already the

@@ -1,5 +1,6 @@
-import { describe, it, expect } from "vitest";
-import { shouldRequireSsl } from "./index";
+import { sql, type SQLWrapper } from "drizzle-orm";
+import { describe, it, expect, vi } from "vitest";
+import { executeRows, shouldRequireSsl, type DbExecutor } from "./index";
 
 describe("shouldRequireSsl (pure)", () => {
   it("loopback hosts stay plaintext", () => {
@@ -76,4 +77,48 @@ describe("shouldRequireSsl (pure)", () => {
   it("unparseable URL fails closed to false (resolveDatabaseUrl throws later)", () => {
     expect(shouldRequireSsl("not-a-url")).toBe(false);
   });
+});
+
+describe("executeRows", () => {
+  function fakeExec(result: unknown) {
+    const execute = vi.fn(async (query: SQLWrapper) => {
+      void query;
+      return result;
+    });
+    return {
+      exec: { execute } as unknown as DbExecutor,
+      execute,
+    };
+  }
+
+  it("returns rows directly when driver yields an array (postgres-js)", async () => {
+    const { exec, execute } = fakeExec([{ n: 1 }, { n: 2 }]);
+    const query = sql`SELECT 1`;
+    await expect(executeRows<{ n: number }>(exec, query)).resolves.toEqual([
+      { n: 1 },
+      { n: 2 },
+    ]);
+    expect(execute).toHaveBeenCalledWith(query);
+
+    const empty = fakeExec([]);
+    await expect(executeRows(empty.exec, query)).resolves.toEqual([]);
+  });
+
+  it("extracts rows when driver yields { rows } (Neon)", async () => {
+    const { exec } = fakeExec({ rows: [{ n: 1 }] });
+    await expect(executeRows<{ n: number }>(exec, sql`SELECT 1`)).resolves.toEqual([
+      { n: 1 },
+    ]);
+
+    const empty = fakeExec({ rows: [] });
+    await expect(executeRows(empty.exec, sql`SELECT 1`)).resolves.toEqual([]);
+  });
+
+  it.each([null, {}, { rows: "bad" }])(
+    "throws TypeError for unexpected driver result %j",
+    async (badResult) => {
+      const { exec } = fakeExec(badResult);
+      await expect(executeRows(exec, sql`SELECT 1`)).rejects.toThrow(TypeError);
+    },
+  );
 });

@@ -24,18 +24,22 @@ export class UUIDContractError extends Error {
   }
 }
 
-// Any hex-hex-variant-4 [89ab] variantUUID shape: gen_random_uuid() emits v4
-// but historical rows and fixtures may carry other hex version nibbles, and
+// Canonical UUID shape accepted by Postgres uuid columns (any hex version);
 // WorkOS IDs ("user_…", "org_…") never match this shape — that is the point.
 const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Canonical PostgreSQL UUID shape check (pure). */
+export function isUuid(value: string): boolean {
+  return UUID_RE.test(value);
+}
 
 /** Internal-ID contract check (pure): DB UUIDs only, not WorkOS IDs. */
 export function assertInternalId(
   parameter: "userId" | "orgId",
   value: string,
 ): void {
-  if (UUID_RE.test(value)) return;
+  if (isUuid(value)) return;
   // Never echo the full caller-controlled value (log/URL reflection): a
   // short preview is enough to triage which id failed the contract.
   const shown = value.length > 32 ? `${value.slice(0, 32)}…` : value;

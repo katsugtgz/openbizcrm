@@ -2,17 +2,16 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { Building2 } from "lucide-react";
 import { cn } from "cn";
-import { redirect } from "next/navigation";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
 import {
   CRM_LIST_DEFAULT_LIMIT,
+  listCompanies,
+} from "@/lib/repos/crm-repo";
+import {
   countDealsByCompany,
   getOrCreateDefaultPipeline,
-  listCompanies,
   listDeals,
-} from "@/lib/repos/crm-repo";
+} from "@/lib/deals/service";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
@@ -32,7 +31,6 @@ async function Board({
   userId: string;
   companyId?: string;
 }) {
-  await requireOrgRole(userId, orgId, "member");
   // Chip counts come from the aggregate over the whole org (no 500-row cap
   // as in listDeals); both reads need only orgId, so they run together.
   // Probe +1 (same pattern as the deals read below): exactly the limit
@@ -165,12 +163,10 @@ export default async function CrmPage({
 }: {
   searchParams: Promise<{ company?: string }>;
 }) {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  const { userId, orgId } = ids!;
-  const sp = await searchParams;
+  const [sp, { userId, orgId }] = await Promise.all([
+    searchParams,
+    requireWorkspaceSession("member"),
+  ]);
 
   return (
     <div className="flex flex-col gap-6">
@@ -187,7 +183,7 @@ export default async function CrmPage({
               </Link>
             </Button>
             <Suspense fallback={null}>
-              <CompaniesGate orgId={orgId} userId={userId} />
+              <CompaniesGate orgId={orgId} />
             </Suspense>
           </>
         }
@@ -199,14 +195,7 @@ export default async function CrmPage({
   );
 }
 
-async function CompaniesGate({
-  orgId,
-  userId,
-}: {
-  orgId: string;
-  userId: string;
-}) {
-  await requireOrgRole(userId, orgId, "member");
+async function CompaniesGate({ orgId }: { orgId: string }) {
   // Same cap as the board chips; the board shows the truncation notice.
   const rows = await listCompanies(orgId, CRM_LIST_DEFAULT_LIMIT + 1);
   return (

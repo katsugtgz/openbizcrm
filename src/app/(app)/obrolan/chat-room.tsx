@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { VoicePlayer } from "@/components/chat/voice-player";
 import { VoiceRecorder } from "@/components/chat/voice-recorder";
+import { newClientMsgId } from "@/lib/chat/voice-format";
 import { sendMessageAction } from "./actions";
 
 export interface ChatMessageView {
@@ -240,12 +241,5 @@ export function ChatRoom({
         </Button>
       </form>
     </div>
-  );
-}
-
-function newClientMsgId(): string {
-  return (
-    globalThis.crypto?.randomUUID?.() ??
-    `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
   );
 }

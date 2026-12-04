@@ -1,58 +1,153 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 
-// Fake @/db: select().from(table).where() mengembalikan baris yang diisi
-// test per tabel (kunci = objek tabel drizzle), lewat .limit() maupun await
-// langsung. Tanpa insert/update/transaction, jadi setiap percobaan menulis
-// lewat jalur ini melempar. fake.selects menghitung jumlah query.
-const fake = vi.hoisted(() => ({
-  rows: new Map<unknown, unknown>(),
-  selects: vi.fn(),
-}));
+type Row = Record<string, unknown>;
 
-vi.mock("@/db", () => ({
-  db: {
-    select: () => {
-      fake.selects();
-      return {
-        from: (table: unknown) => ({
+const fake = vi.hoisted(() => {
+  const rows = new Map<unknown, Row[]>();
+  const reads = vi.fn();
+  const locks: Array<{ sql: string; params: unknown[] }> = [];
+  const outbox: Row[] = [];
+  const outboxInsertSizes: number[] = [];
+  let txCount = 0;
+  let seq = 0;
+  let onLock: (() => void) | null = null;
+
+  const selectFrom = (table: unknown, countRead: boolean) => {
+    if (countRead) reads(table);
+    return {
+      from: (t: unknown) => {
+        if (countRead && reads.mock.calls.at(-1)?.[0] === undefined) {
+          reads.mock.calls[reads.mock.calls.length - 1] = [t];
+        }
+        return {
           where: () => {
-            const rows = (fake.rows.get(table) ?? []) as unknown[];
+            const list = [...(rows.get(t) ?? [])];
             return {
-              limit: async () => rows,
-              then: (done: (value: unknown[]) => unknown) => done(rows),
+              limit: () => ({
+                for: async () => list,
+                then: (
+                  done: (value: Row[]) => unknown,
+                  fail?: (err: unknown) => unknown,
+                ) => Promise.resolve(list).then(done, fail),
+              }),
+              then: (
+                done: (value: Row[]) => unknown,
+                fail?: (err: unknown) => unknown,
+              ) => Promise.resolve(list).then(done, fail),
             };
           },
-        }),
-      };
+        };
+      },
+    };
+  };
+
+  return {
+    rows,
+    reads,
+    locks,
+    outbox,
+    outboxInsertSizes,
+    get txCount() {
+      return txCount;
     },
-  },
+    set onLock(fn: (() => void) | null) {
+      onLock = fn;
+    },
+    reset() {
+      rows.clear();
+      locks.length = 0;
+      outbox.length = 0;
+      outboxInsertSizes.length = 0;
+      txCount = 0;
+      seq = 0;
+      onLock = null;
+    },
+    db: {
+      select: () => selectFrom(undefined, true),
+      transaction: async (run: (tx: unknown) => Promise<unknown>) => {
+        txCount += 1;
+        const snapshotLen = outbox.length;
+        const tx = {
+          execute: async (query: SQL) => {
+            locks.push(new PgDialect().sqlToQuery(query));
+            onLock?.();
+          },
+          select: () => selectFrom(undefined, false),
+          insert: (table: unknown) => ({
+            values: (values: Row | Row[]) => {
+              const list = Array.isArray(values) ? values : [values];
+              if (table === whatsappSessions) {
+                return {
+                  onConflictDoNothing: () => ({
+                    returning: async () => {
+                      const created: Row = {
+                        id: "session-lazy",
+                        status: "disconnected",
+                        ...list[0],
+                      };
+                      rows.set(whatsappSessions, [created]);
+                      return [created];
+                    },
+                  }),
+                };
+              }
+              return {
+                returning: async () => {
+                  const inserted = list.map((item) => ({
+                    id: `outbox-${++seq}`,
+                    status: "queued",
+                    attempts: 0,
+                    lastError: null,
+                    sentAt: null,
+                    claimedAt: null,
+                    createdAt: new Date(),
+                    ...item,
+                  }));
+                  if (table === whatsappOutbox) {
+                    outboxInsertSizes.push(inserted.length);
+                    outbox.push(...inserted);
+                  }
+                  return inserted;
+                },
+              };
+            },
+          }),
+        };
+        try {
+          return await run(tx);
+        } catch (err) {
+          outbox.length = snapshotLen;
+          throw err;
+        }
+      },
+    },
+  };
+});
+
+vi.mock("@/db", () => ({ db: fake.db }));
+vi.mock("@/lib/org-scope", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/org-scope")>();
+  return {
+    ...actual,
+    requireOrgRole: vi.fn(async () => ({ role: "member" as const })),
+  };
+});
+vi.mock("@/lib/repos/audit-repo", () => ({
+  recordAudit: vi.fn(async () => ({})),
 }));
 
-vi.mock("./service", () => ({
-  enqueueWhatsappMessage: vi.fn(
-    async (
-      _u: string,
-      _o: string,
-      input: { phone: string; message: string },
-    ) => ({
-      id: `row-${input.phone}`,
-      orgId: _o,
-      phone: input.phone,
-      message: input.message,
-      status: "queued",
-      attempts: 0,
-      lastError: null,
-      sentAt: null,
-      claimedAt: null,
-      createdAt: new Date(),
-    }),
-  ),
-  maskPhone: vi.fn((p: string) => `masked(${p})`),
-}));
-
-import { employees, organizations, whatsappSessions } from "@/db/schema";
-import { enqueueWhatsappMessage } from "./service";
 import {
+  employees,
+  organizations,
+  whatsappOutbox,
+  whatsappSessions,
+} from "@/db/schema";
+import { requireOrgRole } from "@/lib/org-scope";
+import { recordAudit } from "@/lib/repos/audit-repo";
+import {
+  formatHrNotifyMessage,
   shouldSendWaNotify,
   sendWaNotify,
   sendWaNotifyBatch,
@@ -60,10 +155,90 @@ import {
   type WaNotifySkipReason,
 } from "./hr-notify";
 
+const ORG = "11111111-1111-4111-8111-111111111111";
+const USER = "22222222-2222-4222-8222-222222222222";
+
 beforeEach(() => {
   vi.clearAllMocks();
-  fake.rows.clear();
+  fake.reset();
 });
+
+describe("formatHrNotifyMessage (pure)", () => {
+  it("formats attendance_late, payroll_posted, and penalty_issued with optional company header", () => {
+    expect(
+      formatHrNotifyMessage(
+        {
+          kind: "attendance_late",
+          employeeId: "e-1",
+          date: " 2026-10-19 ",
+          checkInAt: new Date("2026-10-19T02:16:00.000Z"),
+        },
+        " Sinta ",
+        " PT Maju ",
+      ),
+    ).toBe(
+      "*PT Maju*\nHalo Sinta, presensi masuk Anda tanggal 2026-10-19 tercatat terlambat.",
+    );
+
+    expect(
+      formatHrNotifyMessage(
+        { kind: "payroll_posted", employeeId: "e-1", year: 2026, month: 1 },
+        "Budi",
+      ),
+    ).toBe(
+      "Halo Budi, slip gaji periode Januari 2026 sudah tersedia. Silakan cek aplikasi untuk detailnya.",
+    );
+
+    expect(
+      formatHrNotifyMessage(
+        {
+          kind: "penalty_issued",
+          employeeId: "e-1",
+          severity: "sedang",
+          points: 10,
+          reason: " Terlambat 3x ",
+        },
+        "Rudi",
+        "PT Maju",
+      ),
+    ).toBe(
+      "*PT Maju*\nHalo Rudi, ada catatan pelanggaran baru untuk Anda.\nTingkat: Sedang\nPoin: 10\nAlasan: Terlambat 3x",
+    );
+  });
+
+  it("rejects blank employee name, date, or penalty reason", () => {
+    expect(() =>
+      formatHrNotifyMessage(
+        {
+          kind: "attendance_late",
+          employeeId: "e-1",
+          date: " ",
+          checkInAt: new Date(),
+        },
+        "Sinta",
+      ),
+    ).toThrow("wajib diisi");
+    expect(() =>
+      formatHrNotifyMessage(
+        { kind: "payroll_posted", employeeId: "e-1", year: 2026, month: 1 },
+        " ",
+      ),
+    ).toThrow("wajib diisi");
+    expect(() =>
+      formatHrNotifyMessage(
+        {
+          kind: "penalty_issued",
+          employeeId: "e-1",
+          severity: "ringan",
+          points: 5,
+          reason: " ",
+        },
+        "Rudi",
+      ),
+    ).toThrow("wajib diisi");
+  });
+});
+
 describe("shouldSendWaNotify (pure)", () => {
   const ELIGIBLE = {
     orgEnabled: true,
@@ -138,7 +313,7 @@ describe("shouldSendWaNotify (pure)", () => {
   });
 });
 
-// ---------------- sendWaNotify / sendWaNotifyBatch ----------------
+// ---------------- sendWaNotify / sendWaNotifyBatch (real service) ----------------
 
 type EmployeeRow = {
   id: string;
@@ -155,11 +330,8 @@ const SINTA: EmployeeRow = {
 };
 
 interface Seed {
-  /** null = baris org tidak ada. */
   org?: { name: string; waNotifyEnabled: boolean } | null;
-  /** null = sesi belum pernah dibuat. */
   session?: { status: string } | null;
-  /** null / kosong = karyawan tidak ditemukan di org ini. */
   staff?: EmployeeRow[] | null;
 }
 
@@ -221,16 +393,18 @@ const SKIPS: Array<[WaNotifySkipReason, Seed]> = [
   ["session_disconnected", { session: null }],
 ];
 
-const ENQUEUED = { enqueued: true, outboxId: "row-6281234567890" };
-
-describe("sendWaNotify (mocked service)", () => {
+describe("sendWaNotify (real service enqueue)", () => {
   it.each(SENDABLE)(
     "$event.kind: karyawan eligible -> satu baris outbox",
     async ({ event, message }) => {
       seed();
-      await expect(sendWaNotify("u", "o", event)).resolves.toEqual(ENQUEUED);
-      expect(vi.mocked(enqueueWhatsappMessage).mock.calls).toEqual([
-        ["u", "o", { phone: "6281234567890", message }],
+      await expect(sendWaNotify(USER, ORG, event)).resolves.toEqual({
+        enqueued: true,
+        outboxId: "outbox-1",
+      });
+      expect(fake.txCount).toBe(1);
+      expect(fake.outbox).toMatchObject([
+        { orgId: ORG, phone: "6281234567890", message },
       ]);
     },
   );
@@ -243,18 +417,19 @@ describe("sendWaNotify (mocked service)", () => {
     "$event.kind + $reason: tanpa outbox, tanpa error",
     async ({ event, reason, opts }) => {
       seed(opts);
-      await expect(sendWaNotify("u", "o", event)).resolves.toEqual({
+      await expect(sendWaNotify(USER, ORG, event)).resolves.toEqual({
         enqueued: false,
         reason,
       });
-      expect(enqueueWhatsappMessage).not.toHaveBeenCalled();
+      expect(fake.txCount).toBe(0);
+      expect(fake.outbox).toHaveLength(0);
     },
   );
 
   it("tanpa nama perusahaan: pesan tetap terkirim tanpa header", async () => {
     seed({ org: { name: "", waNotifyEnabled: true } });
-    await sendWaNotify("u", "o", SENDABLE[0]!.event);
-    expect(vi.mocked(enqueueWhatsappMessage).mock.calls[0]?.[2]).toEqual({
+    await sendWaNotify(USER, ORG, SENDABLE[0]!.event);
+    expect(fake.outbox[0]).toMatchObject({
       phone: "6281234567890",
       message:
         "Halo Sinta, presensi masuk Anda tanggal 2026-10-19 tercatat terlambat.",
@@ -262,21 +437,36 @@ describe("sendWaNotify (mocked service)", () => {
   });
 });
 
-describe("sendWaNotifyBatch (mocked service)", () => {
-  it("semua eligible -> satu baris outbox per event, urutan pertahankan", async () => {
+describe("sendWaNotifyBatch (atomic 1-tx enqueueWhatsappBatch)", () => {
+  it("semua eligible -> 1 tx, 1 role check, 1 lock, 1 multi-row insert, 1 audit, urutan terjaga", async () => {
     seed();
     const events = SENDABLE.map(({ event }) => event);
-    await expect(sendWaNotifyBatch("u", "o", events)).resolves.toEqual([
-      ENQUEUED,
-      ENQUEUED,
-      ENQUEUED,
+    await expect(sendWaNotifyBatch(USER, ORG, events)).resolves.toEqual([
+      { enqueued: true, outboxId: "outbox-1" },
+      { enqueued: true, outboxId: "outbox-2" },
+      { enqueued: true, outboxId: "outbox-3" },
     ]);
-    expect(
-      vi.mocked(enqueueWhatsappMessage).mock.calls.map((c) => c[2].message),
-    ).toEqual(SENDABLE.map(({ message }) => message));
+    expect(fake.txCount).toBe(1);
+    expect(requireOrgRole).toHaveBeenCalledTimes(1);
+    expect(fake.locks.map((l) => l.params)).toEqual([[`wa:${ORG}`]]);
+    expect(fake.outboxInsertSizes).toEqual([3]);
+    expect(fake.outbox.map((r) => r.message)).toEqual(
+      SENDABLE.map(({ message }) => message),
+    );
+    expect(recordAudit).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(recordAudit).mock.calls[0]?.[0]).toMatchObject({
+      action: "whatsapp.hr_notify.batch",
+      entity: "whatsapp_outbox",
+      entityId: null,
+      metadata: {
+        enqueued: 3,
+        skipped: 0,
+        kinds: ["attendance_late", "payroll_posted", "penalty_issued"],
+      },
+    });
   });
 
-  it("batch campuran: tiap hasil mengikuti karyawannya sendiri, satu query karyawan", async () => {
+  it("batch campuran: hanya item eligible masuk 1 multi-row tx, hasil sejajar events, 3 query baca", async () => {
     seed({
       staff: [
         SINTA,
@@ -288,7 +478,6 @@ describe("sendWaNotifyBatch (mocked service)", () => {
       { kind: "payroll_posted", employeeId: "e-sinta", year: 2026, month: 1 },
       { kind: "payroll_posted", employeeId: "e-2", year: 2026, month: 1 },
       { kind: "payroll_posted", employeeId: "e-3", year: 2026, month: 1 },
-      // ID karyawan org lain: tidak ditemukan di org ini.
       {
         kind: "payroll_posted",
         employeeId: "e-org-lain",
@@ -296,32 +485,56 @@ describe("sendWaNotifyBatch (mocked service)", () => {
         month: 1,
       },
     ];
-    await expect(sendWaNotifyBatch("u", "o", events)).resolves.toEqual([
-      ENQUEUED,
+    await expect(sendWaNotifyBatch(USER, ORG, events)).resolves.toEqual([
+      { enqueued: true, outboxId: "outbox-1" },
       { enqueued: false, reason: "employee_opt_out" },
       { enqueued: false, reason: "missing_phone" },
       { enqueued: false, reason: "missing_phone" },
     ]);
-    expect(enqueueWhatsappMessage).toHaveBeenCalledTimes(1);
-    // Org + sesi + seluruh karyawan: 3 query, bukan 2 + jumlah event.
-    expect(fake.selects).toHaveBeenCalledTimes(3);
+    expect(fake.reads).toHaveBeenCalledTimes(3);
+    expect(fake.txCount).toBe(1);
+    expect(fake.outboxInsertSizes).toEqual([1]);
+    expect(recordAudit).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(recordAudit).mock.calls[0]?.[0]).toMatchObject({
+      action: "whatsapp.hr_notify.batch",
+      metadata: { enqueued: 1, skipped: 3, kinds: ["payroll_posted"] },
+    });
   });
 
   it.each(SKIPS)(
-    "%s: seluruh batch dilewati tanpa outbox, tanpa error",
+    "%s: seluruh batch dilewati tanpa tx, role check, insert, atau audit",
     async (reason, opts) => {
       seed(opts);
       const events = SENDABLE.map(({ event }) => event);
-      await expect(sendWaNotifyBatch("u", "o", events)).resolves.toEqual(
+      await expect(sendWaNotifyBatch(USER, ORG, events)).resolves.toEqual(
         events.map(() => ({ enqueued: false, reason })),
       );
-      expect(enqueueWhatsappMessage).not.toHaveBeenCalled();
+      expect(fake.txCount).toBe(0);
+      expect(requireOrgRole).not.toHaveBeenCalled();
+      expect(fake.outbox).toHaveLength(0);
+      expect(recordAudit).not.toHaveBeenCalled();
     },
   );
 
-  it("batch kosong -> hasil kosong tanpa enqueue", async () => {
+  it("batch kosong -> hasil kosong tanpa query atau tx", async () => {
     seed();
-    await expect(sendWaNotifyBatch("u", "o", [])).resolves.toEqual([]);
-    expect(enqueueWhatsappMessage).not.toHaveBeenCalled();
+    await expect(sendWaNotifyBatch(USER, ORG, [])).resolves.toEqual([]);
+    expect(fake.reads).not.toHaveBeenCalled();
+    expect(fake.txCount).toBe(0);
+    expect(fake.outbox).toHaveLength(0);
+  });
+
+  it("disconnect race saat tx kunci sesi: melempar dan tidak meninggalkan baris parsial", async () => {
+    seed();
+    fake.onLock = () => {
+      fake.rows.set(whatsappSessions, [{ status: "disconnected" }]);
+    };
+    const events = SENDABLE.map(({ event }) => event);
+    await expect(sendWaNotifyBatch(USER, ORG, events)).rejects.toThrow(
+      "belum tersambung",
+    );
+    expect(fake.txCount).toBe(1);
+    expect(fake.outbox).toHaveLength(0);
+    expect(recordAudit).not.toHaveBeenCalled();
   });
 });

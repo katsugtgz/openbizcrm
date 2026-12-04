@@ -52,7 +52,7 @@ vi.mock("@/db", async () => {
   const { getTableName } = await import("drizzle-orm");
   type Table = Parameters<typeof getTableName>[0];
   const answer = (name: string) =>
-    name === "organizations" ? [{ id: ORG }] : [{ id: "m1" }];
+    name === "organizations" ? [{ id: ORG }] : [{ id: "m1", role: "owner" }];
   const chain = (rows: unknown[]) => {
     const c = {
       where: () => c,
@@ -97,7 +97,7 @@ beforeEach(() => {
 
 describe("resolveSessionIds — memo per render", () => {
   it("bacaan sukses dibagikan ke pemanggil lain di render yang sama", async () => {
-    const ids = { userId: USER, orgId: ORG };
+    const ids = { userId: USER, orgId: ORG, role: "owner" as const };
     await expect(resolveSessionIds(SESSION)).resolves.toEqual(ids);
     // In flight or finished: one DB read for both.
     const first = resolveSessionIds(SESSION);
@@ -116,6 +116,7 @@ describe("resolveSessionIds — memo per render", () => {
     await expect(resolveSessionIds(SESSION)).resolves.toEqual({
       userId: USER,
       orgId: ORG,
+      role: "owner",
     });
     expect(getUserByWorkosId).toHaveBeenCalledTimes(2);
   });
@@ -128,6 +129,7 @@ describe("resolveSessionIds — memo per render", () => {
     await expect(resolveSessionIds(SESSION)).resolves.toEqual({
       userId: USER,
       orgId: ORG,
+      role: "owner",
     });
     expect(getUserByWorkosId).toHaveBeenCalledTimes(2);
   });

@@ -4,9 +4,9 @@ import type { ReactNode } from "react";
 import { useMemo, useState, useTransition } from "react";
 import { Minus, Package, Plus, ShoppingCart } from "lucide-react";
 import { toast } from "sonner";
-import { floorTax } from "@/lib/invoicing/totals";
-import { formatIDR } from "@/lib/money";
-import { jakartaDateISO } from "@/lib/attendance/rules";
+import { computeDocumentTotals } from "@/lib/invoicing/totals";
+import { formatIDR, formatIDRTotal } from "@/lib/money";
+import { jakartaDateISO } from "@/lib/date";
 import { EmptyState } from "@/components/empty-state";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -86,18 +86,22 @@ export function ProductGrid({
         .filter((x) => x.product),
     [cart, products],
   );
-  const subtotal = cartItems.reduce((s, x) => s + x.product.price * x.qty, 0);
-  const unsafe = (v: number) => !Number.isSafeInteger(v);
-  const taxAmount = useMemo(() => {
+  const totals = useMemo(() => {
     try {
-      return floorTax(subtotal, Number(taxPct || "0"));
+      const doc = computeDocumentTotals(
+        cartItems.map((x) => ({ qty: x.qty, unitPrice: x.product.price })),
+        Number(taxPct || "0"),
+      );
+      return {
+        subtotal: doc.subtotal,
+        taxAmount: doc.taxAmount,
+        total: doc.total,
+        usable: true,
+      };
     } catch {
-      return 0;
+      return { subtotal: 0, taxAmount: 0, total: 0, usable: false };
     }
-  }, [subtotal, taxPct]);
-  const total = subtotal + taxAmount;
-  const totalsUsable =
-    !unsafe(subtotal) && !unsafe(taxAmount) && !unsafe(total);
+  }, [cartItems, taxPct]);
 
   function addToCart(p: Product) {
     // Toast diputus di handler: updater harus murni, karena StrictMode
@@ -156,11 +160,10 @@ export function ProductGrid({
         <CartPanel
           items={cartItems}
           hasProducts={products.length > 0}
-          unsafe={unsafe}
-          subtotal={subtotal}
-          taxAmount={taxAmount}
-          total={total}
-          totalsUsable={totalsUsable}
+          subtotal={totals.subtotal}
+          taxAmount={totals.taxAmount}
+          total={totals.total}
+          totalsUsable={totals.usable}
           onDec={dec}
           onAdd={addToCart}
           onClear={() => setCart(new Map())}
@@ -184,8 +187,8 @@ export function ProductGrid({
           checkoutDate.onOpen(next);
         }}
         itemCount={cartItems.length}
-        total={total}
-        totalsUsable={totalsUsable}
+        total={totals.total}
+        totalsUsable={totals.usable}
         taxPct={taxPct}
         onTaxPctChange={setTaxPct}
         dateValue={checkoutDate.value}
@@ -300,7 +303,6 @@ function ProductCatalog({
 function CartPanel({
   items,
   hasProducts,
-  unsafe,
   subtotal,
   taxAmount,
   total,
@@ -312,7 +314,6 @@ function CartPanel({
 }: {
   items: CartItem[];
   hasProducts: boolean;
-  unsafe: (v: number) => boolean;
   subtotal: number;
   taxAmount: number;
   total: number;
@@ -401,9 +402,7 @@ function CartPanel({
                   </Button>
                 </span>
                 <span className="ml-auto w-28 text-right text-xs font-medium tabular-nums">
-                  {unsafe(product.price * qty)
-                    ? "—"
-                    : formatIDR(product.price * qty)}
+                  {formatIDRTotal(product.price * qty)}
                 </span>
               </li>
             ))}

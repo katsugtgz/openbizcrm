@@ -1,12 +1,51 @@
-import { describe, it, expect } from "vitest";
+import { beforeEach, describe, it, expect, vi } from "vitest";
+import type { DbExecutor } from "@/lib/org-scope";
+
+const fake = vi.hoisted(() => ({
+  queries: [] as Array<{ sql: string; params: unknown[]; via: "db" | "tx" }>,
+  rows: [] as unknown[][],
+  txExec: null as unknown as DbExecutor,
+}));
+
+vi.mock("@/db", async () => {
+  const { drizzle } = await import("drizzle-orm/postgres-js");
+  const schema = await import("@/db/schema");
+  const attach = (
+    instance: ReturnType<typeof drizzle.mock>,
+    via: "db" | "tx",
+  ) => {
+    type Prepared = ReturnType<typeof instance._.session.prepareQuery>;
+    instance._.session.prepareQuery = ((query: {
+      sql: string;
+      params: unknown[];
+    }) => {
+      fake.queries.push({ sql: query.sql, params: query.params, via });
+      const prepared = {
+        execute: async () => fake.rows.shift() ?? [],
+        setToken: () => prepared,
+      };
+      return prepared as unknown as Prepared;
+    }) as typeof instance._.session.prepareQuery;
+    return instance;
+  };
+  const db = attach(drizzle.mock({ schema }), "db");
+  fake.txExec = attach(drizzle.mock({ schema }), "tx") as unknown as DbExecutor;
+  return { db };
+});
+
 import {
   createApproval,
   approve,
   reject,
   currentState,
   history,
+  saveApprovalRequest,
+  getApprovalRequest,
+  getApprovalRequestByRowId,
+  getApprovalRequestByRowIdForUpdate,
+  ApprovalNotFoundError,
   type ApprovalChain,
-} from "./engine";
+} from "./index";
 
 const oneLevel = (approverId: string): ApprovalChain => [
   { approverId, label: "Manager" },
@@ -230,5 +269,90 @@ describe("approval engine", () => {
         chain: oneLevel("u1"),
       }),
     ).toThrow(/pemohon/i);
+  });
+});
+
+describe("approval persistence (org-scoped)", () => {
+  const ORG = "11111111-1111-4111-8111-111111111111";
+  const ROW_ID = "22222222-2222-4222-8222-222222222222";
+
+  beforeEach(() => {
+    fake.queries.length = 0;
+    fake.rows.length = 0;
+  });
+
+  it("saveApprovalRequest upserts scoped by (organization_id, request_id) on db or explicit tx", async () => {
+    const req = createApproval({
+      requestId: "REQ-PERSIST-1",
+      requestedBy: "u1",
+      chain: oneLevel("u2"),
+    });
+    fake.rows.push([{ id: ROW_ID }], [{ id: ROW_ID }]);
+
+    const viaDb = await saveApprovalRequest(ORG, req);
+    expect(viaDb).toEqual({ id: ROW_ID });
+    expect(fake.queries[0].via).toBe("db");
+    expect(fake.queries[0].sql).toMatch(/insert into "approval_requests"/i);
+    expect(fake.queries[0].sql).toMatch(
+      /on conflict \("organization_id","request_id"\) do update/i,
+    );
+    expect(fake.queries[0].params).toContain(ORG);
+    expect(fake.queries[0].params).toContain("REQ-PERSIST-1");
+
+    const viaTx = await saveApprovalRequest(ORG, req, fake.txExec);
+    expect(viaTx).toEqual({ id: ROW_ID });
+    expect(fake.queries[1].via).toBe("tx");
+  });
+
+  it("getApprovalRequest returns stored state or null scoped to organization_id", async () => {
+    const req = createApproval({
+      requestId: "REQ-PERSIST-2",
+      requestedBy: "u1",
+      chain: oneLevel("u2"),
+    });
+    fake.rows.push([{ state: req }], []);
+
+    await expect(getApprovalRequest(ORG, "REQ-PERSIST-2")).resolves.toEqual(
+      req,
+    );
+    expect(fake.queries[0].sql).toContain('"request_id" = $1');
+    expect(fake.queries[0].sql).toContain('"organization_id" = $2');
+    expect(fake.queries[0].params.slice(0, 2)).toEqual(["REQ-PERSIST-2", ORG]);
+
+    await expect(getApprovalRequest(ORG, "MISSING")).resolves.toBeNull();
+  });
+
+  it("getApprovalRequestByRowId throws ApprovalNotFoundError on missing or cross-org row", async () => {
+    fake.rows.push([]);
+    await expect(getApprovalRequestByRowId(ORG, ROW_ID)).rejects.toThrow(
+      ApprovalNotFoundError,
+    );
+    expect(fake.queries[0].sql).toContain('"id" = $1');
+    expect(fake.queries[0].sql).toContain('"organization_id" = $2');
+    expect(fake.queries[0].params.slice(0, 2)).toEqual([ROW_ID, ORG]);
+  });
+
+  it("getApprovalRequestByRowIdForUpdate emits FOR UPDATE on tx and throws ApprovalNotFoundError when missing", async () => {
+    const req = createApproval({
+      requestId: "REQ-PERSIST-3",
+      requestedBy: "u1",
+      chain: oneLevel("u2"),
+    });
+    fake.rows.push([{ id: ROW_ID, state: req }], []);
+
+    const locked = await getApprovalRequestByRowIdForUpdate(
+      ORG,
+      ROW_ID,
+      fake.txExec,
+    );
+    expect(locked).toEqual({ id: ROW_ID, state: req });
+    expect(fake.queries[0].via).toBe("tx");
+    expect(fake.queries[0].sql).toMatch(/for update/i);
+    expect(fake.queries[0].sql).toContain('"id" = $1');
+    expect(fake.queries[0].sql).toContain('"organization_id" = $2');
+
+    await expect(
+      getApprovalRequestByRowIdForUpdate(ORG, ROW_ID, fake.txExec),
+    ).rejects.toThrow(ApprovalNotFoundError);
   });
 });

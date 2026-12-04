@@ -5,7 +5,7 @@
  * Format jawaban teks Indonesia untuk konteks LLM.
  */
 import { and, count, eq, gte, lt, sql } from "drizzle-orm";
-import { jakartaDateISO } from "@/lib/attendance/rules";
+import { jakartaDateISO } from "@/lib/date";
 
 /** Awal bulan berjalan (WIB) sebagai ISO "YYYY-MM-DD" perbandingan tanggal. */
 export function currentMonthStart(date: Date = new Date()): string {

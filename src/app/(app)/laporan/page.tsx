@@ -1,5 +1,3 @@
-import { redirect } from "next/navigation";
-import { eq } from "drizzle-orm";
 import {
   Fingerprint,
   GraduationCap,
@@ -7,17 +5,14 @@ import {
   Megaphone,
   TrendingUp,
 } from "lucide-react";
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
-import { listAnnouncements, listCourses } from "@/lib/review/service";
-import { listAttendances } from "@/lib/repos/hrm-repo";
-import { jakartaDateISO } from "@/lib/attendance/rules";
-import { getDealStats } from "@/lib/repos/crm-repo";
-import { financialReports } from "@/lib/accounting/service";
+import { jakartaDateISO } from "@/lib/date";
+import { requireWorkspaceSession } from "@/lib/workspace-session";
+import { incomeStatement } from "@/lib/accounting/service";
+import { listAnnouncements } from "@/lib/announcements/service";
+import { countPresentToday } from "@/lib/attendance/service";
+import { getDealStats } from "@/lib/deals/service";
+import { countCompletedCourses, listCourses } from "@/lib/lms/service";
 import { formatIDRTotal } from "@/lib/money";
-import { db } from "@/db";
-import { courseCompletions } from "@/db/schema";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
@@ -34,43 +29,31 @@ export const metadata = { title: "Laporan" };
 export const instant = false;
 
 export default async function LaporanPage() {
-  const user = await session.getSession();
-  if (!user) redirect("/login");
-  const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/dashboard");
-  await requireOrgRole(ids.userId, ids.orgId, "member");
+  const { orgId } = await requireWorkspaceSession("member");
 
   const today = jakartaDateISO(new Date());
   const [
-    completions,
-    attendancesToday,
+    completedCount,
+    presentCount,
     dealStats,
-    reports,
+    income,
     courses,
     announcements,
   ] = await Promise.all([
-    db
-      .selectDistinct({ courseId: courseCompletions.courseId })
-      .from(courseCompletions)
-      .where(eq(courseCompletions.orgId, ids.orgId)),
-    listAttendances(ids.orgId, { from: today, to: today }),
-    getDealStats(ids.orgId),
-    financialReports(ids.orgId, today.slice(0, 7)).catch(
-      () => "error" as const,
-    ),
-    listCourses(ids.orgId),
-    listAnnouncements(ids.orgId),
+    countCompletedCourses(orgId),
+    countPresentToday(orgId, today),
+    getDealStats(orgId),
+    incomeStatement(orgId, today.slice(0, 7)).catch(() => "error" as const),
+    listCourses(orgId),
+    listAnnouncements(orgId, { limit: 5 }),
   ]);
   const revenueMtd: number | "error" | null =
-    reports === "error"
+    income === "error"
       ? "error"
-      : reports
-        ? reports.income.revenue.reduce<number>((s, r) => s + r.balance, 0)
+      : income
+        ? income.revenue.reduce<number>((s, r) => s + r.balance, 0)
         : null;
   const openDeals = dealStats.open;
-  const presentCount = attendancesToday.filter((a) =>
-    ["ontime", "late", "wfh"].includes(a.status),
-  ).length;
 
   return (
     <div className="flex flex-col gap-6">
@@ -117,7 +100,7 @@ export default async function LaporanPage() {
         />
         <StatCard
           label="Kursus Selesai"
-          value={`${completions.length}`}
+          value={`${completedCount}`}
           sublabel={`dari ${courses.length} kursus`}
           icon={GraduationCap}
           tone="neutral"
@@ -139,7 +122,7 @@ export default async function LaporanPage() {
             />
           ) : (
             <div className="divide-y divide-border">
-              {announcements.slice(0, 5).map((a) => (
+              {announcements.map((a) => (
                 <div key={a.id} className="py-3 first:pt-0 last:pb-0">
                   <p className="text-sm font-semibold text-foreground">
                     {a.title}
