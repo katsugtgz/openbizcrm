@@ -2,12 +2,10 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { ArrowRight, Wallet } from "lucide-react";
-import { desc, eq } from "drizzle-orm";
-import { db } from "@/db";
-import { payrollRuns } from "@/db/schema";
+import { listPayrollRuns } from "@/lib/payroll/service";
+import { requireOrgRole } from "@/lib/org-scope";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
 import { RunPayrollDialog } from "./run-dialog";
 import { PayrollToasts } from "./toasts";
 import { EmptyState } from "@/components/empty-state";
@@ -48,12 +46,14 @@ const MONTHS = [
   "Desember",
 ];
 
-async function RunsTable({ orgId }: { orgId: string }) {
-  const runs = await db
-    .select()
-    .from(payrollRuns)
-    .where(eq(payrollRuns.orgId, orgId))
-    .orderBy(desc(payrollRuns.year), desc(payrollRuns.month));
+async function RunsTable({
+  userId,
+  orgId,
+}: {
+  userId: string;
+  orgId: string;
+}) {
+  const runs = await listPayrollRuns(userId, orgId);
 
   return (
     <Card>
@@ -154,7 +154,7 @@ export default async function PenggajianPage({
       />
 
       <Suspense fallback={<RunsSkeleton />}>
-        <RunsTable orgId={orgId} />
+        <RunsTable userId={userId} orgId={orgId} />
       </Suspense>
 
       <PayrollToasts ok={sp.ok} error={sp.error} />

@@ -4,7 +4,7 @@
  * employee reads go through repos/hrm. Unpaid-leave days come from approved
  * `izin` leave requests (izin tanpa saldo memotong gaji; cuti/sakit tidak).
  */
-import { and, eq, gte, lte } from "drizzle-orm";
+import { and, desc, eq, gte, lte } from "drizzle-orm";
 import { db } from "@/db";
 import {
   approvalRequests,
@@ -16,7 +16,7 @@ import {
 } from "@/db/schema";
 import { listEmployeesForPayroll } from "@/lib/repos/hrm-repo";
 import { pgErrorParts } from "@/lib/db-errors";
-import { requireOrgRole } from "@/lib/org-scope";
+import { hasRole, requireOrgRole } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
 import { currentState } from "@/lib/approval";
 import {
@@ -141,18 +141,41 @@ function buildPayslipInput(
   };
 }
 
+function assertValidPeriod(year: number, month: number): void {
+  if (
+    month < 1 ||
+    month > 12 ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(year)
+  ) {
+    throw new PayrollError(
+      "INVALID_MONTH",
+      "Bulan 1-12 dan tahun valid dibutuhkan.",
+    );
+  }
+}
+
 /**
  * Preview totals WITHOUT writing a run: roster and calculation inputs
  * exactly matching runPayroll (real unpaid days, real tenure) — only
- * the aggregates are returned. Auth stays with the caller (admin-only).
+ * the aggregates are returned. Admin-only.
  */
 export async function previewPayrollTotals(
+  userId: string,
   orgId: string,
   year: number,
   month: number,
 ): Promise<{ employeeCount: number; totalBruto: number; totalNet: number }> {
+  await requireOrgRole(userId, orgId, "admin");
+  assertValidPeriod(year, month);
   const staff = await listEmployeesForPayroll(orgId);
   const active = staff.filter((e) => e.status === "active");
+  if (active.length === 0) {
+    throw new PayrollError(
+      "EMPTY_RUN",
+      "Tidak ada karyawan aktif untuk digaji.",
+    );
+  }
   const unpaid = await unpaidLeaveDaysByEmployee(orgId, year, month);
   let totalBruto = 0;
   let totalNet = 0;
@@ -227,17 +250,7 @@ export async function runPayroll(
 ): Promise<RunPayrollResult> {
   await requireOrgRole(userId, orgId, "admin");
   const { year, month } = period;
-  if (
-    month < 1 ||
-    month > 12 ||
-    !Number.isInteger(month) ||
-    !Number.isInteger(year)
-  ) {
-    throw new PayrollError(
-      "INVALID_MONTH",
-      "Bulan 1-12 dan tahun valid dibutuhkan.",
-    );
-  }
+  assertValidPeriod(year, month);
 
   const [existing] = await db
     .select({ id: payrollRuns.id })
@@ -352,6 +365,18 @@ export async function runPayroll(
   return result;
 }
 
+export async function listPayrollRuns(
+  userId: string,
+  orgId: string,
+): Promise<PayrollRun[]> {
+  await requireOrgRole(userId, orgId, "member");
+  return db
+    .select()
+    .from(payrollRuns)
+    .where(eq(payrollRuns.orgId, orgId))
+    .orderBy(desc(payrollRuns.year), desc(payrollRuns.month));
+}
+
 export async function getRun(
   userId: string,
   orgId: string,
@@ -367,21 +392,72 @@ export async function getRun(
   return run;
 }
 
-export async function listPayslips(
+/**
+ * Daftar slip untuk satu run sesuai hak akses pemanggil: admin/owner melihat
+ * seluruh karyawan; member hanya melihat slip miliknya (difilter di SQL).
+ */
+export async function listPayslipsForViewer(
   userId: string,
   orgId: string,
   runId: string,
 ): Promise<Array<PayslipBreakdown & { employeeName: string }>> {
-  await requireOrgRole(userId, orgId, "member");
+  const { role } = await requireOrgRole(userId, orgId, "member");
+  const conds = [eq(payslips.orgId, orgId), eq(payslips.runId, runId)];
+  if (!hasRole(role, "admin")) {
+    conds.push(eq(employees.userId, userId));
+  }
   const rows = await db
     .select({ slip: payslips, name: employees.name })
     .from(payslips)
     .innerJoin(employees, eq(employees.id, payslips.employeeId))
-    .where(and(eq(payslips.orgId, orgId), eq(payslips.runId, runId)));
+    .where(and(...conds));
   return rows.map(({ slip, name }) => ({
     ...slip.breakdown,
     employeeName: name,
   }));
+}
+
+/**
+ * Detail satu slip gaji: hanya admin/owner atau karyawan pemilik akun
+ * (employees.userId) yang boleh mengakses.
+ */
+export async function getPayslipDetail(
+  userId: string,
+  orgId: string,
+  runId: string,
+  employeeId: string,
+): Promise<{
+  run: PayrollRun;
+  breakdown: PayslipBreakdown & { name: string };
+}> {
+  const { role } = await requireOrgRole(userId, orgId, "member");
+  const [run] = await db
+    .select()
+    .from(payrollRuns)
+    .where(and(eq(payrollRuns.id, runId), eq(payrollRuns.orgId, orgId)))
+    .limit(1);
+  if (!run) throw new PayrollError("NOT_FOUND", "Run tidak ditemukan.");
+
+  const conds = [
+    eq(payslips.orgId, orgId),
+    eq(payslips.runId, runId),
+    eq(payslips.employeeId, employeeId),
+  ];
+  if (!hasRole(role, "admin")) {
+    conds.push(eq(employees.userId, userId));
+  }
+  const [row] = await db
+    .select({ breakdown: payslips.breakdown, employeeName: employees.name })
+    .from(payslips)
+    .innerJoin(employees, eq(employees.id, payslips.employeeId))
+    .where(and(...conds))
+    .limit(1);
+  if (!row) throw new PayrollError("NOT_FOUND", "Slip gaji tidak ditemukan.");
+
+  return {
+    run,
+    breakdown: { ...row.breakdown, name: row.employeeName },
+  };
 }
 
 /**

@@ -9,7 +9,7 @@ import {
   runPayroll,
   PayrollError,
 } from "@/lib/payroll/service";
-import { requireOrgRole } from "@/lib/org-scope";
+import { OrgScopeError } from "@/lib/org-scope";
 
 async function requireSession() {
   const user = await session.getSession();
@@ -60,35 +60,18 @@ export async function previewPayrollAction(formData: FormData): Promise<
   const year = Number(formData.get("year"));
   const month = Number(formData.get("month"));
   try {
-    // Preview menampar total gaji seluruh pegawai — admin-only, sama seperti
-    // run; di dalam try agar OrgScopeError tercatat sebagai { ok:false }.
-    await requireOrgRole(userId, orgId, "admin");
-    if (
-      month < 1 ||
-      month > 12 ||
-      !Number.isInteger(month) ||
-      !Number.isInteger(year)
-    ) {
-      throw new PayrollError(
-        "INVALID_MONTH",
-        "Bulan 1-12 dan tahun valid dibutuhkan.",
-      );
-    }
     // Calculator shared with the run: roster and calculation inputs
     // (real unpaid days, real tenure) are identical, so the preview
     // cannot diverge from the run for approved izin and mid-year hires.
-    const totals = await previewPayrollTotals(orgId, year, month);
-    if (totals.employeeCount === 0) {
-      throw new PayrollError(
-        "EMPTY_RUN",
-        "Tidak ada karyawan aktif untuk digaji.",
-      );
-    }
+    const totals = await previewPayrollTotals(userId, orgId, year, month);
     return {
       ok: true,
       preview: { ...totals, month, year },
     };
   } catch (error) {
+    if (error instanceof OrgScopeError) {
+      return { ok: false, error: "Akses ditolak." };
+    }
     const message =
       error instanceof Error ? error.message : "Terjadi kesalahan.";
     return { ok: false, error: message };

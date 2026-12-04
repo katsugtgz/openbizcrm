@@ -1,13 +1,9 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { and, eq } from "drizzle-orm";
-import { db } from "@/db";
-import { employees, payslips } from "@/db/schema";
+import { PayrollError, getPayslipDetail } from "@/lib/payroll/service";
+import { formatIDR } from "@/lib/money";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
-import { hasRole, requireOrgRole } from "@/lib/org-scope";
-import { PayrollError, getRun } from "@/lib/payroll/service";
-import { formatIDR } from "@/lib/money";
 import { formatTaxStatus } from "@/lib/hrm/tax-status";
 import { Button } from "@/components/ui/button";
 import { PrintButton } from "./print-button";
@@ -62,22 +58,15 @@ export default async function PayslipPage({
   const ids = await resolveSessionIds(user);
   if (!ids) throw new Error("Tidak ada organisasi aktif.");
   const { userId, orgId } = ids;
-  const { role } = await requireOrgRole(userId, orgId, "member");
 
-  let run;
+  let detail;
   try {
-    run = await getRun(userId, orgId, runId);
+    detail = await getPayslipDetail(userId, orgId, runId, employeeId);
   } catch (error) {
     if (error instanceof PayrollError && error.code === "NOT_FOUND") notFound();
     throw error;
   }
-  const breakdown = await loadBreakdown(orgId, runId, employeeId);
-  if (!breakdown) notFound();
-  // Slip gaji sensitif: hanya admin/owner atau karyawan ybs
-  // (employees.userId). Member lain tidak boleh intip slip orang.
-  if (!hasRole(role, "admin") && breakdown.ownerUserId !== userId) notFound();
-
-  const b = breakdown;
+  const { run, breakdown: b } = detail;
 
   return (
     <div className="space-y-4">
@@ -137,21 +126,4 @@ export default async function PayslipPage({
       </article>
     </div>
   );
-}
-
-async function loadBreakdown(orgId: string, runId: string, employeeId: string) {
-  const [row] = await db
-    .select({ breakdown: payslips.breakdown, employeeName: employees.name, ownerUserId: employees.userId })
-    .from(payslips)
-    .innerJoin(employees, eq(employees.id, payslips.employeeId))
-    .where(
-      and(
-        eq(payslips.orgId, orgId),
-        eq(payslips.runId, runId),
-        eq(payslips.employeeId, employeeId),
-      ),
-    )
-    .limit(1);
-  if (!row) return null;
-  return { ...row.breakdown, name: row.employeeName, ownerUserId: row.ownerUserId };
 }

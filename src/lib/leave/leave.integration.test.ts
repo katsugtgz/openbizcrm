@@ -6,63 +6,57 @@ import { OrgScopeError } from "@/lib/org-scope";
 
 // DB-touching modules load ONLY when RUN_DB_TESTS=1: static top-level
 // @/db / repo imports would initialize the database stack even when the
-// suite is skipped (cubic P2 repos.integration.test.ts:4 — same fix
-// applied here).
-type LeaveRepo = typeof import("./repo");
+// suite is skipped (cubic P2 repos.integration.test.ts:4).
+type LeaveService = typeof import("./service");
 type OrgRepo = typeof import("@/lib/repos/org-repo");
 type UserRepo = typeof import("@/lib/repos/user-repo");
-type ApprovalMod = typeof import("@/lib/approval");
+type MemberRepo = typeof import("@/lib/repos/member-repo");
+type HrmRepo = typeof import("@/lib/repos/hrm-repo");
 
 const itDb = process.env.RUN_DB_TESTS === "1" ? it : it.skip;
 
-describe("leave repo integration", () => {
+describe("leave service integration", () => {
   const suffix = Date.now().toString(36);
   let db!: Awaited<ReturnType<() => Promise<typeof import("@/db")>>>["db"];
-  let createApproval!: ApprovalMod["createApproval"];
-  let saveApprovalRequest!: (typeof import("@/lib/approval/store"))["saveApprovalRequest"];
   let createUser!: UserRepo["createUser"];
   let createOrg!: OrgRepo["createOrg"];
-  let createLeave!: LeaveRepo["createLeave"];
-  let getOrCreateBalance!: LeaveRepo["getOrCreateBalance"];
-  let debitBalance!: LeaveRepo["debitBalance"];
-  let debitBalanceChecked!: LeaveRepo["debitBalanceChecked"];
-  let listLeaveRequests!: LeaveRepo["listLeaveRequests"];
-  let listBalances!: LeaveRepo["listBalances"];
-  let getEmployeeByUser!: LeaveRepo["getEmployeeByUser"];
+  let addMember!: MemberRepo["addMember"];
+  let getEmployeeByUser!: HrmRepo["getEmployeeByUser"];
+  let submitLeave!: LeaveService["submitLeave"];
+  let decideLeave!: LeaveService["decideLeave"];
+  let listLeaveRequests!: LeaveService["listLeaveRequests"];
+  let getEmployeeLeaveBalance!: LeaveService["getEmployeeLeaveBalance"];
+  let countPendingLeaves!: LeaveService["countPendingLeaves"];
+  let InsufficientBalanceError!: LeaveService["InsufficientBalanceError"];
 
   beforeAll(async () => {
     if (process.env.RUN_DB_TESTS !== "1") return;
     ({ db } = await import("@/db"));
-    ({ createApproval } = await import("@/lib/approval"));
-    ({ saveApprovalRequest } = await import("@/lib/approval/store"));
     ({ createUser } = await import("@/lib/repos/user-repo"));
     ({ createOrg } = await import("@/lib/repos/org-repo"));
+    ({ addMember } = await import("@/lib/repos/member-repo"));
+    ({ getEmployeeByUser } = await import("@/lib/repos/hrm-repo"));
     ({
-      createLeave,
-      getOrCreateBalance,
-      debitBalance,
+      submitLeave,
+      decideLeave,
       listLeaveRequests,
-      listBalances,
-      getEmployeeByUser,
-      debitBalanceChecked,
-    } = await import("./repo"));
+      getEmployeeLeaveBalance,
+      countPendingLeaves,
+      InsufficientBalanceError,
+    } = await import("./service"));
   });
 
   // Roundtrip may fail midway; every created resource is tracked at creation
   // time so cleanup removes each independently of orgId (cubic P2 :129).
   const createdUserIds: string[] = [];
   const createdOrgIds: string[] = [];
-  let orgId = "";
-  let employeeId = "";
 
   afterAll(async () => {
     if (process.env.RUN_DB_TESTS !== "1") return;
-    if (orgId) {
+    for (const id of createdOrgIds) {
       await db
         .delete(approvalRequests)
-        .where(eq(approvalRequests.organizationId, orgId));
-    }
-    for (const id of createdOrgIds) {
+        .where(eq(approvalRequests.organizationId, id));
       await db.delete(organizations).where(eq(organizations.id, id));
     }
     for (const id of createdUserIds) {
@@ -70,67 +64,94 @@ describe("leave repo integration", () => {
     }
   });
 
-  itDb("debitBalanceChecked: cukup men-debit, kurang melempar", async () => {
-    const owner = await createUser({
-      workosUserId: `lv2-owner-${suffix}`,
-      email: `lv2-owner-${suffix}@test.id`,
-    });
-    createdUserIds.push(owner.id);
-    const org = await createOrg(
-      { name: "Leave Org 2", slug: `lv2-org-${suffix}` },
-      owner.id,
-    );
-    createdOrgIds.push(org.id);
-    const [employee] = await db
-      .insert(employees)
-      .values({
-        orgId: org.id,
-        employeeNo: `EMP-LV2-${suffix}`,
-        name: "Sari Cuti",
-        baseSalary: 5_000_000,
-      })
-      .returning();
-    await getOrCreateBalance(owner.id, org.id, employee.id, 2026);
-    const ok = await debitBalanceChecked(
-      owner.id,
-      org.id,
-      employee.id,
-      2026,
-      "cutiRemaining",
-      5,
-    );
-    expect(ok.cutiRemaining).toBe(7);
-    await expect(
-      debitBalanceChecked(
+  itDb(
+    "submitLeave + decideLeave + InsufficientBalanceError roundtrip",
+    async () => {
+      const owner = await createUser({
+        workosUserId: `lv2-owner-${suffix}`,
+        email: `lv2-owner-${suffix}@test.id`,
+      });
+      createdUserIds.push(owner.id);
+      const approver = await createUser({
+        workosUserId: `lv2-appr-${suffix}`,
+        email: `lv2-appr-${suffix}@test.id`,
+      });
+      createdUserIds.push(approver.id);
+      const org = await createOrg(
+        { name: "Leave Org 2", slug: `lv2-org-${suffix}` },
         owner.id,
-        org.id,
-        employee.id,
-        2026,
-        "cutiRemaining",
-        99,
-      ),
-    ).rejects.toThrow("Sisa cuti tidak cukup");
-    // Saldo tak berubah setelah debit gagal.
-    expect(
-      (await getOrCreateBalance(owner.id, org.id, employee.id, 2026))
-        .cutiRemaining,
-    ).toBe(7);
-  });
+      );
+      createdOrgIds.push(org.id);
+      await addMember(owner.id, org.id, approver.id, "admin");
+
+      const [employee] = await db
+        .insert(employees)
+        .values({
+          orgId: org.id,
+          employeeNo: `EMP-LV2-${suffix}`,
+          name: "Sari Cuti",
+          baseSalary: 5_000_000,
+          userId: owner.id,
+        })
+        .returning();
+
+      const okSub = await submitLeave(owner.id, org.id, {
+        employeeId: employee.id,
+        type: "cuti",
+        startDate: "2026-08-01",
+        endDate: "2026-08-05",
+        approverId: approver.id,
+      });
+      await decideLeave(approver.id, org.id, {
+        approvalId: okSub.approvalId,
+        decision: "approve",
+      });
+      expect(
+        (await getEmployeeLeaveBalance(owner.id, org.id, employee.id, 2026))
+          .cutiRemaining,
+      ).toBe(7);
+
+      const overSub = await submitLeave(owner.id, org.id, {
+        employeeId: employee.id,
+        type: "cuti",
+        startDate: "2026-09-01",
+        endDate: "2026-09-10",
+        approverId: approver.id,
+      });
+      await expect(
+        decideLeave(approver.id, org.id, {
+          approvalId: overSub.approvalId,
+          decision: "approve",
+        }),
+      ).rejects.toThrow(InsufficientBalanceError);
+
+      // Saldo tak berubah setelah approval gagal karena overdraft.
+      expect(
+        (await getEmployeeLeaveBalance(owner.id, org.id, employee.id, 2026))
+          .cutiRemaining,
+      ).toBe(7);
+    },
+  );
 
   itDb(
-    "create request, list with joined state, balance roundtrip",
+    "submit, list with joined state, countPendingLeaves, balance & org guards",
     async () => {
       const owner = await createUser({
         workosUserId: `lv-owner-${suffix}`,
         email: `lv-owner-${suffix}@test.id`,
       });
       createdUserIds.push(owner.id);
+      const approver = await createUser({
+        workosUserId: `lv-appr-${suffix}`,
+        email: `lv-appr-${suffix}@test.id`,
+      });
+      createdUserIds.push(approver.id);
       const org = await createOrg(
         { name: "Leave Org", slug: `lv-org-${suffix}` },
         owner.id,
       );
       createdOrgIds.push(org.id);
-      orgId = org.id;
+      await addMember(owner.id, org.id, approver.id, "admin");
 
       // outsider: user WITHOUT membership — must be rejected everywhere
       const outsider = await createUser({
@@ -142,90 +163,74 @@ describe("leave repo integration", () => {
       const [employee] = await db
         .insert(employees)
         .values({
-          orgId,
+          orgId: org.id,
           employeeNo: `EMP-LV-${suffix}`,
           name: "Budi Cuti",
           baseSalary: 5_000_000,
           userId: owner.id,
         })
         .returning();
-      employeeId = employee.id;
 
-      // approval chain + leave row
-      const approval = createApproval({
-        requestId: `LV-${suffix}`,
-        requestedBy: owner.id,
-        chain: [{ approverId: "admin-x", label: "Atasan" }],
-      });
-      await saveApprovalRequest(orgId, approval);
-      const [approvalRow] = await db
-        .select({ id: approvalRequests.id })
-        .from(approvalRequests)
-        .where(eq(approvalRequests.requestId, `LV-${suffix}`))
-        .limit(1);
-
-      const row = await createLeave(owner.id, orgId, {
-        employeeId,
+      const { request, approvalId } = await submitLeave(owner.id, org.id, {
         type: "cuti",
         startDate: "2026-07-10",
         endDate: "2026-07-12",
         reason: "acara keluarga",
-        approvalId: approvalRow.id,
+        approverId: approver.id,
       });
-      expect(row.approvalId).toBe(approvalRow.id);
-      expect(row.startDate).toBe("2026-07-10");
+      expect(request.approvalId).toBe(approvalId);
+      expect(request.startDate).toBe("2026-07-10");
 
-      const listed = await listLeaveRequests(owner.id, orgId);
+      const listed = await listLeaveRequests(owner.id, org.id);
       expect(listed).toHaveLength(1);
       expect(listed[0].requesterName).toBe("Budi Cuti");
       expect(listed[0].status).toBe("pending");
-      expect(listed[0].currentApproverId).toBe("admin-x");
+      expect(listed[0].currentApproverId).toBe(approver.id);
+      expect(await countPendingLeaves(owner.id, org.id)).toBe(1);
 
       // org scope guard
-      await expect(listLeaveRequests(outsider.id, orgId)).rejects.toThrow(
+      await expect(listLeaveRequests(outsider.id, org.id)).rejects.toThrow(
         OrgScopeError,
       );
       await expect(
-        createLeave(outsider.id, orgId, {
-          employeeId,
+        submitLeave(outsider.id, org.id, {
+          employeeId: employee.id,
           type: "cuti",
           startDate: "2026-08-01",
           endDate: "2026-08-02",
-          approvalId: approvalRow.id,
+          approverId: approver.id,
         }),
       ).rejects.toThrow(OrgScopeError);
 
-      // balance: create, debit, floor
-      const bal = await getOrCreateBalance(owner.id, orgId, employeeId, 2026);
-      expect(bal.cutiRemaining).toBe(12);
-      expect(
-        (await getOrCreateBalance(owner.id, orgId, employeeId, 2026)).id,
-      ).toBe(bal.id);
-      const debited = await debitBalance(
+      // employee balance defaults & post-approve deduction
+      const bal0 = await getEmployeeLeaveBalance(
         owner.id,
-        orgId,
-        employeeId,
+        org.id,
+        employee.id,
         2026,
-        "cutiRemaining",
-        5,
       );
-      expect(debited.cutiRemaining).toBe(7);
-      await expect(
-        debitBalance(owner.id, orgId, employeeId, 2026, "izinRemaining", 99),
-      ).resolves.toMatchObject({ izinRemaining: 0 });
-      expect(await listBalances(owner.id, orgId, 2026)).toHaveLength(1);
-      expect(await listBalances(owner.id, orgId, 1999)).toHaveLength(0);
-
-      // employee lookup
-      expect(await getEmployeeByUser(owner.id, orgId)).toEqual({
-        id: employeeId,
+      expect(bal0.cutiRemaining).toBe(12);
+      await decideLeave(approver.id, org.id, {
+        approvalId,
+        decision: "approve",
       });
+      const bal1 = await getEmployeeLeaveBalance(
+        owner.id,
+        org.id,
+        employee.id,
+        2026,
+      );
+      expect(bal1.cutiRemaining).toBe(9);
+      expect(await countPendingLeaves(owner.id, org.id)).toBe(0);
+
+      // employee lookup via hrm-repo (orgId, userId)
+      expect((await getEmployeeByUser(org.id, owner.id))?.id).toBe(employee.id);
       const ghost = await createUser({
         workosUserId: `lv-ghost-${suffix}`,
         email: `lv-ghost-${suffix}@test.id`,
       });
       createdUserIds.push(ghost.id);
-      expect(await getEmployeeByUser(ghost.id, orgId)).toBeNull();
+      expect(await getEmployeeByUser(org.id, ghost.id)).toBeNull();
     },
   );
 });

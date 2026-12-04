@@ -31,7 +31,6 @@ export async function issuePenaltyAction(
   const reason = String(formData.get("reason") ?? "");
   const note = String(formData.get("note") ?? "");
   try {
-    if (!employeeId) throw new PenaltyValidationError("Pilih karyawan.");
     await issuePenalty(userId, orgId, {
       employeeId,
       severity,

@@ -1,19 +1,27 @@
 import "dotenv/config";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { and, eq } from "drizzle-orm";
-import { employees, orgMemberships, organizations, users } from "@/db/schema";
-import { OrgScopeError } from "@/lib/org-scope";
+import {
+  attendances,
+  departments,
+  employees,
+  orgMemberships,
+  organizations,
+  users,
+} from "@/db/schema";
+import { NotFoundError } from "@/lib/org-scope";
 import { MoneyError } from "@/lib/money";
 
 // DB-touching modules load ONLY when RUN_DB_TESTS=1: static top-level
 // @/db / repo imports would initialize the database stack even when the
-// suite is skipped (cubic P2 repos.integration.test.ts:4 — same fix
-// applied here).
+// suite is skipped (cubic P2 repos.integration.test.ts:4).
 type OrgRepo = typeof import("@/lib/repos/org-repo");
 type UserRepo = typeof import("@/lib/repos/user-repo");
 type BranchRepo = typeof import("@/lib/repos/branch-repo");
 type MemberRepo = typeof import("@/lib/repos/member-repo");
 type HrmRepo = typeof import("@/lib/repos/hrm-repo");
+type AttendanceService = typeof import("@/lib/attendance/service");
+type LeaveService = typeof import("@/lib/leave/service");
 
 const itDb = process.env.RUN_DB_TESTS === "1" ? it : it.skip;
 
@@ -24,17 +32,14 @@ describe("hrm repos integration", () => {
   let createUser!: UserRepo["createUser"];
   let createBranch!: BranchRepo["createBranch"];
   let addMember!: MemberRepo["addMember"];
-  let createDepartment!: HrmRepo["createDepartment"];
   let createEmployee!: HrmRepo["createEmployee"];
-  let createShift!: HrmRepo["createShift"];
-  let createOfficeWifi!: HrmRepo["createOfficeWifi"];
-  let getLeaveBalance!: HrmRepo["getLeaveBalance"];
-  let listAttendances!: HrmRepo["listAttendances"];
-  let markAttendance!: HrmRepo["markAttendance"];
-  let actLeaveApproval!: HrmRepo["actLeaveApproval"];
-  let createLeaveRequest!: HrmRepo["createLeaveRequest"];
   let updateEmployee!: HrmRepo["updateEmployee"];
+  let getEmployeeByUser!: HrmRepo["getEmployeeByUser"];
   let throwIfLinkRace!: HrmRepo["throwIfLinkRace"];
+  let listAttendances!: AttendanceService["listAttendances"];
+  let submitLeave!: LeaveService["submitLeave"];
+  let decideLeave!: LeaveService["decideLeave"];
+  let getEmployeeLeaveBalance!: LeaveService["getEmployeeLeaveBalance"];
 
   beforeAll(async () => {
     if (process.env.RUN_DB_TESTS !== "1") return;
@@ -43,19 +48,11 @@ describe("hrm repos integration", () => {
     ({ createUser } = await import("@/lib/repos/user-repo"));
     ({ createBranch } = await import("@/lib/repos/branch-repo"));
     ({ addMember } = await import("@/lib/repos/member-repo"));
-    ({
-      createDepartment,
-      createEmployee,
-      createShift,
-      createOfficeWifi,
-      getLeaveBalance,
-      listAttendances,
-      markAttendance,
-      actLeaveApproval,
-      createLeaveRequest,
-      updateEmployee,
-      throwIfLinkRace,
-    } = await import("@/lib/repos/hrm-repo"));
+    ({ createEmployee, updateEmployee, getEmployeeByUser, throwIfLinkRace } =
+      await import("@/lib/repos/hrm-repo"));
+    ({ listAttendances } = await import("@/lib/attendance/service"));
+    ({ submitLeave, decideLeave, getEmployeeLeaveBalance } =
+      await import("@/lib/leave/service"));
   });
 
   // Roundtrip may fail midway; every created resource is tracked at creation
@@ -91,20 +88,13 @@ describe("hrm repos integration", () => {
       email: `it-hrm-app-${suffix}@test.id`,
     });
     createdUserIds.push(approver.id);
-    // Owner is admin-rank, so the approval chain [approver] works.
     await addMember(owner.id, org.id, approver.id, "admin");
 
-    const dept = await createDepartment(owner.id, org.id, { name: "Eng" });
+    const [dept] = await db
+      .insert(departments)
+      .values({ orgId: org.id, name: "Eng" })
+      .returning();
     const branch = await createBranch(owner.id, org.id, { name: "HQ HRM" });
-    await createShift(owner.id, org.id, {
-      name: "Office",
-      startTime: "09:00",
-      endTime: "17:00",
-    });
-    await createOfficeWifi(owner.id, org.id, {
-      branchId: branch.id,
-      ssid: `OFFICE-${suffix}`,
-    });
 
     const employee = await createEmployee(owner.id, org.id, {
       departmentId: dept.id,
@@ -113,7 +103,9 @@ describe("hrm repos integration", () => {
       name: "Tes Karyawan",
       taxStatus: "TK1",
       baseSalary: 10_000_000,
+      linkedUserId: owner.id,
     });
+    expect((await getEmployeeByUser(org.id, owner.id))?.id).toBe(employee.id);
     await expect(
       createEmployee(owner.id, org.id, {
         employeeNo: "EMP-T2",
@@ -122,7 +114,7 @@ describe("hrm repos integration", () => {
       }),
     ).rejects.toThrow(MoneyError);
 
-    // cross-org guard: org lain tak bisa lihat
+    // cross-org target guard: missing or foreign employee throws NotFoundError
     const other = await createUser({
       workosUserId: `it-hrm-o-${suffix}`,
       email: `it-hrm-o-${suffix}@test.id`,
@@ -134,29 +126,18 @@ describe("hrm repos integration", () => {
     );
     createdOrgIds.push(otherOrg.id);
     await expect(
-      // employee dari org A diakses via org B (requireEmployee lempar)
-      markAttendance(owner.id, otherOrg.id, {
-        employeeId: employee.id,
-        date: "2026-10-19",
-      }),
-    ).rejects.toThrow(OrgScopeError);
+      updateEmployee(other.id, otherOrg.id, employee.id, { name: "Hijack" }),
+    ).rejects.toThrow(NotFoundError);
 
-    // attendance: mark + upsert per employee+date
-    const a1 = await markAttendance(owner.id, org.id, {
-      employeeId: employee.id,
-      date: "2026-10-19",
-      status: "late",
-      method: "wifi",
-      overtimeMinutes: 60,
-    });
-    expect(a1.status).toBe("late");
-    const a2 = await markAttendance(owner.id, org.id, {
+    // attendance read
+    await db.insert(attendances).values({
+      orgId: org.id,
       employeeId: employee.id,
       date: "2026-10-19",
       status: "ontime",
+      method: "wifi",
       overtimeMinutes: 0,
     });
-    expect(a2.id).toBe(a1.id); // upsert sama row
     const rows = await listAttendances(org.id, {
       from: "2026-10-19",
       to: "2026-10-19",
@@ -164,43 +145,55 @@ describe("hrm repos integration", () => {
     expect(rows).toHaveLength(1);
 
     // leave: balance default 12/12, request cuti 3 hari, approve memotong
-    const bal0 = await getLeaveBalance(org.id, employee.id, 2026);
+    const bal0 = await getEmployeeLeaveBalance(
+      owner.id,
+      org.id,
+      employee.id,
+      2026,
+    );
     expect(bal0.cutiRemaining).toBe(12);
 
-    const { request } = await createLeaveRequest(owner.id, org.id, {
+    const sub1 = await submitLeave(owner.id, org.id, {
       employeeId: employee.id,
       type: "cuti",
       startDate: "2026-11-02",
       endDate: "2026-11-04",
       approverId: approver.id,
     });
-    expect(request.approvalId).toBeTruthy();
-
-    // reject dulu: balance tidak berkurang
-    await actLeaveApproval(approver.id, org.id, request.id, "reject");
-    const bal1 = await getLeaveBalance(org.id, employee.id, 2026);
+    await decideLeave(approver.id, org.id, {
+      approvalId: sub1.approvalId,
+      decision: "reject",
+    });
+    const bal1 = await getEmployeeLeaveBalance(
+      owner.id,
+      org.id,
+      employee.id,
+      2026,
+    );
     expect(bal1.cutiRemaining).toBe(12);
 
-    // request kedua, approve: cutiRemaining 12 -> 9
-    const { request: req2 } = await createLeaveRequest(owner.id, org.id, {
+    const sub2 = await submitLeave(owner.id, org.id, {
       employeeId: employee.id,
       type: "cuti",
       startDate: "2026-11-09",
       endDate: "2026-11-11",
       approverId: approver.id,
     });
-    const status = await actLeaveApproval(
-      approver.id,
+    const res2 = await decideLeave(approver.id, org.id, {
+      approvalId: sub2.approvalId,
+      decision: "approve",
+    });
+    expect(res2.status).toBe("approved");
+    const bal2 = await getEmployeeLeaveBalance(
+      owner.id,
       org.id,
-      req2.id,
-      "approve",
+      employee.id,
+      2026,
     );
-    expect(status).toBe("approved");
-    const bal2 = await getLeaveBalance(org.id, employee.id, 2026);
     expect(bal2.cutiRemaining).toBe(9);
 
     // self-approval ditolak oleh engine
-    const { request: req3 } = await createLeaveRequest(owner.id, org.id, {
+    const sub3 = await submitLeave(owner.id, org.id, {
       employeeId: employee.id,
       type: "izin",
       startDate: "2026-11-16",
@@ -208,7 +201,10 @@ describe("hrm repos integration", () => {
       approverId: approver.id,
     });
     await expect(
-      actLeaveApproval(owner.id, org.id, req3.id, "approve"),
+      decideLeave(owner.id, org.id, {
+        approvalId: sub3.approvalId,
+        decision: "approve",
+      }),
     ).rejects.toThrow(/self-approval/i);
   });
 
@@ -236,7 +232,6 @@ describe("hrm repos integration", () => {
     createdUserIds.push(outsider.id);
 
     const base = { taxStatus: "TK0" as const, baseSalary: 5_000_000 };
-    // Bukan member: tolak saat create.
     await expect(
       createEmployee(owner.id, org.id, {
         ...base,
@@ -245,7 +240,6 @@ describe("hrm repos integration", () => {
         linkedUserId: outsider.id,
       }),
     ).rejects.toThrow(/tidak terdaftar/);
-    // Tautkan member: ok.
     const emp1 = await createEmployee(owner.id, org.id, {
       ...base,
       employeeNo: "LINK-1",
@@ -253,7 +247,6 @@ describe("hrm repos integration", () => {
       linkedUserId: member.id,
     });
     expect(emp1.userId).toBe(member.id);
-    // Sudah tertaut: tolak saat create kedua.
     await expect(
       createEmployee(owner.id, org.id, {
         ...base,
@@ -262,7 +255,6 @@ describe("hrm repos integration", () => {
         linkedUserId: member.id,
       }),
     ).rejects.toThrow(/sudah tertaut/);
-    // Sudah tertaut: tolak saat update karyawan lain.
     const emp2 = await createEmployee(owner.id, org.id, {
       ...base,
       employeeNo: "LINK-3",
@@ -305,8 +297,6 @@ describe("hrm repos integration", () => {
       employeeNo: "RACE-B",
       name: "B",
     });
-    // Satu pemenang, satu pesan ramah — baik lewat pre-check maupun
-    // mapping 23505, pesannya sama sehingga assertion deterministik.
     const results = await Promise.allSettled([
       updateEmployee(owner.id, org.id, a.id, { linkedUserId: member.id }),
       updateEmployee(owner.id, org.id, b.id, { linkedUserId: member.id }),
@@ -319,7 +309,6 @@ describe("hrm repos integration", () => {
       /sudah tertaut/,
     );
 
-    // Mapping cabang deterministik: bentuk drizzle asli + passthrough.
     const drizzleRace = Object.assign(new Error("duplicate key"), {
       cause: { code: "23505", constraint: "employees_org_user_unique" },
     });
@@ -359,7 +348,6 @@ describe("hrm repos integration", () => {
       name: "Lama",
       linkedUserId: member.id,
     });
-    // User keluar org: update lain tetap jalan, tautan basi dipertahankan.
     await db
       .delete(orgMemberships)
       .where(

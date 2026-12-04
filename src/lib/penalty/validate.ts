@@ -1,7 +1,8 @@
 /**
- * Validasi murni poin penalti (SPEC #25) — nol impor server sehingga bisa
+ * Validasi murni poin penalti (SPEC #25) — nol impor DB sehingga bisa
  * diuji tanpa DB. Aturan ganda dijaga di DB (check points 1..100).
  */
+import { ValidationError } from "@/lib/safe-redirect-error";
 
 export const PENALTY_SEVERITIES = ["ringan", "sedang", "berat"] as const;
 
@@ -20,7 +21,7 @@ export const PENALTY_POINTS_MAX = 100;
 export const PENALTY_REASON_MAX_LENGTH = 500;
 export const PENALTY_NOTE_MAX_LENGTH = 1000;
 
-export class PenaltyValidationError extends Error {
+export class PenaltyValidationError extends ValidationError {
   constructor(message: string) {
     super(message);
     this.name = "PenaltyValidationError";
@@ -69,8 +70,4 @@ export function assertPenaltyNote(note: string): string | null {
     );
   }
   return trimmed;
-}
-
-export function totalPenaltyPoints(rows: { points: number }[]): number {
-  return rows.reduce((sum, r) => sum + r.points, 0);
 }
