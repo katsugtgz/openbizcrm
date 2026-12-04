@@ -9,6 +9,7 @@ import {
   completeCourse,
   createCourse,
 } from "@/lib/review/service";
+import { safeActionError, ValidationError } from "@/lib/safe-redirect-error";
 
 export interface ActionResult {
   ok: boolean;
@@ -20,14 +21,14 @@ async function requireSession() {
   const user = await session.getSession();
   if (!user) redirect("/login");
   const ids = await resolveSessionIds(user);
-  if (!ids) throw new Error("Tidak ada organisasi aktif.");
+  if (!ids) throw new ValidationError("Tidak ada organisasi aktif.");
   return { user, ...ids };
 }
 
 function fail(error: unknown): ActionResult {
   return {
     ok: false,
-    error: error instanceof Error ? error.message : "Gagal.",
+    error: safeActionError(error, "Gagal memproses pelatihan."),
   };
 }
 
@@ -37,7 +38,7 @@ export async function createCourseAction(
   const { userId, orgId } = await requireSession();
   const title = String(formData.get("title") ?? "").trim();
   try {
-    if (!title) throw new Error("Judul kursus wajib diisi.");
+    if (!title) throw new ValidationError("Judul kursus wajib diisi.");
     const course = await createCourse(userId, orgId, {
       title,
       description: String(formData.get("description") ?? "").trim() || null,

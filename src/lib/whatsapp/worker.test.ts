@@ -20,6 +20,8 @@ const row = (
   lastError: null,
   sentAt: null,
   claimedAt: null,
+  claimToken: null,
+  dedupeKey: null,
   createdAt: new Date(),
 });
 
@@ -33,6 +35,10 @@ vi.mock("./service", () => ({
   claimOutbox: vi.fn(async () => true),
   releaseClaimedOutbox: vi.fn(async () => true),
   reclaimStuckOutbox: vi.fn(async () => 0),
+  recordWorkerHeartbeat: vi.fn(async () => ({
+    status: "connected",
+    desiredStatus: "connected",
+  })),
   resolveOutbox: vi.fn(
     async (
       _u: string,
@@ -104,6 +110,8 @@ describe("worker drain (mocked service)", () => {
         lastError: null,
         sentAt: null,
         claimedAt: null,
+        claimToken: null,
+        dedupeKey: null,
         createdAt: new Date(),
       },
       {
@@ -116,6 +124,8 @@ describe("worker drain (mocked service)", () => {
         lastError: null,
         sentAt: null,
         claimedAt: null,
+        claimToken: null,
+        dedupeKey: null,
         createdAt: new Date(),
       },
     ]);

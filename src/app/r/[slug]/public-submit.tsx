@@ -18,11 +18,11 @@ import type { ReviewFormField } from "@/db/schema";
  */
 export function PublicSubmit({
   slug,
-  assignmentId,
+  token,
   fields,
 }: {
   slug: string;
-  assignmentId: string;
+  token: string;
   fields: ReviewFormField[];
 }) {
   const [pending, startTransition] = useTransition();
@@ -43,7 +43,7 @@ export function PublicSubmit({
     }
     const payload = new FormData();
     payload.set("slug", slug);
-    payload.set("assignmentId", assignmentId);
+    payload.set("token", token);
     payload.set("answers", JSON.stringify(answers));
     startTransition(async () => {
       const result = await submitPublicResponseAction(payload);

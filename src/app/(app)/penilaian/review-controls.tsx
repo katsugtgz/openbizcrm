@@ -70,7 +70,7 @@ export function ReviewFormActions({
       {form.slug && (
         <span
           className="text-xs text-muted-foreground"
-          title="Pengisian publik butuh tautan ber-token per penilai (/r/<slug>?a=<assignmentId>); penilai internal mengisi lewat halaman ini"
+          title="Pengisian publik butuh tautan ber-token per penilai (/r/<slug>?a=<publicToken>); penilai internal mengisi lewat halaman ini"
         >
           Pratinjau: /r/{form.slug}
         </span>
@@ -157,10 +157,7 @@ export function SubmitReviewForm({
             <div key={f.key} className="space-y-2">
               {f.type === "checkbox" ? (
                 <label className="flex cursor-pointer items-center gap-2.5 text-sm">
-                  <Checkbox
-                    name={f.key}
-                    aria-label={f.label}
-                  />
+                  <Checkbox name={f.key} aria-label={f.label} />
                   {f.label}
                   {f.required && <span className="text-destructive">*</span>}
                 </label>

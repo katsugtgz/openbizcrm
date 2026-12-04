@@ -29,6 +29,25 @@ import {
   type TaskStatus,
 } from "@/lib/tasks/service";
 import { startTimer, stopTimer } from "@/lib/timesheet/service";
+import { assertISODate } from "@/lib/accounting/engine";
+import { isUuid } from "@/app/api/_lib/guards";
+import { safeActionError, ValidationError } from "@/lib/safe-redirect-error";
+
+const PROJECT_STATUSES = new Set([
+  "planning",
+  "active",
+  "on_hold",
+  "done",
+  "cancelled",
+] as const);
+const TASK_PRIORITIES = new Set(["low", "medium", "high", "urgent"] as const);
+const TASK_STATUSES = new Set([
+  "todo",
+  "in_progress",
+  "review",
+  "done",
+  "blocked",
+] as const);
 
 export interface ActionResult {
   ok: boolean;
@@ -50,7 +69,7 @@ async function requireSession() {
 }
 
 function errMessage(error: unknown): string {
-  return error instanceof Error ? error.message : "Terjadi kesalahan.";
+  return safeActionError(error, "Terjadi kesalahan.");
 }
 
 // ---------------- Projects ----------------
@@ -60,9 +79,13 @@ export async function createProjectAction(
 ): Promise<ActionResult> {
   const { userId, orgId } = await requireSession();
   const name = String(formData.get("name") ?? "").trim();
-  const clientCompanyId = String(formData.get("clientCompanyId") ?? "") || null;
+  const clientCompanyId =
+    String(formData.get("clientCompanyId") ?? "").trim() || null;
   try {
-    if (!name) throw new Error("Nama proyek wajib diisi.");
+    if (!name) throw new ValidationError("Nama proyek wajib diisi.");
+    if (clientCompanyId && !isUuid(clientCompanyId)) {
+      throw new ValidationError("Perusahaan klien tidak valid.");
+    }
     await createProject(userId, orgId, { name, clientCompanyId });
   } catch (error) {
     return { ok: false, error: errMessage(error) };
@@ -77,6 +100,14 @@ export async function updateProjectStatusAction(
 ): Promise<ActionResult> {
   const { userId, orgId } = await requireSession();
   try {
+    if (!isUuid(projectId)) throw new ValidationError("Proyek tidak valid.");
+    if (
+      !PROJECT_STATUSES.has(
+        status as "planning" | "active" | "on_hold" | "done" | "cancelled",
+      )
+    ) {
+      throw new ValidationError("Status proyek tidak valid.");
+    }
     await updateProject(userId, orgId, projectId, {
       status: status as
         "planning" | "active" | "on_hold" | "done" | "cancelled",
@@ -94,6 +125,7 @@ export async function deleteProjectAction(
 ): Promise<ActionResult> {
   const { userId, orgId } = await requireSession();
   try {
+    if (!isUuid(projectId)) throw new ValidationError("Proyek tidak valid.");
     await deleteProject(userId, orgId, projectId);
   } catch (error) {
     return { ok: false, error: errMessage(error) };
@@ -108,12 +140,19 @@ export async function createTaskAction(
   formData: FormData,
 ): Promise<ActionResult> {
   const { userId, orgId } = await requireSession();
-  const projectId = String(formData.get("projectId") ?? "");
+  const projectId = String(formData.get("projectId") ?? "").trim();
   const title = String(formData.get("title") ?? "").trim();
-  const priority = String(formData.get("priority") ?? "medium");
-  const dueDate = String(formData.get("dueDate") ?? "") || null;
+  const priority = String(formData.get("priority") ?? "medium").trim();
+  const dueDate = String(formData.get("dueDate") ?? "").trim() || null;
   try {
-    if (!title) throw new Error("Judul task wajib diisi.");
+    if (!isUuid(projectId)) throw new ValidationError("Proyek tidak valid.");
+    if (!title) throw new ValidationError("Judul task wajib diisi.");
+    if (
+      !TASK_PRIORITIES.has(priority as "low" | "medium" | "high" | "urgent")
+    ) {
+      throw new ValidationError("Prioritas task tidak valid.");
+    }
+    if (dueDate) assertISODate(dueDate, "Tanggal jatuh tempo");
     await createTask(userId, orgId, projectId, {
       title,
       priority: priority as "low" | "medium" | "high" | "urgent",
@@ -134,6 +173,15 @@ export async function reorderTaskAction(
 ): Promise<ActionResult> {
   const { userId, orgId } = await requireSession();
   try {
+    if (!isUuid(projectId) || !isUuid(taskId)) {
+      throw new ValidationError("Proyek atau task tidak valid.");
+    }
+    if (!TASK_STATUSES.has(toStatus as TaskStatus)) {
+      throw new ValidationError("Status task tidak valid.");
+    }
+    if (!Number.isFinite(toIndex)) {
+      throw new ValidationError("Posisi task tidak valid.");
+    }
     await reorderTask(
       userId,
       orgId,
@@ -157,7 +205,12 @@ export async function setTaskDueAction(
 ): Promise<ActionResult> {
   const { userId, orgId } = await requireSession();
   try {
-    await updateTask(userId, orgId, taskId, { dueDate: dueDate || null });
+    if (!isUuid(projectId) || !isUuid(taskId)) {
+      throw new ValidationError("Proyek atau task tidak valid.");
+    }
+    const cleanDate = dueDate.trim();
+    if (cleanDate) assertISODate(cleanDate, "Tanggal jatuh tempo");
+    await updateTask(userId, orgId, taskId, { dueDate: cleanDate || null });
   } catch (error) {
     return { ok: false, error: errMessage(error) };
   }
@@ -171,6 +224,9 @@ export async function deleteTaskAction(
 ): Promise<ActionResult> {
   const { userId, orgId } = await requireSession();
   try {
+    if (!isUuid(projectId) || !isUuid(taskId)) {
+      throw new ValidationError("Proyek atau task tidak valid.");
+    }
     await deleteTask(userId, orgId, taskId);
   } catch (error) {
     return { ok: false, error: errMessage(error) };
@@ -187,6 +243,9 @@ export async function startTimerAction(
 ): Promise<ActionResult> {
   const { userId, orgId } = await requireSession();
   try {
+    if (!isUuid(projectId) || !isUuid(taskId)) {
+      throw new ValidationError("Proyek atau task tidak valid.");
+    }
     await startTimer(userId, orgId, taskId);
   } catch (error) {
     return { ok: false, error: errMessage(error) };
@@ -216,18 +275,21 @@ export async function createTemplateAction(
 ): Promise<ActionResult> {
   const { userId, orgId } = await requireSession();
   const name = String(formData.get("name") ?? "").trim();
-  const priorityRaw = String(formData.get("priority") ?? "medium");
-  const priority = (TEMPLATE_PRIORITIES as readonly string[]).includes(
-    priorityRaw,
-  )
-    ? (priorityRaw as (typeof TEMPLATE_PRIORITIES)[number])
-    : "medium";
+  const priorityRaw = String(formData.get("priority") ?? "medium").trim();
   try {
-    if (!name) throw new Error("Nama template wajib diisi.");
+    if (
+      !TEMPLATE_PRIORITIES.includes(
+        priorityRaw as (typeof TEMPLATE_PRIORITIES)[number],
+      )
+    ) {
+      throw new ValidationError("Prioritas template tidak valid.");
+    }
+    const priority = priorityRaw as (typeof TEMPLATE_PRIORITIES)[number];
+    if (!name) throw new ValidationError("Nama template wajib diisi.");
     // Nama jadi title task daily — ikut batas b-tree index (cubic P2 0012:3),
     // sama dengan TASK_TITLE_MAX di task service.
     if (name.length > TASK_TITLE_MAX)
-      throw new Error(`Nama template maksimal ${TASK_TITLE_MAX} karakter.`);
+      throw new ValidationError("Nama template melebihi batas karakter.");
     // createProject membutuhkan role admin; template dibatasi admin juga.
     await requireOrgRole(userId, orgId, "admin");
     await db.insert(taskTemplates).values({ orgId, name, priority });
@@ -243,6 +305,7 @@ export async function deleteTemplateAction(
 ): Promise<ActionResult> {
   const { userId, orgId } = await requireSession();
   try {
+    if (!isUuid(templateId)) throw new ValidationError("Template tidak valid.");
     await requireOrgRole(userId, orgId, "admin");
     await db
       .delete(taskTemplates)
@@ -265,12 +328,15 @@ export async function generateTodayAction(
 ): Promise<ActionResult & { created: number }> {
   const { userId, orgId } = await requireSession();
   try {
+    if (!isUuid(projectId)) throw new ValidationError("Proyek tidak valid.");
     const templates = await db
       .select()
       .from(taskTemplates)
       .where(eq(taskTemplates.orgId, orgId))
       .orderBy(asc(taskTemplates.name));
-    if (templates.length === 0) throw new Error("Belum ada template tugas.");
+    if (templates.length === 0) {
+      throw new ValidationError("Belum ada template tugas.");
+    }
 
     // WIB kalender, bukan UTC — 00:00–06:59 WIB UTC masih hari sebelumnya
     // (cubic P2 proyek-actions:266).

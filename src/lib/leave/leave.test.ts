@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   inferType,
   computeDuration,
+  datesOverlap,
   createLeaveRequest,
   computeBalance,
   MID_YEAR_DATE,
@@ -156,5 +157,46 @@ describe("MID_YEAR_DATE constant", () => {
   it("is July 1", () => {
     expect(MID_YEAR_DATE.month).toBe(6); // 0-indexed
     expect(MID_YEAR_DATE.date).toBe(1);
+  });
+});
+
+describe("datesOverlap", () => {
+  it("detects identical, partial, contained, and boundary-touching ranges", () => {
+    expect(
+      datesOverlap("2026-08-01", "2026-08-03", "2026-08-01", "2026-08-03"),
+    ).toBe(true);
+    expect(
+      datesOverlap("2026-08-01", "2026-08-03", "2026-08-03", "2026-08-05"),
+    ).toBe(true);
+    expect(
+      datesOverlap("2026-08-01", "2026-08-10", "2026-08-04", "2026-08-05"),
+    ).toBe(true);
+    expect(
+      datesOverlap("2026-08-04", "2026-08-08", "2026-08-01", "2026-08-05"),
+    ).toBe(true);
+  });
+
+  it("returns false for disjoint or inverted ranges", () => {
+    expect(
+      datesOverlap("2026-08-01", "2026-08-03", "2026-08-04", "2026-08-06"),
+    ).toBe(false);
+    expect(
+      datesOverlap("2026-08-10", "2026-08-12", "2026-08-01", "2026-08-05"),
+    ).toBe(false);
+    expect(
+      datesOverlap("2026-08-05", "2026-08-01", "2026-08-02", "2026-08-04"),
+    ).toBe(false);
+    expect(
+      datesOverlap("2026-08-01", "2026-08-03", "2026-08-05", "2026-08-02"),
+    ).toBe(false);
+  });
+
+  it("supports wfa leave type in createLeaveRequest", () => {
+    const req = createLeaveRequest({
+      ...base("LV-WFA"),
+      type: "wfa",
+    });
+    expect(req.type).toBe("wfa");
+    expect(req.status).toBe("pending");
   });
 });

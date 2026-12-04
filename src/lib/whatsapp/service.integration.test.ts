@@ -304,4 +304,75 @@ describe("whatsapp service integration", () => {
       expect(await wa.listQueuedOutbox(o.orgId)).toHaveLength(0);
     },
   );
+
+  itDb(
+    "dedupeKey: single & batch enqueue idempoten per org, terisolasi antar org, dan batas 4096 karakter",
+    async () => {
+      const o = await makeOrg();
+      const other = await makeOrg();
+      await connectSession(o);
+      await connectSession(other);
+
+      const first = await wa.enqueueWhatsappMessage(o.userId, o.orgId, {
+        phone: "+6281111111",
+        message: "Slip gaji Jan",
+        dedupeKey: "payslip:2026-1:emp-1",
+      });
+      const dup = await wa.enqueueWhatsappMessage(o.userId, o.orgId, {
+        phone: "+6281111111",
+        message: "Slip gaji Jan ulang",
+        dedupeKey: "payslip:2026-1:emp-1",
+      });
+      expect(dup.id).toBe(first.id);
+      expect(await wa.listQueuedOutbox(o.orgId)).toHaveLength(1);
+
+      // Org lain dengan dedupeKey sama tetap diizinkan.
+      const otherRow = await wa.enqueueWhatsappMessage(
+        other.userId,
+        other.orgId,
+        {
+          phone: "+6281111111",
+          message: "Slip gaji org lain",
+          dedupeKey: "payslip:2026-1:emp-1",
+        },
+      );
+      expect(otherRow.id).not.toBe(first.id);
+
+      // Batch dengan dedupeKey (1 sudah ada, 1 baru, 1 duplikat intra-batch).
+      const batch = await wa.enqueueWhatsappBatch(
+        o.userId,
+        o.orgId,
+        [
+          {
+            phone: "+6281111111",
+            message: "Duplikat existing",
+            dedupeKey: "payslip:2026-1:emp-1",
+          },
+          {
+            phone: "+6282222222",
+            message: "Baru batch",
+            dedupeKey: "ann:a1:6282222222",
+          },
+          {
+            phone: "+6282222222",
+            message: "Duplikat intra-batch",
+            dedupeKey: "ann:a1:6282222222",
+          },
+        ],
+        { action: "whatsapp.batch.dedupe", metadata: {} },
+      );
+      expect(batch).toHaveLength(3);
+      expect(batch[0]!.id).toBe(first.id);
+      expect(batch[1]!.id).toBe(batch[2]!.id);
+      expect(await wa.listQueuedOutbox(o.orgId)).toHaveLength(2);
+
+      // Pesan > 4096 karakter ditolak.
+      await expect(
+        wa.enqueueWhatsappMessage(o.userId, o.orgId, {
+          phone: "+6281111111",
+          message: "a".repeat(4097),
+        }),
+      ).rejects.toThrow("4096");
+    },
+  );
 });

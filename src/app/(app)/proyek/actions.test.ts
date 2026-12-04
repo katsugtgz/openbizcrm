@@ -203,7 +203,7 @@ describe("generateTodayAction", () => {
     await expect(generateTodayAction(PROJECT)).resolves.toEqual({
       ok: false,
       created: 0,
-      error: "audit_logs tidak bisa ditulis",
+      error: "Terjadi kesalahan.",
     });
     expect(committed()).toEqual({ tasks: [], audit_logs: [] });
   });

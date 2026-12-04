@@ -14,7 +14,7 @@ import {
 
 export const MID_YEAR_DATE = { month: 6, date: 1 }; // 0-indexed: July 1
 
-export type LeaveType = "cuti" | "izin" | "sakit" | "wfh";
+export type LeaveType = "cuti" | "izin" | "sakit" | "wfh" | "wfa";
 
 export interface LeaveQuota {
   annual: number;
@@ -68,6 +68,21 @@ export function computeDuration(start: string, end: string): number {
   const b = new Date(`${end}T00:00:00Z`).getTime();
   const diff = Math.round((b - a) / 86_400_000) + 1;
   return diff > 0 ? diff : 0;
+}
+
+/**
+ * Cek tumpang-tindih dua rentang tanggal inklusif "YYYY-MM-DD".
+ * Rentang kosong atau terbalik (end < start) tidak pernah overlap.
+ */
+export function datesOverlap(
+  aStart: string,
+  aEnd: string,
+  bStart: string,
+  bEnd: string,
+): boolean {
+  if (!aStart || !aEnd || !bStart || !bEnd) return false;
+  if (aEnd < aStart || bEnd < bStart) return false;
+  return aStart <= bEnd && bStart <= aEnd;
 }
 
 export function createLeaveRequest(input: LeaveRequestInput): LeaveRequest {

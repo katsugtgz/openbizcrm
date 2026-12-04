@@ -88,6 +88,7 @@ export async function issuePenalty(
   try {
     await sendWaNotify(userId, orgId, {
       kind: "penalty_issued",
+      penaltyId: row.id,
       employeeId: employee.id,
       severity,
       points: input.points,

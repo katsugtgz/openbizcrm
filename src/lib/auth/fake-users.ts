@@ -1,7 +1,8 @@
 /**
- * Dev-only fake sign-in identities (AUTH_FAKE=1, non-production). Server-side
- * allowlist: the form carries only a user id; every other identity field is
- * resolved here. Never trust arbitrary posted identity attributes.
+ * Dev & showcase fake sign-in identities (non-production AUTH_FAKE=1 or
+ * explicit SHOWCASE_MODE=1 without WorkOS). Server-side allowlist: the form
+ * carries only `id`; every other identity field is resolved here. Never trust
+ * arbitrary posted identity attributes.
  */
 export const FAKE_USERS = {
   "seed-owner-1": {

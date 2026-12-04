@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { hasRole, requireOrgRole } from "@/lib/org-scope";
+import { isUuid } from "@/app/api/_lib/guards";
 import { getEmployee, type Employee } from "@/lib/repos/hrm-repo";
 import { formatIDR } from "@/lib/money";
 import { formatTaxStatus } from "@/lib/hrm/tax-status";
@@ -79,6 +80,7 @@ export default async function KaryawanDetailPage({
 }) {
   const [{ id }, user] = await Promise.all([params, session.getSession()]);
   if (!user) redirect("/login");
+  if (!isUuid(id)) notFound();
   // WorkOS session IDs -> internal UUIDs (cubic P1 karyawan-id:37).
   const ids = await resolveSessionIds(user);
   if (!ids) redirect("/dashboard");

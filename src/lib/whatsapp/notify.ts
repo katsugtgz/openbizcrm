@@ -7,13 +7,20 @@
  * samar (maskPhone) semuanya diwarisi dari ./service.ts tanpa duplikasi.
  *
  * WIRING: tiga notifikasi HR (slip gaji, presensi terlambat, penalti)
- * dipanggil lewat ./hr-notify.ts setelah commit sukses. Pengumuman belum
- * di-wire — lihat docs/whatsapp-rollout.md.
+ * dipanggil lewat ./hr-notify.ts setelah commit sukses, dan pengumuman
+ * dipanggil best-effort secara chunked (`ANNOUNCE_MAX_RECIPIENTS = 500`,
+ * dedupePrefix `ann:<id>`) dari `createAnnouncement` di
+ * `src/lib/review/service.ts` — lihat docs/whatsapp-rollout.md.
  */
+import { createHash } from "node:crypto";
 import type { PenaltySeverity, WhatsappOutboxRow } from "@/db/schema";
-import { recordAudit } from "@/lib/repos/audit-repo";
 import { PENALTY_SEVERITY_LABEL } from "@/lib/penalty/validate";
-import { enqueueWhatsappMessage, maskPhone } from "./service";
+import {
+  enqueueWhatsappBatch,
+  enqueueWhatsappMessage,
+  maskPhone,
+  MAX_DEDUPE_KEY_LENGTH,
+} from "./service";
 
 /** Batas penerima per panggilan notifyAnnouncement (proteksi typo massal). */
 export const ANNOUNCE_MAX_RECIPIENTS = 500;
@@ -110,6 +117,7 @@ export async function notifyPayslipReady(
     employeeName: string;
     periodLabel: string;
     companyName?: string;
+    dedupeKey?: string;
   },
 ): Promise<WhatsappOutboxRow> {
   if (!isValidPhone(input.phone)) {
@@ -121,6 +129,7 @@ export async function notifyPayslipReady(
   return enqueueWhatsappMessage(userId, orgId, {
     phone: normalizePhone(input.phone),
     message: buildPayslipReadyMessage(input),
+    ...(input.dedupeKey ? { dedupeKey: input.dedupeKey } : {}),
   });
 }
 
@@ -137,6 +146,7 @@ export async function notifyLateAttendance(
     /** "YYYY-MM-DD" */
     date: string;
     companyName?: string;
+    dedupeKey?: string;
   },
 ): Promise<WhatsappOutboxRow> {
   if (!isValidPhone(input.phone)) {
@@ -148,6 +158,7 @@ export async function notifyLateAttendance(
   return enqueueWhatsappMessage(userId, orgId, {
     phone: normalizePhone(input.phone),
     message: buildLateAttendanceMessage(input),
+    ...(input.dedupeKey ? { dedupeKey: input.dedupeKey } : {}),
   });
 }
 
@@ -165,6 +176,7 @@ export async function notifyPenaltyIssued(
     points: number;
     reason: string;
     companyName?: string;
+    dedupeKey?: string;
   },
 ): Promise<WhatsappOutboxRow> {
   if (!isValidPhone(input.phone)) {
@@ -176,6 +188,7 @@ export async function notifyPenaltyIssued(
   return enqueueWhatsappMessage(userId, orgId, {
     phone: normalizePhone(input.phone),
     message: buildPenaltyIssuedMessage(input),
+    ...(input.dedupeKey ? { dedupeKey: input.dedupeKey } : {}),
   });
 }
 
@@ -186,15 +199,37 @@ export interface AnnounceResult {
 }
 
 /**
+ * Bentuk kunci dedupe pengumuman yang aman (<= 128 karakter) tanpa pernah
+ * memotong akhiran nomor telepon (M22): nomor dikanonisasi menjadi digit murni
+ * agar `+628...` dan `08...` menghasilkan kunci identik; bila prefix terlalu
+ * panjang, prefix dipadatkan dengan hash SHA-256 pendek sehingga nomor utuh.
+ */
+function buildAnnouncementDedupeKey(prefix: string, digits: string): string {
+  const full = `${prefix}:${digits}`;
+  if (full.length <= MAX_DEDUPE_KEY_LENGTH) return full;
+  const maxPrefixLen = MAX_DEDUPE_KEY_LENGTH - digits.length - 18;
+  const hash = createHash("sha256").update(prefix).digest("hex").slice(0, 16);
+  const head = maxPrefixLen > 0 ? `${prefix.slice(0, maxPrefixLen)}~` : "";
+  return `${head}${hash}:${digits}`.slice(0, MAX_DEDUPE_KEY_LENGTH);
+}
+
+/**
  * Notifikasi pengumuman ke banyak staf (story 81). Nomor invalid dilewati
  * (dikembalikan samar di skippedMasked) agar satu nomor rusak tidak
  * menggagalkan seluruh pengumuman; melempar bila TIDAK ADA nomor valid.
- * Audit ringkas per pengiriman dicatat selain audit per-pesan dari enqueue.
+ * M22: Menggunakan satu transaksi atomik `enqueueWhatsappBatch` (bukan 500
+ * transaksi sekuensial) serta deduplikasi kanonik digit-only (`+62`/`08`).
  */
 export async function notifyAnnouncement(
   userId: string,
   orgId: string,
-  input: { phones: string[]; title: string; body: string; companyName?: string },
+  input: {
+    phones: string[];
+    title: string;
+    body: string;
+    companyName?: string;
+    dedupePrefix?: string;
+  },
 ): Promise<AnnounceResult> {
   if (!input.title.trim() || !input.body.trim()) {
     throw new Error("Judul dan isi pengumuman wajib diisi.");
@@ -208,32 +243,42 @@ export async function notifyAnnouncement(
     );
   }
   const message = buildAnnouncementMessage(input);
-  const valid: string[] = [];
+  const valid: { phone: string; digits: string }[] = [];
+  const seenDigits = new Set<string>();
   const skippedMasked: string[] = [];
   for (const raw of input.phones) {
-    if (isValidPhone(raw)) valid.push(normalizePhone(raw));
-    else skippedMasked.push(maskPhone(raw));
+    if (!isValidPhone(raw)) {
+      skippedMasked.push(maskPhone(raw));
+      continue;
+    }
+    const normalized = normalizePhone(raw);
+    const digits = normalized.replace(/\D/g, "");
+    if (seenDigits.has(digits)) continue;
+    seenDigits.add(digits);
+    valid.push({ phone: normalized, digits });
   }
   if (valid.length === 0) {
     throw new Error("Tidak ada nomor tujuan yang valid.");
   }
-  // FIFO: urutan antre = urutan daftar (worker menguras asc createdAt).
-  const enqueued: WhatsappOutboxRow[] = [];
-  for (const phone of valid) {
-    // react-doctor-disable-next-line react-doctor/async-await-in-loop -- FIFO: urutan antre = urutan daftar
-    enqueued.push(await enqueueWhatsappMessage(userId, orgId, { phone, message }));
-  }
-  await recordAudit({
-    orgId,
+  const dedupePrefix = input.dedupePrefix?.trim();
+  const enqueued = await enqueueWhatsappBatch(
     userId,
-    action: "whatsapp.notify.announcement",
-    entity: "announcement",
-    entityId: null,
-    metadata: {
-      title: input.title.trim(),
-      enqueued: enqueued.length,
-      skipped: skippedMasked.length,
+    orgId,
+    valid.map(({ phone, digits }) => ({
+      phone,
+      message,
+      ...(dedupePrefix
+        ? { dedupeKey: buildAnnouncementDedupeKey(dedupePrefix, digits) }
+        : {}),
+    })),
+    {
+      action: "whatsapp.notify.announcement",
+      metadata: {
+        title: input.title.trim(),
+        enqueued: valid.length,
+        skipped: skippedMasked.length,
+      },
     },
-  });
+  );
   return { enqueued, skippedMasked };
 }

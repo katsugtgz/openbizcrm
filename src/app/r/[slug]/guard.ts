@@ -1,15 +1,59 @@
+import { timingSafeEqual } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { reviewAssignments, reviewPeriods } from "@/db/schema";
 
 /**
- * Throttle in-memory untuk endpoint publik (bughunt batch1 app:16/17).
- * Fixed-window per kunci; cukup untuk deployment single-instance.
- * Catatan: kunci per input rute (slug/token), bukan per IP — rotasi slug
- * masih lolos, tapi tiap slug hanya query DB murah + 404.
+ * M38: Separate bounded stores for per-requester buckets, per-IP global buckets,
+ * and per-resource global backstop buckets so flooding random slugs cannot
+ * FIFO-evict an active target slug's global backstop.
  */
-const buckets = new Map<string, number[]>();
+const requesterBuckets = new Map<string, number[]>();
+const ipAggregateBuckets = new Map<string, number[]>();
+const globalBackstopBuckets = new Map<string, number[]>();
 const MAX_BUCKETS = 10_000;
+
+function pruneExpired(store: Map<string, number[]>, cutoff: number): void {
+  for (const [k, hits] of store) {
+    let i = 0;
+    while (i < hits.length && hits[i] <= cutoff) i++;
+    if (i > 0) hits.splice(0, i);
+    if (hits.length === 0) store.delete(k);
+  }
+}
+
+function checkBucket(
+  store: Map<string, number[]>,
+  key: string,
+  limit: number,
+  windowMs: number,
+  failClosedWhenFull: boolean,
+): boolean {
+  const now = Date.now();
+  const cutoff = now - windowMs;
+  let hits = store.get(key);
+  if (!hits) {
+    if (store.size >= MAX_BUCKETS) {
+      pruneExpired(store, cutoff);
+      if (store.size >= MAX_BUCKETS) {
+        if (failClosedWhenFull) {
+          // Never evict an active global backstop under a random-slug flood.
+          return false;
+        }
+        const oldest = store.keys().next();
+        if (!oldest.done) store.delete(oldest.value);
+      }
+    }
+    hits = [];
+    store.set(key, hits);
+  }
+  let i = 0;
+  while (i < hits.length && hits[i] <= cutoff) i++;
+  if (i > 0) hits.splice(0, i);
+  if (hits.length >= limit) return false;
+  hits.push(now);
+  return true;
+}
 
 /** true = boleh lanjut; false = over limit (jangan hit DB). */
 export function checkThrottle(
@@ -17,43 +61,37 @@ export function checkThrottle(
   limit: number,
   windowMs = 60_000,
 ): boolean {
-  const now = Date.now();
-  const cutoff = now - windowMs;
-  let hits = buckets.get(key);
-  if (!hits) {
-    hits = [];
-    buckets.set(key, hits);
-  }
-  let i = 0;
-  while (i < hits.length && hits[i] <= cutoff) i++;
-  if (i > 0) hits.splice(0, i);
-  if (hits.length >= limit) return false;
-  hits.push(now);
-  if (buckets.size > MAX_BUCKETS) {
-    const oldest = buckets.keys().next();
-    if (!oldest.done) buckets.delete(oldest.value);
-  }
-  return true;
+  return checkBucket(requesterBuckets, key, limit, windowMs, false);
 }
 
 /**
- * Best-effort requester identity for public throttling: the first
- * x-forwarded-for entry (or x-real-ip when absent).
- *
- * DEPLOYMENT REQUIREMENT: these headers are only meaningful when the edge
- * proxy scrubs inbound X-Forwarded-For and appends the real client IP —
- * without a trusted proxy an attacker spoofs the IP and only the global
- * backstop holds. Null outside a request scope (tests) or when the
- * headers are absent: the requester layer is then skipped rather than
- * sharing one "unknown" bucket that could be saturated jointly.
+ * M38: Extract client IP without trusting the spoofable leftmost X-Forwarded-For
+ * entry. Prefer single-valued proxy-set headers (x-nf-client-connection-ip,
+ * cf-connecting-ip, x-real-ip), and fall back to the RIGHTMOST X-Forwarded-For
+ * entry appended by the nearest reverse proxy.
  */
+export function extractClientIpFromHeaders(h: {
+  get(name: string): string | null;
+}): string | null {
+  const trustedSingle =
+    h.get("x-nf-client-connection-ip")?.trim() ||
+    h.get("cf-connecting-ip")?.trim() ||
+    h.get("x-real-ip")?.trim();
+  if (trustedSingle) return trustedSingle;
+  const fwd = h.get("x-forwarded-for");
+  if (!fwd) return null;
+  const parts = fwd
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1]! : null;
+}
+
 async function requesterIp(): Promise<string | null> {
   try {
     const { headers } = await import("next/headers");
     const h = await headers();
-    const fwd = h.get("x-forwarded-for");
-    if (fwd) return fwd.split(",")[0].trim() || null;
-    return h.get("x-real-ip")?.trim() || null;
+    return extractClientIpFromHeaders(h);
   } catch {
     // Di luar scope request (tes/unit): tak ada identitas requester.
     return null;
@@ -61,11 +99,11 @@ async function requesterIp(): Promise<string | null> {
 }
 
 /**
- * Two-layer throttle for login-less public endpoints: a requester layer
- * (per IP per resource) plus a global backstop per resource. When the
- * requester IP is known both layers must pass; without an IP only the
- * backstop applies. Slug/link keys alone are not enough — an attacker
- * could rotate them to DoS public forms or flood the DB.
+ * Two-layer throttle for login-less public endpoints:
+ * 1. Per-IP aggregate cap across all slugs (stops random-slug rotation).
+ * 2. Per-IP per-resource cap.
+ * 3. Isolated global backstop per resource (fail-closed when full so random
+ *    slug floods can never FIFO-evict an active target slug's counter).
  */
 export async function checkPublicThrottle(
   requesterBase: string,
@@ -75,32 +113,70 @@ export async function checkPublicThrottle(
   windowMs = 60_000,
 ): Promise<boolean> {
   const ip = await requesterIp();
-  // Tanpa IP: hanya backstop global yang berlaku (tanpa bucket "unknown"
-  // bersama yang bisa dijenuhkan lintas requester).
-  const requesterOk = ip
-    ? checkThrottle(`${ip}:${requesterBase}`, requesterLimit, windowMs)
-    : true;
-  return requesterOk && checkThrottle(globalBase, globalLimit, windowMs);
+  if (ip) {
+    const ipCap = Math.max(requesterLimit * 2, 120);
+    if (!checkBucket(ipAggregateBuckets, ip, ipCap, windowMs, false)) {
+      return false;
+    }
+    if (
+      !checkBucket(
+        requesterBuckets,
+        `${ip}:${requesterBase}`,
+        requesterLimit,
+        windowMs,
+        false,
+      )
+    ) {
+      return false;
+    }
+  }
+  return checkBucket(
+    globalBackstopBuckets,
+    globalBase,
+    globalLimit,
+    windowMs,
+    true,
+  );
+}
+
+/** Test helper to clear in-memory throttle state between tests. */
+export function _resetPublicThrottleForTests(): void {
+  requesterBuckets.clear();
+  ipAggregateBuckets.clear();
+  globalBackstopBuckets.clear();
 }
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * Token ?a= valid hanya jika assignment-nya terikat ke form+org yang sama
- * (assignment -> period -> form). UUID tak valid langsung false (tanpa
- * query, cegah PG 22P02). Dipakai /r/[slug] + /f/[slug] agar slug
- * tebak-tebakan (slugify judul) tidak membocorkan form lintas-org
- * (bughunt batch1 app:3).
+ * Perbandingan token konstan-waktu (case-insensitive untuk UUID hex).
+ */
+export function timingSafeTokenMatch(
+  expected: string,
+  actual: string,
+): boolean {
+  const bufA = Buffer.from(expected.toLowerCase(), "utf8");
+  const bufB = Buffer.from(actual.toLowerCase(), "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * Token ?a=<publicToken> valid hanya jika assignment-nya terikat ke form+org
+ * yang sama (assignment -> period -> form) dan cocok dengan public_token
+ * (timingSafeEqual). Tidak pernah menerima assignment.id mentah agar UUID
+ * row tidak bisa dienumerasi (bughunt M3). UUID tak valid langsung false
+ * (tanpa query, cegah PG 22P02).
  */
 export async function verifyAssignmentToken(
-  assignmentId: string,
+  token: string,
   formId: string,
   orgId: string,
 ): Promise<boolean> {
-  if (!UUID_RE.test(assignmentId)) return false;
+  if (!UUID_RE.test(token)) return false;
   const [row] = await db
-    .select({ id: reviewAssignments.id })
+    .select({ publicToken: reviewAssignments.publicToken })
     .from(reviewAssignments)
     .innerJoin(
       reviewPeriods,
@@ -111,11 +187,15 @@ export async function verifyAssignmentToken(
     )
     .where(
       and(
-        eq(reviewAssignments.id, assignmentId),
+        eq(reviewAssignments.publicToken, token),
         eq(reviewAssignments.orgId, orgId),
+        // L21: Only render public form when both assignment is pending and period is open.
+        eq(reviewAssignments.status, "pending"),
         eq(reviewPeriods.formId, formId),
+        eq(reviewPeriods.status, "open"),
       ),
     )
     .limit(1);
-  return !!row;
+  if (!row) return false;
+  return timingSafeTokenMatch(row.publicToken, token);
 }

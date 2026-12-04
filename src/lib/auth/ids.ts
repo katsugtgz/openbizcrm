@@ -32,12 +32,27 @@
  */
 import { randomUUID } from "crypto";
 import { cache } from "react";
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import { organizations, orgMemberships, users } from "@/db/schema";
 import type { SessionUser } from "./types";
 import { getUserByWorkosId } from "@/lib/repos/user-repo";
+import { ACTIVE_ORG_COOKIE } from "./config";
 import { fakeSessionActive } from "./index";
+
+const ACTIVE_ORG_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+async function readActiveOrgCookie(): Promise<string | null> {
+  try {
+    const { cookies } = await import("next/headers");
+    const raw = (await cookies()).get(ACTIVE_ORG_COOKIE)?.value;
+    if (!raw || !ACTIVE_ORG_UUID_RE.test(raw)) return null;
+    return raw;
+  } catch {
+    return null;
+  }
+}
 
 export interface ResolvedIds {
   /** Internal users.id UUID — pass to requireOrgRole / repos. */
@@ -130,7 +145,6 @@ async function provision(
             .limit(1);
         }
         if (org) {
-          orgId = org.id;
           // Provisioned users are plain members, never owners.
           await tx
             .insert(orgMemberships)
@@ -138,17 +152,34 @@ async function provision(
             .onConflictDoNothing({
               target: [orgMemberships.orgId, orgMemberships.userId],
             });
-          // Org lengkap (insert baru atau retry dua-fase): bersihkan penanda
-          // user-only, retry tidak perlu lagi.
-          await tx
-            .update(users)
-            .set({ needsOrg: false })
-            .where(eq(users.id, dbUser.id));
-          if (!dbUser.currentOrgId) {
+          // H5: If an existing membership was soft-revoked while needsOrg was
+          // still true, onConflictDoNothing preserves revokedAt — never grant
+          // access on a revoked membership.
+          const [activeMembership] = await tx
+            .select({ id: orgMemberships.id })
+            .from(orgMemberships)
+            .where(
+              and(
+                eq(orgMemberships.orgId, org.id),
+                eq(orgMemberships.userId, dbUser.id),
+                isNull(orgMemberships.revokedAt),
+              ),
+            )
+            .limit(1);
+          if (activeMembership) {
+            orgId = org.id;
+            // Org lengkap (insert baru atau retry dua-fase): bersihkan penanda
+            // user-only, retry tidak perlu lagi.
             await tx
               .update(users)
-              .set({ currentOrgId: org.id })
+              .set({ needsOrg: false })
               .where(eq(users.id, dbUser.id));
+            if (!dbUser.currentOrgId) {
+              await tx
+                .update(users)
+                .set({ currentOrgId: org.id })
+                .where(eq(users.id, dbUser.id));
+            }
           }
         }
       }
@@ -195,34 +226,110 @@ async function resolveSessionIdsOnce(
     }
   }
 
-  let orgId: string | null = null;
+  // H1: WorkOS AuthKit session's `organizationId` is authoritative and enforces
+  // WorkOS SSO/MFA/revocation. NEVER allow `ob_active_org` cookie to override
+  // an authenticated WorkOS session or a session carrying `organizationId`.
   if (user.organizationId) {
     const [org] = await db
       .select({ id: organizations.id })
       .from(organizations)
       .where(eq(organizations.workosOrgId, user.organizationId))
       .limit(1);
-    orgId = org?.id ?? null;
-  } else {
-    orgId = dbUser.currentOrgId;
+    if (!org) return null;
+    const [membership] = await db
+      .select({ id: orgMemberships.id })
+      .from(orgMemberships)
+      .where(
+        and(
+          eq(orgMemberships.orgId, org.id),
+          eq(orgMemberships.userId, dbUser.id),
+          isNull(orgMemberships.revokedAt),
+        ),
+      )
+      .limit(1);
+    if (!membership) return null;
+    return { userId: dbUser.id, orgId: org.id };
   }
-  if (!orgId) return null;
 
-  // The WorkOS org mapping alone is not authorization: require the local
-  // membership row before handing out the internal org id.
-  const [membership] = await db
-    .select({ id: orgMemberships.id })
+  // Cookie-based org switching is strictly gated on fake/showcase sessions (H1).
+  if (fakeSessionActive()) {
+    const activeOrgCookie = await readActiveOrgCookie();
+    if (activeOrgCookie) {
+      const [cookieMembership] = await db
+        .select({ orgId: orgMemberships.orgId })
+        .from(orgMemberships)
+        .where(
+          and(
+            eq(orgMemberships.orgId, activeOrgCookie),
+            eq(orgMemberships.userId, dbUser.id),
+            isNull(orgMemberships.revokedAt),
+          ),
+        )
+        .limit(1);
+      if (cookieMembership) {
+        return { userId: dbUser.id, orgId: cookieMembership.orgId };
+      }
+    }
+  }
+
+  // H1: In WorkOS AuthKit mode (!fakeSessionActive()), an org-less WorkOS
+  // session (user.organizationId absent) must NEVER fall back into a
+  // WorkOS-linked org (workosOrgId IS NOT NULL) — doing so would bypass
+  // WorkOS org SSO/MFA/revocation. Only unlinked local orgs (or fake mode)
+  // may resolve via currentOrgId / fallbackMembership.
+  const isFake = fakeSessionActive();
+
+  if (dbUser.currentOrgId) {
+    const [membership] = isFake
+      ? await db
+          .select({ id: orgMemberships.id })
+          .from(orgMemberships)
+          .where(
+            and(
+              eq(orgMemberships.orgId, dbUser.currentOrgId),
+              eq(orgMemberships.userId, dbUser.id),
+              isNull(orgMemberships.revokedAt),
+            ),
+          )
+          .limit(1)
+      : await db
+          .select({ id: orgMemberships.id })
+          .from(orgMemberships)
+          .innerJoin(organizations, eq(organizations.id, orgMemberships.orgId))
+          .where(
+            and(
+              eq(orgMemberships.orgId, dbUser.currentOrgId),
+              eq(orgMemberships.userId, dbUser.id),
+              isNull(orgMemberships.revokedAt),
+              isNull(organizations.workosOrgId),
+            ),
+          )
+          .limit(1);
+    if (membership) {
+      return { userId: dbUser.id, orgId: dbUser.currentOrgId };
+    }
+  }
+
+  // M1: If currentOrgId is null or its membership was removed/revoked, fall
+  // back to another eligible active membership so a multi-org user is never
+  // permanently locked out.
+  const fallbackConds = [
+    eq(orgMemberships.userId, dbUser.id),
+    isNull(orgMemberships.revokedAt),
+  ];
+  if (!isFake) {
+    fallbackConds.push(isNull(organizations.workosOrgId));
+  }
+  const [fallbackMembership] = await db
+    .select({ orgId: orgMemberships.orgId })
     .from(orgMemberships)
-    .where(
-      and(
-        eq(orgMemberships.orgId, orgId),
-        eq(orgMemberships.userId, dbUser.id),
-      ),
-    )
+    .innerJoin(organizations, eq(organizations.id, orgMemberships.orgId))
+    .where(and(...fallbackConds))
+    .orderBy(asc(organizations.name), asc(orgMemberships.id))
     .limit(1);
-  if (!membership) return null;
+  if (!fallbackMembership) return null;
 
-  return { userId: dbUser.id, orgId };
+  return { userId: dbUser.id, orgId: fallbackMembership.orgId };
 }
 
 // Memo per render; the key is the session user object (see resolveSessionIds).

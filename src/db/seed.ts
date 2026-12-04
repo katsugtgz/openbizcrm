@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   accounts,
@@ -47,6 +47,11 @@ import {
 import { computePayslip } from "@/lib/payroll/engine";
 import { DEFAULT_STAGE_NAMES } from "@/lib/repos/crm-repo";
 import { seedFinanceAssetsAndBudgets } from "./seed-finance";
+import {
+  buildSeedOrg2PosProducts,
+  seedPosProducts,
+  seedPosProductsAndSales,
+} from "./seed-pos";
 
 const ORG_NAME = "PT Contoh Sejahtera";
 const ORG_SLUG = "contoh-sejahtera";
@@ -1069,52 +1074,65 @@ async function seed() {
       .where(eq(employees.orgId, org.id));
     const employeeByNo = new Map(employeeRows.map((e) => [e.employeeNo, e]));
 
-    // Presensi: unik (employee, date) → onConflictDoNothing aman.
-    const SEED_ATTENDANCE = [
-      {
-        no: "EMP-001",
-        dayOffset: 1,
-        status: "ontime" as const,
-        method: "gps" as const,
-        overtimeMinutes: 0,
-      },
-      {
-        no: "EMP-001",
-        dayOffset: 2,
-        status: "ontime" as const,
-        method: "wifi" as const,
-        overtimeMinutes: 0,
-      },
-      {
-        no: "EMP-002",
-        dayOffset: 1,
-        status: "late" as const,
-        method: "gps" as const,
-        overtimeMinutes: 60,
-      },
-    ];
-    for (const a of SEED_ATTENDANCE) {
-      const day = dayISO(seedNow - a.dayOffset * DAY_MS);
-      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
-      await tx
-        .insert(attendances)
-        .values({
-          orgId: org.id,
-          employeeId: employeeByNo.get(a.no)!.id,
-          date: day,
-          checkInAt: new Date(
-            `${day}T${a.status === "late" ? "02:15:00" : "01:00:00"}Z`,
-          ),
-          checkOutAt: new Date(`${day}T10:00:00Z`),
-          method: a.method,
-          status: a.status,
-          overtimeMinutes: a.overtimeMinutes,
-          notes: "Seed presensi",
-        })
-        .onConflictDoNothing({
-          target: [attendances.employeeId, attendances.date],
-        });
-      console.log(`+ attendance ${a.no} ${day} (${a.status})`);
+    // Presensi: idempoten lintas hari UTC — bila seed presensi sudah ada,
+    // jangan menyisipkan duplikat bergeser tanggal (M13).
+    const existingSeedAttendance = await tx
+      .select({ id: attendances.id })
+      .from(attendances)
+      .where(
+        and(
+          eq(attendances.orgId, org.id),
+          eq(attendances.notes, "Seed presensi"),
+        ),
+      )
+      .limit(1);
+    if (existingSeedAttendance.length === 0) {
+      const SEED_ATTENDANCE = [
+        {
+          no: "EMP-001",
+          dayOffset: 1,
+          status: "ontime" as const,
+          method: "gps" as const,
+          overtimeMinutes: 0,
+        },
+        {
+          no: "EMP-001",
+          dayOffset: 2,
+          status: "ontime" as const,
+          method: "wifi" as const,
+          overtimeMinutes: 0,
+        },
+        {
+          no: "EMP-002",
+          dayOffset: 1,
+          status: "late" as const,
+          method: "gps" as const,
+          overtimeMinutes: 60,
+        },
+      ];
+      for (const a of SEED_ATTENDANCE) {
+        const day = dayISO(seedNow - a.dayOffset * DAY_MS);
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
+        await tx
+          .insert(attendances)
+          .values({
+            orgId: org.id,
+            employeeId: employeeByNo.get(a.no)!.id,
+            date: day,
+            checkInAt: new Date(
+              `${day}T${a.status === "late" ? "02:15:00" : "01:00:00"}Z`,
+            ),
+            checkOutAt: new Date(`${day}T10:00:00Z`),
+            method: a.method,
+            status: a.status,
+            overtimeMinutes: a.overtimeMinutes,
+            notes: "Seed presensi",
+          })
+          .onConflictDoNothing({
+            target: [attendances.employeeId, attendances.date],
+          });
+        console.log(`+ attendance ${a.no} ${day} (${a.status})`);
+      }
     }
 
     // Saldo cuti tahun berjalan + 1 pengajuan cuti.
@@ -1137,26 +1155,34 @@ async function seed() {
     console.log(`+ leave balances ${seedYear} (${employeeRows.length})`);
     const leaveStart = dayISO(seedNow + 7 * DAY_MS);
     const leaveEnd = dayISO(seedNow + 9 * DAY_MS);
+    const SEED_LEAVE_REASON = "Libur keluarga ke Yogyakarta";
     const emp2 = employeeByNo.get("EMP-002")!;
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext(${`leave:${org.id}:${emp2.id}`}))`,
+    );
     const existingLeave = await tx
       .select()
       .from(leaveRequests)
-      .where(eq(leaveRequests.orgId, org.id));
-    if (
-      !existingLeave.some(
-        (r) =>
-          r.employeeId === emp2.id &&
-          r.startDate === leaveStart &&
-          r.type === "cuti",
-      )
-    ) {
+      .where(
+        and(
+          eq(leaveRequests.orgId, org.id),
+          eq(leaveRequests.employeeId, emp2.id),
+        ),
+      );
+    const hasSeedOrOverlap = existingLeave.some(
+      (r) =>
+        r.reason === SEED_LEAVE_REASON ||
+        (r.isActive && r.startDate <= leaveEnd && r.endDate >= leaveStart),
+    );
+    if (!hasSeedOrOverlap) {
       await tx.insert(leaveRequests).values({
         orgId: org.id,
         employeeId: emp2.id,
         type: "cuti",
         startDate: leaveStart,
         endDate: leaveEnd,
-        reason: "Libur keluarga ke Yogyakarta",
+        reason: SEED_LEAVE_REASON,
+        isActive: true,
       });
       console.log(`+ leave request cuti ${leaveStart}..${leaveEnd}`);
     }
@@ -1337,10 +1363,7 @@ async function seed() {
       .select()
       .from(invoices)
       .where(
-        and(
-          eq(invoices.orgId, org.id),
-          eq(invoices.invoiceNumber, "INV-001"),
-        ),
+        and(eq(invoices.orgId, org.id), eq(invoices.invoiceNumber, "INV-001")),
       )
       .limit(1);
     if (!invoice) {
@@ -1400,6 +1423,13 @@ async function seed() {
 
     // ----- Finance lanjutan: aset tetap + depresiasi, anggaran, beban -----
     await seedFinanceAssetsAndBudgets(tx, {
+      orgId: org.id,
+      ownerId: owner.id,
+      seedNow,
+    });
+
+    // ----- POS: produk + penjualan + mutasi stok + jurnal -----
+    await seedPosProductsAndSales(tx, {
       orgId: org.id,
       ownerId: owner.id,
       seedNow,
@@ -1538,6 +1568,179 @@ async function seed() {
         console.log("+ drive file SOP Kerja.txt");
       }
     }
+
+    // ----- Organisasi kedua (multi-org showcase): CV Nusantara Digital -----
+    const ORG2_NAME = "CV Nusantara Digital";
+    const ORG2_SLUG = "nusantara-digital";
+    const ORG2_WORKOS_ID = "org_nusantara-digital";
+
+    let [org2] = await tx
+      .select()
+      .from(organizations)
+      .where(
+        or(
+          eq(organizations.slug, ORG2_SLUG),
+          eq(organizations.workosOrgId, ORG2_WORKOS_ID),
+        ),
+      )
+      .limit(1);
+    if (!org2) {
+      [org2] = await tx
+        .insert(organizations)
+        .values({
+          name: ORG2_NAME,
+          slug: ORG2_SLUG,
+          workosOrgId: ORG2_WORKOS_ID,
+        })
+        .onConflictDoNothing()
+        .returning();
+      if (!org2) {
+        [org2] = await tx
+          .select()
+          .from(organizations)
+          .where(
+            or(
+              eq(organizations.slug, ORG2_SLUG),
+              eq(organizations.workosOrgId, ORG2_WORKOS_ID),
+            ),
+          )
+          .limit(1);
+      }
+      console.log(`+ org ${ORG2_SLUG}`);
+    } else if (!org2.workosOrgId) {
+      const [taken] = await tx
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(eq(organizations.workosOrgId, ORG2_WORKOS_ID))
+        .limit(1);
+      if (!taken) {
+        await tx
+          .update(organizations)
+          .set({ workosOrgId: ORG2_WORKOS_ID })
+          .where(eq(organizations.id, org2.id));
+      }
+    }
+
+    await tx
+      .insert(branches)
+      .values({
+        orgId: org2.id,
+        name: "Kantor Bandung",
+        address: "Jl. Asia Afrika No. 45, Bandung",
+      })
+      .onConflictDoNothing({ target: [branches.orgId, branches.name] });
+    const [org2Branch] = await tx
+      .select()
+      .from(branches)
+      .where(
+        and(eq(branches.orgId, org2.id), eq(branches.name, "Kantor Bandung")),
+      )
+      .limit(1);
+
+    await tx
+      .insert(orgMemberships)
+      .values([
+        { orgId: org2.id, userId: owner.id, role: "owner" },
+        { orgId: org2.id, userId: admin.id, role: "admin" },
+      ])
+      .onConflictDoNothing({
+        target: [orgMemberships.orgId, orgMemberships.userId],
+      });
+    // Backfill owner pada DB showcase lama yang sebelumnya punya 0 owner di org2 (M11).
+    const existingOrg2Owners = await tx
+      .select({ id: orgMemberships.id })
+      .from(orgMemberships)
+      .where(
+        and(
+          eq(orgMemberships.orgId, org2.id),
+          eq(orgMemberships.role, "owner"),
+          isNull(orgMemberships.revokedAt),
+        ),
+      )
+      .limit(1);
+    if (existingOrg2Owners.length === 0) {
+      await tx
+        .update(orgMemberships)
+        .set({ role: "owner", revokedAt: null })
+        .where(
+          and(
+            eq(orgMemberships.orgId, org2.id),
+            eq(orgMemberships.userId, owner.id),
+          ),
+        );
+    }
+    console.log("+ org2 memberships (owner=owner, admin=admin)");
+
+    for (const a of SEED_COA) {
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
+      await tx
+        .insert(accounts)
+        .values({ orgId: org2.id, ...a })
+        .onConflictDoNothing({
+          target: [accounts.orgId, accounts.code],
+        });
+    }
+
+    let [org2Dept] = await tx
+      .select()
+      .from(departments)
+      .where(
+        and(
+          eq(departments.orgId, org2.id),
+          eq(departments.name, "Produk Digital"),
+        ),
+      )
+      .limit(1);
+    if (!org2Dept) {
+      [org2Dept] = await tx
+        .insert(departments)
+        .values({ orgId: org2.id, name: "Produk Digital" })
+        .returning();
+    }
+
+    let [org2Pos] = await tx
+      .select()
+      .from(positions)
+      .where(and(eq(positions.orgId, org2.id), eq(positions.name, "Engineer")))
+      .limit(1);
+    if (!org2Pos) {
+      [org2Pos] = await tx
+        .insert(positions)
+        .values({ orgId: org2.id, name: "Engineer" })
+        .returning();
+    }
+
+    const [existingOrg2Emp] = await tx
+      .select({ id: employees.id })
+      .from(employees)
+      .where(
+        and(eq(employees.orgId, org2.id), eq(employees.employeeNo, "ND-001")),
+      )
+      .limit(1);
+    if (!existingOrg2Emp) {
+      await tx
+        .insert(employees)
+        .values({
+          orgId: org2.id,
+          branchId: org2Branch.id,
+          userId: admin.id,
+          departmentId: org2Dept.id,
+          positionId: org2Pos.id,
+          employeeNo: "ND-001",
+          name: "Sari Admin",
+          taxStatus: "TK0",
+          baseSalary: 9_500_000,
+          bankName: "BCA",
+          bankAccount: "9988776655",
+          phone: "081234567899",
+          waNotifyOptIn: true,
+          hireDate: "2024-06-01",
+        })
+        .onConflictDoNothing();
+      console.log("+ org2 employee ND-001 Sari Admin");
+    }
+
+    await seedPosProducts(tx, org2.id, buildSeedOrg2PosProducts());
   });
 
   console.log("Seed selesai (idempotent).");

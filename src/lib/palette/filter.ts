@@ -25,8 +25,8 @@ export const PALETTE_GROUP_ORDER: PaletteGroup[] = [
 ];
 
 /**
- * Indeks navigasi statis — cermin NAV_ITEMS app-shell (tanpa "Pengaturan"
- * yang href-nya "#" mati). Diubah manual saat menu berubah.
+ * Indeks navigasi statis — cermin NAV_ITEMS app-shell. Diubah manual saat
+ * menu berubah.
  */
 export const NAV_COMMANDS: PaletteItem[] = [
   {
@@ -60,6 +60,55 @@ export const NAV_COMMANDS: PaletteItem[] = [
     group: "Navigasi",
     title: "Penggajian",
     href: "/penggajian",
+  },
+  {
+    id: "Navigasi:/shift",
+    group: "Navigasi",
+    title: "Shift Kerja",
+    subtitle: "HRM jadwal",
+    href: "/shift",
+  },
+  {
+    id: "Navigasi:/wfh",
+    group: "Navigasi",
+    title: "WFH / WFA",
+    subtitle: "HRM kerja jarak jauh",
+    href: "/wfh",
+  },
+  {
+    id: "Navigasi:/kunjungan",
+    group: "Navigasi",
+    title: "Kunjungan",
+    subtitle: "HRM lapangan",
+    href: "/kunjungan",
+  },
+  {
+    id: "Navigasi:/reimbursement",
+    group: "Navigasi",
+    title: "Reimbursement",
+    subtitle: "HRM kas bon",
+    href: "/reimbursement",
+  },
+  {
+    id: "Navigasi:/kantin",
+    group: "Navigasi",
+    title: "Kantin",
+    subtitle: "HRM makan",
+    href: "/kantin",
+  },
+  {
+    id: "Navigasi:/rekrutmen",
+    group: "Navigasi",
+    title: "Rekrutmen",
+    subtitle: "HRM kandidat lowongan",
+    href: "/rekrutmen",
+  },
+  {
+    id: "Navigasi:/simpan-pinjam",
+    group: "Navigasi",
+    title: "Simpan Pinjam",
+    subtitle: "HRM koperasi",
+    href: "/simpan-pinjam",
   },
   { id: "Navigasi:/crm", group: "Navigasi", title: "CRM", href: "/crm" },
   {
@@ -120,11 +169,32 @@ export const NAV_COMMANDS: PaletteItem[] = [
     href: "/obrolan",
   },
   {
+    id: "Navigasi:/asisten",
+    group: "Navigasi",
+    title: "Asisten AI",
+    subtitle: "AI & Rekap Rapat",
+    href: "/asisten",
+  },
+  {
+    id: "Navigasi:/whatsapp",
+    group: "Navigasi",
+    title: "WhatsApp",
+    subtitle: "Gateway & QR",
+    href: "/whatsapp",
+  },
+  {
     id: "Navigasi:/cloud",
     group: "Navigasi",
     title: "Cloud",
     subtitle: "Drive",
     href: "/cloud",
+  },
+  {
+    id: "Navigasi:/pengaturan",
+    group: "Navigasi",
+    title: "Pengaturan",
+    subtitle: "Organisasi & cabang",
+    href: "/pengaturan",
   },
   {
     id: "Navigasi:/laporan",

@@ -498,10 +498,16 @@ describe("assets integration", () => {
     });
     // Susutkan 3 bulan (1_500_000) lalu dispose: NBV 10_500_000.
     await assets.runMonthlyDepreciation(o.userId, o.orgId, "2026-03");
-    const disposed = await assets.dispose(o.userId, o.orgId, asset.id, "2026-04-10", {
-      assetAccountId: assetAcc.id,
-      lossAccountId: lossAcc.id,
-    });
+    const disposed = await assets.dispose(
+      o.userId,
+      o.orgId,
+      asset.id,
+      "2026-04-10",
+      {
+        assetAccountId: assetAcc.id,
+        lossAccountId: lossAcc.id,
+      },
+    );
     expect(disposed.status).toBe("disposed");
     expect(disposed.disposalDate).toBe("2026-04-10");
 
@@ -590,4 +596,27 @@ describe("assets integration", () => {
       );
     expect(entries).toHaveLength(0);
   });
+
+  itDb(
+    "M46: menolak usefulLifeMonths > 1200 bulan (cegah int4 overflow & wrap 5-digit tahun)",
+    async () => {
+      const o = await makeOrg();
+      const { depExpense, accumDep } = await makeDepAccounts(
+        o.userId,
+        o.orgId,
+        "m46",
+      );
+      await expect(
+        assets.addAsset(o.userId, o.orgId, {
+          name: "Aset Terlalu Lama",
+          cost: 10_000_000,
+          salvageValue: 0,
+          usefulLifeMonths: 100_000,
+          acquiredDate: "2026-01-01",
+          depreciationExpenseAccountId: depExpense.id,
+          accumulatedDepreciationAccountId: accumDep.id,
+        }),
+      ).rejects.toThrow(/1200/);
+    },
+  );
 });

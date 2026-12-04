@@ -5,6 +5,7 @@ import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { PayrollError, getRun, listPayslips } from "@/lib/payroll/service";
 import { hasRole, requireOrgRole } from "@/lib/org-scope";
+import { isUuid } from "@/app/api/_lib/guards";
 import { getEmployeeByUser } from "@/lib/leave/repo";
 import { formatIDR } from "@/lib/money";
 import { Button } from "@/components/ui/button";
@@ -41,6 +42,7 @@ export default async function RunDetailPage({
 }) {
   const [{ runId }, user] = await Promise.all([params, session.getSession()]);
   if (!user) redirect("/login");
+  if (!isUuid(runId)) notFound();
   // WorkOS session IDs -> internal UUIDs; null juga berarti user belum
   // terprovision, jadi redirect sesuai kontrak pages di ids.ts.
   const ids = await resolveSessionIds(user);
@@ -49,7 +51,9 @@ export default async function RunDetailPage({
 
   const { role } = await requireOrgRole(userId, orgId, "member");
   // Member hanya melihat baris slip miliknya sendiri; admin/owner semua.
-  const selfEmployee = hasRole(role, "admin") ? null : await getEmployeeByUser(userId, orgId);
+  const selfEmployee = hasRole(role, "admin")
+    ? null
+    : await getEmployeeByUser(userId, orgId);
   let run;
   let slips;
   try {

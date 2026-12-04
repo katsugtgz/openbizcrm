@@ -17,31 +17,33 @@ import { terRateBps } from "./reference-tables";
 // Gaji pokok uji: habis dibagi 173 => upah/jam = Rp30.000 persis.
 const BASE = 5_190_000;
 
-describe("TER bulanan PMK 168/2023 Ps. 16 — batas bracket", () => {
-  // Bracket: (—, 53,9jt], (53,9jt, 565jt], (565jt, 5,895M], (5,895M, —).
-  // TK/2: 50 / 150 / 200 / 200 bps.
-  it("TK/2 tepat di batas bracket 1: 53,9jt x 0,5% = Rp269.500", () => {
-    expect(terTax(53_900_000, "TK/2")).toBe(269_500);
+describe("TER bulanan PP 58/2023 & PMK 168/2023 — batas bracket", () => {
+  // Kategori A (TK/0, TK/1, K/0): <= 5,4jt = 0%; <= 5,65jt = 0,25%; <= 10,05jt = 2%; > 1,4M = 34%
+  // Kategori B (TK/2, TK/3, K/1, K/2): <= 6,2jt = 0%; <= 6,5jt = 0,25%; <= 9,2jt = 1%; > 1,405M = 34%
+  // Kategori C (K/3, K/I/*): <= 6,6jt = 0%; <= 6,95jt = 0,25%; > 1,419M = 34%
+  it("TK/0 tepat di batas 5,4jt = Rp0; Rp5.400.001 = 0,25% = Rp13.500", () => {
+    expect(terTax(5_400_000, "TK/0")).toBe(0);
+    expect(terTax(5_400_001, "TK/0")).toBe(13_500);
   });
 
-  it("TK/2 Rp1 di atas batas: bracket 2, 53.900.001 x 1,5% = Rp808.500", () => {
-    expect(terTax(53_900_001, "TK/2")).toBe(808_500);
+  it("TK/2 tepat di batas 6,2jt = Rp0; Rp6.200.001 = 0,25% = Rp15.500", () => {
+    expect(terTax(6_200_000, "TK/2")).toBe(0);
+    expect(terTax(6_200_001, "TK/2")).toBe(15_500);
   });
 
-  it("TK/2 di batas bracket 2: 565jt x 1,5% = Rp8.475.000", () => {
-    expect(terTax(565_000_000, "TK/2")).toBe(8_475_000);
+  it("K/3 tepat di batas 6,6jt = Rp0; Rp6.600.001 = 0,25% = Rp16.500", () => {
+    expect(terTax(6_600_000, "K/3")).toBe(0);
+    expect(terTax(6_600_001, "K/3")).toBe(16_500);
   });
 
-  it("TK/2 Rp1 di atas batas 2: bracket 3, 2% = Rp11.300.000", () => {
-    expect(terTax(565_000_001, "TK/2")).toBe(11_300_000);
+  it("TK/2 bruto 10jt (Kat B: 1,5%) = Rp150.000 < TK/0 bruto 10jt (Kat A: 2%) = Rp200.000", () => {
+    expect(terTax(10_000_000, "TK/2")).toBe(150_000);
+    expect(terTax(10_000_000, "TK/0")).toBe(200_000);
   });
 
-  it("K/3 bruto 6M (bracket atas, 375 bps): Rp225.000.000", () => {
-    expect(terTax(6_000_000_000, "K/3")).toBe(225_000_000);
-  });
-
-  it("K/I/3 bruto 6M (bracket atas, 450 bps): Rp270.000.000", () => {
-    expect(terTax(6_000_000_000, "K/I/3")).toBe(270_000_000);
+  it("K/3 & K/I/3 bruto 2M (bracket atas > 1,419M, 34%): Rp680.000.000", () => {
+    expect(terTax(2_000_000_000, "K/3")).toBe(680_000_000);
+    expect(terTax(2_000_000_000, "K/I/3")).toBe(680_000_000);
   });
 
   it("bruto 0: pajak 0 untuk semua status", () => {
@@ -50,40 +52,29 @@ describe("TER bulanan PMK 168/2023 Ps. 16 — batas bracket", () => {
   });
 });
 
-describe("TER harian PMK 168/2023 Ps. 17 — batas bracket THR", () => {
-  // Bracket: (—, 2,5jt], (2,5jt, 24,5jt], (24,5jt, 47,5jt],
-  // (47,5jt, 505jt], (505jt, —). K/1: 0 / 50 / 100 / 150 / 200 bps.
-  it("K/1 THR 2,5jt: bracket 1 tarif 0 = Rp0", () => {
-    expect(thrTax(2_500_000, "K/1")).toBe(0);
+describe("THR gabungan TER bulanan PMK 168/2023 Ps. 15", () => {
+  it("K/1 (Kat B) bruto rutin 6jt (0%) + THR 6jt => 12jt (3% = 360rb)", () => {
+    expect(thrTax(6_000_000, "K/1", 6_000_000)).toBe(360_000);
   });
 
-  it("K/1 THR 2.500.001: bracket 2, 0,5% = Rp12.500", () => {
-    expect(thrTax(2_500_001, "K/1")).toBe(12_500);
+  it("K/2 (Kat B) bruto rutin 10jt (1,5% = 150rb) + THR 10jt => 20jt (8% = 1,6jt); selisih = 1,45jt", () => {
+    expect(thrTax(10_000_000, "K/2", 10_000_000)).toBe(1_450_000);
   });
 
-  it("K/2 THR 47,5jt (bracket 3, 150 bps): Rp712.500", () => {
-    expect(thrTax(47_500_000, "K/2")).toBe(712_500);
-  });
-
-  it("K/I/3 THR 600jt (bracket atas, 450 bps): Rp27.000.000", () => {
-    expect(thrTax(600_000_000, "K/I/3")).toBe(27_000_000);
-  });
-
-  it("TK/0 harian: 0 s/d 24,5jt; 25 bps di 47,5jt; 50 bps di atas 47,5jt", () => {
-    expect(thrTax(24_500_000, "TK/0")).toBe(0);
-    expect(thrTax(47_500_000, "TK/0")).toBe(118_750);
-    expect(thrTax(600_000_000, "TK/0")).toBe(3_000_000);
+  it("TK/0 THR tunggal 5jt (<= 5,4jt) = Rp0; 10jt (2%) = Rp200.000", () => {
+    expect(thrTax(5_000_000, "TK/0")).toBe(0);
+    expect(thrTax(10_000_000, "TK/0")).toBe(200_000);
   });
 });
 
-describe("BPJS — tarif & batas upah", () => {
-  it("upah 20jt (di atas semua cap): kesehatan 120rb/480rb, JHT 200.846, JP 100.423", () => {
+describe("BPJS — tarif & batas upah (H19: JHT tanpa batas atas, JP cap Rp10.547.400)", () => {
+  it("upah 20jt: kesehatan 120rb/480rb (cap 12jt), JHT 400rb (2% uncapped), JP 105.474 (cap 10.547.400)", () => {
     const r = bpjsEmployeeDeductions(20_000_000);
     expect(r.kesehatanEmployee).toBe(120_000);
     expect(r.kesehatanEmployer).toBe(480_000);
-    expect(r.jhtEmployee).toBe(200_846);
-    expect(r.jpEmployee).toBe(100_423);
-    expect(r.employeeTotal).toBe(421_269);
+    expect(r.jhtEmployee).toBe(400_000);
+    expect(r.jpEmployee).toBe(105_474);
+    expect(r.employeeTotal).toBe(625_474);
   });
 
   it("upah 8jt (di bawah semua cap): kesehatan 80rb, JHT 160rb, JP 80rb", () => {
@@ -95,13 +86,13 @@ describe("BPJS — tarif & batas upah", () => {
     expect(r.employeeTotal).toBe(320_000);
   });
 
-  it("upah tepat di cap JHT/JP 10.042.300: total pegawai Rp401.692", () => {
-    const r = bpjsEmployeeDeductions(10_042_300);
-    expect(r.kesehatanEmployee).toBe(100_423);
-    expect(r.kesehatanEmployer).toBe(401_692);
-    expect(r.jhtEmployee).toBe(200_846);
-    expect(r.jpEmployee).toBe(100_423);
-    expect(r.employeeTotal).toBe(401_692);
+  it("upah tepat di cap JP 10.547.400: kesehatan 105.474, JHT 210.948, JP 105.474", () => {
+    const r = bpjsEmployeeDeductions(10_547_400);
+    expect(r.kesehatanEmployee).toBe(105_474);
+    expect(r.kesehatanEmployer).toBe(421_896);
+    expect(r.jhtEmployee).toBe(210_948);
+    expect(r.jpEmployee).toBe(105_474);
+    expect(r.employeeTotal).toBe(421_896);
   });
 
   it("upah 0: semua iuran 0", () => {
@@ -128,10 +119,11 @@ describe("THR Perpres 20/2018 — prorasi", () => {
     expect(thrProration(5_000_000, 13, true)).toBe(5_000_000);
   });
 
-  it("pajak atas THR prorasi: THR 7 bulan (Rp3.027.500) TK/1 = Rp7.569", () => {
+  it("pajak atas THR prorasi: THR 7 bulan (Rp3.027.500) + rutin Rp5.397.600 TK/1 = Rp126.377", () => {
     const thr = thrProration(BASE, 7, true);
     expect(thr).toBe(3_027_500);
-    expect(thrTax(thr, "TK/1")).toBe(7_569);
+    // Rutin 5.397.600 (Kat A 0% = 0); gabungan 8.425.100 (Kat A 1,5% = 126.377)
+    expect(thrTax(thr, "TK/1", 5_397_600)).toBe(126_377);
   });
 });
 
@@ -178,9 +170,9 @@ describe("Slip gaji utuh — profil known-answer #2 (TK0, izin 2 hari, THR 6 bul
     expect(slip.gross).toBe(8_428_571);
   });
 
-  it("TK/0: TER bulanan & THR = 0", () => {
-    expect(slip.taxMonthly).toBe(0);
-    expect(slip.taxThr).toBe(0);
+  it("TK/0 (Kat A): bruto rutin 5.428.571 + kesEmployer 217.143 = 5.645.714 (0,25% = 14.114); + THR 3jt = 8.645.714 (1,75% = 151.300)", () => {
+    expect(slip.taxMonthly).toBe(14_114);
+    expect(slip.taxThr).toBe(137_186);
   });
 
   it("BPJS atas 5.428.571: 54.286 + 108.571 + 54.286 = Rp217.143", () => {
@@ -189,11 +181,11 @@ describe("Slip gaji utuh — profil known-answer #2 (TK0, izin 2 hari, THR 6 bul
     expect(slip.bpjs.jhtEmployee).toBe(108_571);
     expect(slip.bpjs.jpEmployee).toBe(54_286);
     expect(slip.bpjs.employeeTotal).toBe(217_143);
-    expect(slip.deductions).toBe(217_143);
+    expect(slip.deductions).toBe(368_443);
   });
 
-  it("net = 8.428.571 - 217.143 = Rp8.211.428", () => {
-    expect(slip.net).toBe(8_211_428);
+  it("net = 8.428.571 - 368.443 = Rp8.060.128", () => {
+    expect(slip.net).toBe(8_060_128);
   });
 });
 
@@ -218,15 +210,15 @@ describe("Slip gaji utuh — profil known-answer #3 (TK1, lembur libur 8 jam, ta
     expect(slip.gross).toBe(5_670_000);
   });
 
-  it("TER 5.670.000 TK/1 (25 bps) = Rp14.175; BPJS = Rp207.600", () => {
-    expect(slip.taxMonthly).toBe(14_175);
+  it("TER Kat A bruto pajak 5.670.000 + 207.600 = 5.877.600 (0,5% = Rp29.388); BPJS = Rp207.600", () => {
+    expect(slip.taxMonthly).toBe(29_388);
     expect(slip.taxThr).toBe(0);
     expect(slip.bpjs.employeeTotal).toBe(207_600);
-    expect(slip.deductions).toBe(221_775);
+    expect(slip.deductions).toBe(236_988);
   });
 
-  it("net = 5.670.000 - 221.775 = Rp5.448.225", () => {
-    expect(slip.net).toBe(5_448_225);
+  it("net = 5.670.000 - 236.988 = Rp5.433.012", () => {
+    expect(slip.net).toBe(5_433_012);
   });
 });
 

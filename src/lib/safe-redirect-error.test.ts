@@ -1,8 +1,17 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { OrgScopeError } from "./org-scope";
-import { ValidationError, safeRedirectError } from "./safe-redirect-error";
+import { describe, expect, it, vi } from "vitest";
+import { NotFoundError, OrgScopeError, UUIDContractError } from "./org-scope";
+import { AccountingError } from "./accounting/engine";
+import { ApprovalError } from "./approval/engine";
+import { MoneyError } from "./money";
+import { PenaltyValidationError } from "./penalty/validate";
+import { InvalidWhatsappTransitionError } from "./whatsapp/session-state";
+import {
+  ValidationError,
+  safeActionError,
+  safeRedirectError,
+} from "./safe-redirect-error";
 
 describe("safeRedirectError", () => {
   it("reflects typed ValidationError messages", () => {
@@ -73,6 +82,97 @@ describe("safeRedirectError", () => {
     expect(holes.length).toBeGreaterThan(0);
     for (const h of holes) {
       expect(["label", "days", "existing[field]"]).toContain(h);
+    }
+  });
+});
+
+describe("safeActionError", () => {
+  it("allows typed domain errors without leaking internal PG/SDK errors", () => {
+    expect(
+      safeActionError(new ValidationError("Input tidak valid."), "fallback"),
+    ).toBe("Input tidak valid.");
+    expect(
+      safeActionError(new NotFoundError("Faktur tidak ditemukan."), "fallback"),
+    ).toBe("Faktur tidak ditemukan.");
+    expect(
+      safeActionError(
+        new AccountingError("Jurnal tidak seimbang."),
+        "fallback",
+      ),
+    ).toBe("Jurnal tidak seimbang.");
+    expect(
+      safeActionError(
+        new MoneyError("Jumlah tidak boleh negatif."),
+        "fallback",
+      ),
+    ).toBe("Jumlah tidak boleh negatif.");
+    expect(
+      safeActionError(
+        new PenaltyValidationError("Poin harus 1-100."),
+        "fallback",
+      ),
+    ).toBe("Poin harus 1-100.");
+    expect(
+      safeActionError(new ApprovalError("Self-approval dilarang."), "fallback"),
+    ).toBe("Self-approval dilarang.");
+    expect(
+      safeActionError(
+        new InvalidWhatsappTransitionError("disconnected", "connected"),
+        "fallback",
+      ),
+    ).toContain("Transisi");
+
+    for (const name of [
+      "InvoiceError",
+      "PosError",
+      "PayrollError",
+      "ChatError",
+      "ConfigError",
+      "DriveError",
+      "PenaltyError",
+      "AssetError",
+      "BudgetError",
+      "AttendanceError",
+      "ApprovalNotFoundError",
+      "LastOwnerError",
+    ]) {
+      const err = new Error(`Pesan domain ${name}`);
+      err.name = name;
+      expect(safeActionError(err, "fallback")).toBe(`Pesan domain ${name}`);
+    }
+  });
+
+  it("maps OrgScopeError to Akses ditolak.", () => {
+    expect(
+      safeActionError(
+        new OrgScopeError("INSUFFICIENT_ROLE", "butuh admin"),
+        "fallback",
+      ),
+    ).toBe("Akses ditolak.");
+  });
+
+  it("masks plain, UUIDContractError, and PG/SDK driver errors while logging", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(safeActionError(new Error("raw internal error"), "fallback")).toBe(
+        "fallback",
+      );
+      expect(
+        safeActionError(
+          new UUIDContractError("orgId", "WorkOS IDs cannot query"),
+          "fallback",
+        ),
+      ).toBe("fallback");
+      const pgErr = Object.assign(new Error("duplicate key value violates"), {
+        name: "PostgresError",
+        code: "23505",
+        detail: "Key (email)=(secret@x.id) already exists.",
+        severity: "ERROR",
+      });
+      expect(safeActionError(pgErr, "fallback")).toBe("fallback");
+      expect(spy).toHaveBeenCalledTimes(3);
+    } finally {
+      spy.mockRestore();
     }
   });
 });

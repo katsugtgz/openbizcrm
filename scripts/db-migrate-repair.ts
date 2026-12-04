@@ -129,9 +129,15 @@ export interface SchemaCatalog {
   columns: Map<string, boolean>;
   /** Constraint name -> FK rule, or null when the constraint is not a foreign key. */
   constraints: Map<string, ForeignKeyRule | null>;
+  /** CHECK constraint name -> pg_get_constraintdef(oid). Undefined only in legacy mocks. */
+  checkDefs?: Map<string, string>;
   indexes: Set<string>;
   /** Enum types. */
   types: Set<string>;
+  /** `"enum_type.value"` labels present in `pg_enum`. */
+  enumValues?: Set<string>;
+  /** Installed extensions in `pg_extension` (e.g. `btree_gist`). */
+  extensions?: Set<string>;
 }
 
 /** One row of drizzle.__drizzle_migrations. */
@@ -197,7 +203,18 @@ export interface RepairInput {
  * IF EXISTS / IF NOT EXISTS guards, so each statement runs only when the
  * catalog does not show its effect yet.
  */
+/**
+ * Migrations this script always reconciles statement by statement (issue #23).
+ */
 const STATEMENT_LEVEL = new Set([30, 31, 32]);
+
+/**
+ * Unrecorded migrations with unguarded CREATE TYPE / CREATE TABLE / ADD COLUMN
+ * statements: if partially applied, `db:migrate` would crash on duplicates, so
+ * we reconcile the missing statements when any unique artifact already exists
+ * while leaving completely unapplied migrations pending for `db:migrate` (H9).
+ */
+const PARTIAL_STATEMENT_LEVEL = new Set([37, 38]);
 
 type Effect =
   | { kind: "column"; table: string; column: string }
@@ -207,14 +224,17 @@ type Effect =
       table: string;
       name: string;
       rule: ForeignKeyRule | null;
+      checkExpr?: string | null;
     }
   | { kind: "drop-constraint"; table: string; name: string }
-  | { kind: "index"; name: string }
+  | { kind: "index"; name: string; table?: string; unique?: boolean }
   | { kind: "drop-index"; name: string }
   | { kind: "table"; name: string }
   | { kind: "type"; name: string }
-  /** Changes rows, so the catalog cannot tell whether it already ran. */
-  | { kind: "data" };
+  | { kind: "enum-value"; type: string; value: string }
+  | { kind: "extension"; name: string }
+  /** Changes rows, so the catalog cannot tell whether it already ran (unless guarded by a constraint in the same migration). */
+  | { kind: "data"; guardTable?: string };
 
 const FK_ACTIONS: Record<string, string> = {
   "no action": "a",
@@ -245,6 +265,29 @@ function fkRule(statement: string): ForeignKeyRule {
   return { onDelete: action("ON DELETE"), onUpdate: action("ON UPDATE") };
 }
 
+/** Normalize a PostgreSQL CHECK constraint expression for structural comparison (M10). */
+export function normalizeCheckExpr(raw: string): string {
+  let s = raw.trim().replace(/;+$/, "").trim();
+  if (/^check\b/i.test(s)) {
+    s = s.replace(/^check\b/i, "").trim();
+  }
+  // Normalize PG's `col = ANY (ARRAY['a'::text, 'b'::text])` to `col in ('a', 'b')`.
+  s = s.replace(/=\s*ANY\s*\(\s*ARRAY\s*\[([^\]]+)\]\s*\)/gi, "in ($1)");
+  // Strip explicit PG type casts like `::bigint`, `::text`, `::integer`, `::character varying`.
+  s = s.replace(/::[a-z_][a-z0-9_]*(?:\s+[a-z_][a-z0-9_]*)*/gi, "");
+  // PG quotes bigint literals like `'9007199254740991'`.
+  s = s.replace(/'(-?\d+)'/g, "$1");
+  // Drop parentheses and normalize whitespace/casing for comparison.
+  s = s.replace(/[()]/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+  return s;
+}
+
+/** Extract CHECK expression from `ALTER TABLE ... ADD CONSTRAINT ... CHECK (...)`. */
+function extractCheckExpr(statement: string): string | null {
+  const match = /\bCHECK\s*\(([\s\S]+)\)\s*;?\s*$/i.exec(statement.trim());
+  return match ? normalizeCheckExpr(match[1]) : null;
+}
+
 const OBJECT = '"([^"]+)"';
 /** Statement prefix -> the effect it has, built from the statement and its quoted names. */
 const EFFECTS: [RegExp, (statement: string, ...groups: string[]) => Effect][] =
@@ -266,6 +309,9 @@ const EFFECTS: [RegExp, (statement: string, ...groups: string[]) => Effect][] =
         table,
         name,
         rule: /\bFOREIGN KEY\b/i.test(statement) ? fkRule(statement) : null,
+        checkExpr: /\bCHECK\s*\(/i.test(statement)
+          ? extractCheckExpr(statement)
+          : null,
       }),
     ],
     [
@@ -275,8 +321,13 @@ const EFFECTS: [RegExp, (statement: string, ...groups: string[]) => Effect][] =
       (_statement, table, name) => ({ kind: "drop-constraint", table, name }),
     ],
     [
-      /^CREATE (?:UNIQUE )?INDEX (?:IF NOT EXISTS )?"([^"]+)"/,
-      (_statement, name) => ({ kind: "index", name }),
+      /^CREATE (UNIQUE )?INDEX (?:IF NOT EXISTS )?"([^"]+)"(?:\s+ON\s+(?:"[^"]+"\.)?"([^"]+)")?/,
+      (_statement, unique, name, table) => ({
+        kind: "index",
+        name,
+        table: table || undefined,
+        unique: Boolean(unique),
+      }),
     ],
     [
       /^DROP INDEX (?:IF EXISTS )?"([^"]+)"/,
@@ -290,7 +341,24 @@ const EFFECTS: [RegExp, (statement: string, ...groups: string[]) => Effect][] =
       /^CREATE TYPE "[^"]+"\."([^"]+)"/,
       (_statement, name) => ({ kind: "type", name }),
     ],
+    [
+      /^ALTER TYPE (?:"[^"]+"\.)?"([^"]+)" ADD VALUE (?:IF NOT EXISTS )?'([^']+)'/,
+      (_statement, type, value) => ({ kind: "enum-value", type, value }),
+    ],
+    [
+      /^CREATE EXTENSION (?:IF NOT EXISTS )?"?([a-z0-9_]+)"?/i,
+      (_statement, name) => ({ kind: "extension", name: name.toLowerCase() }),
+    ],
   ];
+
+const DEFENSIVE_CLEANUP_RES = [
+  // Orphan-nulling / soft-deactivation before FK, exclusion, or partial unique index:
+  /^UPDATE "([^"]+)"(?:\s+[a-z_][a-z0-9_]*)?\s+SET\s+"[^"]+"\s*=\s*(?:NULL|false)\b/i,
+  // Case-collision disambiguation before unique expression index (e.g. employees_org_no_lower_unique):
+  /^UPDATE "([^"]+)"(?:\s+[a-z_][a-z0-9_]*)?\s+SET\s+"[^"]+"\s*=.*\bWHERE\s+EXISTS\s*\(/i,
+  // Duplicate-row pruning before UNIQUE constraint (e.g. employee_shifts_org_emp_date_unique):
+  /^DELETE\s+FROM\s+"([^"]+)"(?:\s+[a-z_][a-z0-9_]*)?\s+WHERE\s+EXISTS\s*\(/i,
+];
 
 /** What one statement leaves behind, or null when the statement is not understood. */
 function parseEffect(statement: string): Effect | null {
@@ -299,7 +367,72 @@ function parseEffect(statement: string): Effect | null {
     const match = pattern.exec(line);
     if (match) return effect(statement, ...(match.slice(1) as string[]));
   }
+  for (const pattern of DEFENSIVE_CLEANUP_RES) {
+    const defensive = pattern.exec(line);
+    if (defensive) return { kind: "data", guardTable: defensive[1] };
+  }
   return /^(UPDATE|DELETE|INSERT)\b/i.test(line) ? { kind: "data" } : null;
+}
+
+function isConstraintSatisfied(
+  effect: Extract<Effect, { kind: "add-constraint" }>,
+  catalog: SchemaCatalog,
+): boolean {
+  const actual = catalog.constraints.get(effect.name);
+  if (actual === undefined) return false;
+  if (effect.rule !== null) {
+    if (
+      actual?.onDelete !== effect.rule.onDelete ||
+      actual?.onUpdate !== effect.rule.onUpdate
+    ) {
+      return false;
+    }
+  }
+  if (effect.checkExpr && catalog.checkDefs !== undefined) {
+    const actualCheck = catalog.checkDefs.get(effect.name);
+    if (!actualCheck) return false;
+    if (normalizeCheckExpr(actualCheck) !== effect.checkExpr) return false;
+  }
+  return true;
+}
+
+/**
+ * True when a later migration already supersedes an earlier constraint (drops
+ * it or replaces its FK/CHECK definition) and that later migration's catalog
+ * state is already present. Prevents repairing an already-current db:push
+ * database from reverting a newer constraint back to an older migration's form.
+ */
+function isSupersededByLater(
+  effect: Extract<Effect, { kind: "add-constraint" }>,
+  laterEffects: readonly (Effect | null)[][],
+  catalog: SchemaCatalog,
+): boolean {
+  for (const mEffects of laterEffects) {
+    const droppedIdx = mEffects.findIndex(
+      (e) => e?.kind === "drop-constraint" && e.name === effect.name,
+    );
+    if (droppedIdx === -1) continue;
+    const reAdd = mEffects.find(
+      (e, idx): e is Extract<Effect, { kind: "add-constraint" }> =>
+        idx > droppedIdx &&
+        e?.kind === "add-constraint" &&
+        e.name === effect.name,
+    );
+    if (reAdd) {
+      if (isConstraintSatisfied(reAdd, catalog)) return true;
+    } else if (!catalog.constraints.has(effect.name)) {
+      // Dropped without same-name re-add (e.g. single-col FK replaced by composite FK).
+      // Only treat as superseded when the later migration's replacement on the same table is present.
+      const replacement = mEffects.some(
+        (e) =>
+          e?.kind === "add-constraint" &&
+          e.table === effect.table &&
+          isConstraintSatisfied(e, catalog),
+      );
+      if (replacement) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -312,6 +445,7 @@ function isSatisfied(
   effects: (Effect | null)[],
   position: number,
   catalog: SchemaCatalog,
+  laterEffects: readonly (Effect | null)[][] = [],
 ): boolean {
   switch (effect.kind) {
     case "column":
@@ -319,13 +453,9 @@ function isSatisfied(
     case "not-null":
       return catalog.columns.get(`${effect.table}.${effect.column}`) === true;
     case "add-constraint": {
-      const actual = catalog.constraints.get(effect.name);
-      return (
-        actual !== undefined &&
-        (effect.rule === null ||
-          (actual?.onDelete === effect.rule.onDelete &&
-            actual?.onUpdate === effect.rule.onUpdate))
-      );
+      if (isConstraintSatisfied(effect, catalog)) return true;
+      if (isSupersededByLater(effect, laterEffects, catalog)) return true;
+      return false;
     }
     case "drop-constraint": {
       const reAdd = effects.findIndex(
@@ -336,7 +466,8 @@ function isSatisfied(
       );
       return (
         !catalog.constraints.has(effect.name) ||
-        (reAdd !== -1 && isSatisfied(effects[reAdd]!, effects, reAdd, catalog))
+        (reAdd !== -1 &&
+          isSatisfied(effects[reAdd]!, effects, reAdd, catalog, laterEffects))
       );
     }
     case "index":
@@ -347,8 +478,33 @@ function isSatisfied(
       return catalog.tables.has(effect.name);
     case "type":
       return catalog.types.has(effect.name);
-    case "data":
-      return false;
+    case "enum-value":
+      return catalog.enumValues?.has(`${effect.type}.${effect.value}`) ?? false;
+    case "extension":
+      return catalog.extensions === undefined
+        ? true
+        : catalog.extensions.has(effect.name);
+    case "data": {
+      if (!effect.guardTable) return false;
+      const guards = effects
+        .map((other, at) => ({ other, at }))
+        .filter(
+          ({ other, at }) =>
+            at > position &&
+            other !== null &&
+            ((other.kind === "add-constraint" &&
+              other.table === effect.guardTable) ||
+              (other.kind === "index" &&
+                other.unique &&
+                other.table === effect.guardTable)),
+        );
+      return (
+        guards.length > 0 &&
+        guards.every(({ other, at }) =>
+          isSatisfied(other!, effects, at, catalog, laterEffects),
+        )
+      );
+    }
   }
 }
 
@@ -363,9 +519,13 @@ function applyEffect(effect: Effect, catalog: SchemaCatalog): void {
       break;
     case "add-constraint":
       catalog.constraints.set(effect.name, effect.rule);
+      if (effect.checkExpr && catalog.checkDefs !== undefined) {
+        catalog.checkDefs.set(effect.name, `CHECK (${effect.checkExpr})`);
+      }
       break;
     case "drop-constraint":
       catalog.constraints.delete(effect.name);
+      catalog.checkDefs?.delete(effect.name);
       break;
     case "index":
       catalog.indexes.add(effect.name);
@@ -378,6 +538,12 @@ function applyEffect(effect: Effect, catalog: SchemaCatalog): void {
       break;
     case "type":
       catalog.types.add(effect.name);
+      break;
+    case "enum-value":
+      catalog.enumValues?.add(`${effect.type}.${effect.value}`);
+      break;
+    case "extension":
+      catalog.extensions?.add(effect.name);
       break;
     case "data":
       break;
@@ -404,15 +570,17 @@ function reconcile(
   effects: (Effect | null)[],
   catalog: SchemaCatalog,
   steps: RepairStep[],
+  laterEffects: readonly (Effect | null)[][] = [],
 ): boolean {
   if (effects.includes(null)) return false;
   const settled = effects.every(
     (effect, at) =>
-      effect!.kind === "data" || isSatisfied(effect!, effects, at, catalog),
+      effect!.kind === "data" ||
+      isSatisfied(effect!, effects, at, catalog, laterEffects),
   );
   effects.forEach((effect, statement) => {
     if (settled) return;
-    if (isSatisfied(effect!, effects, statement, catalog)) return;
+    if (isSatisfied(effect!, effects, statement, catalog, laterEffects)) return;
     steps.push({
       kind: "sql",
       idx: migration.idx,
@@ -470,6 +638,41 @@ function isCreate(effect: Effect | null): boolean {
   );
 }
 
+/**
+ * True when at least one brand-new (non-drop, non-data, non-re-added) create
+ * effect of a migration is already present in `catalog`, indicating a partial
+ * application that would wedge `bun run db:migrate`.
+ */
+function hasAnyPartialArtifact(
+  effects: (Effect | null)[],
+  catalog: SchemaCatalog,
+  laterEffects: readonly (Effect | null)[][] = [],
+): boolean {
+  const droppedInSame = new Set(
+    effects
+      .filter(
+        (e): e is Extract<Effect, { kind: "drop-constraint" }> =>
+          e?.kind === "drop-constraint",
+      )
+      .map((e) => e.name),
+  );
+  return effects.some((effect, at) => {
+    if (!effect) return false;
+    if (
+      effect.kind === "table" ||
+      effect.kind === "type" ||
+      effect.kind === "column" ||
+      effect.kind === "index" ||
+      effect.kind === "enum-value"
+    ) {
+      return isSatisfied(effect, effects, at, catalog, laterEffects);
+    }
+    if (effect.kind === "add-constraint" && !droppedInSame.has(effect.name)) {
+      return isSatisfied(effect, effects, at, catalog, laterEffects);
+    }
+    return false;
+  });
+}
 /** True when everything the migration creates is in the catalog. */
 function isComplete(
   effects: (Effect | null)[],
@@ -485,14 +688,23 @@ function isComplete(
 }
 
 /**
- * True when the catalog alone proves the migration ran: it changes no rows,
- * every statement is understood, and every effect is visible.
+ * True when the catalog alone proves the migration ran: every statement is
+ * understood and every effect is visible (unguarded row-changing statements
+ * return false from isSatisfied; defensive orphan-nulling UPDATEs before a
+ * satisfied FK constraint count as proven).
  */
-function isProven(effects: (Effect | null)[], catalog: SchemaCatalog): boolean {
+function isProven(
+  effects: (Effect | null)[],
+  catalog: SchemaCatalog,
+  laterEffects: readonly (Effect | null)[][] = [],
+): boolean {
   return (
     effects.length > 0 &&
-    effects.every((effect) => effect !== null && effect.kind !== "data") &&
-    effects.every((effect, at) => isSatisfied(effect!, effects, at, catalog))
+    effects.every(
+      (effect, at) =>
+        effect !== null &&
+        isSatisfied(effect, effects, at, catalog, laterEffects),
+    )
   );
 }
 
@@ -566,8 +778,11 @@ export function buildRepairPlan({
     tables: new Set(live.tables),
     columns: new Map(live.columns),
     constraints: new Map(live.constraints),
+    checkDefs: live.checkDefs ? new Map(live.checkDefs) : undefined,
     indexes: new Set(live.indexes),
     types: new Set(live.types),
+    enumValues: new Set(live.enumValues),
+    extensions: live.extensions ? new Set(live.extensions) : undefined,
   };
 
   // Map every history row to a migration.
@@ -615,15 +830,18 @@ export function buildRepairPlan({
   // Drizzle applies a migration only when its `when` is greater than every
   // recorded `created_at`. The recorded migrations must therefore stay a
   // prefix of the journal: once one is missing, none after it may be recorded.
+  const allEffects = migrations.map(parseMigration);
   let open = true;
   let firstPending: Migration | undefined;
-  for (const migration of migrations) {
-    const effects = parseMigration(migration);
+  for (let mPos = 0; mPos < migrations.length; mPos++) {
+    const migration = migrations[mPos];
+    const effects = allEffects[mPos];
+    const laterEffects = allEffects.slice(mPos + 1);
 
     if (recorded.has(migration.idx)) {
       if (
         STATEMENT_LEVEL.has(migration.idx) &&
-        !reconcile(migration, effects, catalog, steps)
+        !reconcile(migration, effects, catalog, steps, laterEffects)
       ) {
         blockers.push(
           `${migration.tag} has a statement db-migrate-repair cannot check`,
@@ -638,7 +856,7 @@ export function buildRepairPlan({
     }
 
     if (STATEMENT_LEVEL.has(migration.idx)) {
-      if (!reconcile(migration, effects, catalog, steps)) {
+      if (!reconcile(migration, effects, catalog, steps, laterEffects)) {
         blockers.push(
           `${migration.tag} has a statement db-migrate-repair cannot check`,
         );
@@ -684,8 +902,21 @@ export function buildRepairPlan({
         ? state === "push"
         : migration.idx === PUSH_MILESTONE.idx
           ? catalog.indexes.has(PUSH_MILESTONE.index)
-          : isProven(effects, catalog);
+          : isProven(effects, catalog, laterEffects);
     if (applied) {
+      steps.push(recordStep(migration));
+      continue;
+    }
+    if (
+      PARTIAL_STATEMENT_LEVEL.has(migration.idx) &&
+      hasAnyPartialArtifact(effects, catalog, laterEffects)
+    ) {
+      if (!reconcile(migration, effects, catalog, steps, laterEffects)) {
+        blockers.push(
+          `${migration.tag} has a statement db-migrate-repair cannot check`,
+        );
+        return refused();
+      }
       steps.push(recordStep(migration));
       continue;
     }
@@ -735,11 +966,18 @@ export async function loadCatalog(sql: Sql): Promise<SchemaCatalog> {
   const columns =
     await sql`select c.relname as table_name, a.attname as name, a.attnotnull as not_null from pg_class c join pg_namespace n on n.oid = c.relnamespace join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped where n.nspname = 'public' and c.relkind in ('r', 'p')`;
   const constraints =
-    await sql`select con.conname as name, case when con.contype = 'f' then con.confdeltype::text end as on_delete, case when con.contype = 'f' then con.confupdtype::text end as on_update from pg_constraint con join pg_class c on c.oid = con.conrelid join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public'`;
+    await sql`select con.conname as name, case when con.contype = 'f' then con.confdeltype::text end as on_delete, case when con.contype = 'f' then con.confupdtype::text end as on_update, case when con.contype = 'c' then pg_get_constraintdef(con.oid) end as check_def from pg_constraint con join pg_class c on c.oid = con.conrelid join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public'`;
   const indexes =
     await sql`select indexname as name from pg_indexes where schemaname = 'public'`;
   const types =
     await sql`select t.typname as name from pg_type t join pg_namespace n on n.oid = t.typnamespace where n.nspname = 'public' and t.typtype = 'e'`;
+  const enumValues =
+    await sql`select t.typname as type_name, e.enumlabel as value from pg_enum e join pg_type t on t.oid = e.enumtypid join pg_namespace n on n.oid = t.typnamespace where n.nspname = 'public'`;
+  const extensions = await sql`select extname as name from pg_extension`;
+  const checkDefs = new Map<string, string>();
+  for (const row of constraints) {
+    if (row.check_def) checkDefs.set(row.name, row.check_def);
+  }
   return {
     tables: new Set(tables.map((row) => row.name)),
     columns: new Map(
@@ -753,8 +991,13 @@ export async function loadCatalog(sql: Sql): Promise<SchemaCatalog> {
           : { onDelete: row.on_delete, onUpdate: row.on_update },
       ]),
     ),
+    checkDefs,
     indexes: new Set(indexes.map((row) => row.name)),
     types: new Set(types.map((row) => row.name)),
+    enumValues: new Set(
+      enumValues.map((row) => `${row.type_name}.${row.value}`),
+    ),
+    extensions: new Set(extensions.map((row) => row.name.toLowerCase())),
   };
 }
 

@@ -176,7 +176,11 @@ function seed(opts: Seed = {}): void {
   fake.rows.set(employees, staff === null ? [] : staff);
 }
 
-const SENDABLE: Array<{ event: HrNotifyEvent; message: string }> = [
+const SENDABLE: Array<{
+  event: HrNotifyEvent;
+  message: string;
+  dedupeKey: string;
+}> = [
   {
     event: {
       kind: "attendance_late",
@@ -186,6 +190,7 @@ const SENDABLE: Array<{ event: HrNotifyEvent; message: string }> = [
     },
     message:
       "*PT Maju*\nHalo Sinta, presensi masuk Anda tanggal 2026-10-19 tercatat terlambat.",
+    dedupeKey: "late:2026-10-19:e-sinta",
   },
   {
     event: {
@@ -196,10 +201,12 @@ const SENDABLE: Array<{ event: HrNotifyEvent; message: string }> = [
     },
     message:
       "*PT Maju*\nHalo Sinta, slip gaji periode Januari 2026 sudah tersedia. Silakan cek aplikasi untuk detailnya.",
+    dedupeKey: "payslip:2026-1:e-sinta",
   },
   {
     event: {
       kind: "penalty_issued",
+      penaltyId: "pen-1",
       employeeId: "e-sinta",
       severity: "sedang",
       points: 10,
@@ -207,6 +214,7 @@ const SENDABLE: Array<{ event: HrNotifyEvent; message: string }> = [
     },
     message:
       "*PT Maju*\nHalo Sinta, ada catatan pelanggaran baru untuk Anda.\nTingkat: Sedang\nPoin: 10\nAlasan: Terlambat 3x",
+    dedupeKey: "penalty:pen-1",
   },
 ];
 
@@ -226,11 +234,11 @@ const ENQUEUED = { enqueued: true, outboxId: "row-6281234567890" };
 describe("sendWaNotify (mocked service)", () => {
   it.each(SENDABLE)(
     "$event.kind: karyawan eligible -> satu baris outbox",
-    async ({ event, message }) => {
+    async ({ event, message, dedupeKey }) => {
       seed();
       await expect(sendWaNotify("u", "o", event)).resolves.toEqual(ENQUEUED);
       expect(vi.mocked(enqueueWhatsappMessage).mock.calls).toEqual([
-        ["u", "o", { phone: "6281234567890", message }],
+        ["u", "o", { phone: "6281234567890", message, dedupeKey }],
       ]);
     },
   );
@@ -258,6 +266,22 @@ describe("sendWaNotify (mocked service)", () => {
       phone: "6281234567890",
       message:
         "Halo Sinta, presensi masuk Anda tanggal 2026-10-19 tercatat terlambat.",
+      dedupeKey: "late:2026-10-19:e-sinta",
+    });
+  });
+
+  it("penalty_issued memakai penaltyId untuk dedupeKey bila disediakan", async () => {
+    seed();
+    await sendWaNotify("u", "o", {
+      kind: "penalty_issued",
+      employeeId: "e-sinta",
+      severity: "ringan",
+      points: 5,
+      reason: "Telat",
+      penaltyId: "pen-123",
+    });
+    expect(vi.mocked(enqueueWhatsappMessage).mock.calls[0]?.[2]).toMatchObject({
+      dedupeKey: "penalty:pen-123",
     });
   });
 });

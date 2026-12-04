@@ -1,5 +1,9 @@
+import { isUuid } from "@/app/api/_lib/guards";
 import { getFormBySlug } from "@/lib/review/service";
-import { checkPublicThrottle, verifyAssignmentToken } from "@/app/r/[slug]/guard";
+import {
+  checkPublicThrottle,
+  verifyAssignmentToken,
+} from "@/app/r/[slug]/guard";
 
 export const metadata = { title: "Formulir" };
 
@@ -8,21 +12,20 @@ export const instant = false;
 
 /**
  * Alias publik /f/<slug> untuk /r/<slug> (tautan formulir tanpa login).
- * Submit butuh token penilai (?a=<assignmentId>) — sama dengan /r/<slug>.
+ * Submit butuh publicToken penilai (?a=<publicToken>) — sama dengan /r/<slug>.
  */
 export default async function PublicFormPage({
   params,
   searchParams,
 }: {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ a?: string }>;
+  searchParams: Promise<{ a?: string | string[] }>;
 }) {
   const { slug } = await params;
-  const { a: assignmentId } = await searchParams;
-  // Tanpa token tak ada DB yang disentuh — jangan bakar budget throttle
-  // (cubic pr10 r2: tokenless flood bisa menghabiskan backstop global dan
-  // memblokir penilai sah). Throttle hanya untuk request ber-token.
-  if (!assignmentId) {
+  const { a: publicToken } = await searchParams;
+  // Tanpa token (atau token bukan UUID tunggal) tak ada DB yang disentuh —
+  // jangan bakar budget throttle atau polusi globalBackstopBuckets (M38).
+  if (typeof publicToken !== "string" || !isUuid(publicToken)) {
     return (
       <main className="mx-auto max-w-xl space-y-6 px-4 py-10">
         <p className="text-sm text-muted-foreground">
@@ -63,13 +66,9 @@ export default async function PublicFormPage({
       </main>
     );
   }
-  // assignmentId di sini string (early return di atas) — tanpa cabang
+  // publicToken di sini string (early return di atas) — tanpa cabang
   // mati (cubic pr10 r4, same-class dengan /r).
-  const tokenOk = await verifyAssignmentToken(
-    assignmentId,
-    form.id,
-    form.orgId,
-  );
+  const tokenOk = await verifyAssignmentToken(publicToken, form.id, form.orgId);
   if (!tokenOk) {
     return (
       <main className="mx-auto max-w-xl space-y-6 px-4 py-10">
@@ -91,11 +90,7 @@ export default async function PublicFormPage({
           </p>
         )}
       </div>
-      <FormSubmit
-        slug={slug}
-        assignmentId={assignmentId}
-        fields={form.fields}
-      />
+      <FormSubmit slug={slug} token={publicToken} fields={form.fields} />
     </main>
   );
 }

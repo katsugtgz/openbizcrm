@@ -9,6 +9,7 @@ import {
   listMembers as listConvMembers,
   listMessages,
 } from "@/lib/chat/service";
+import { resolveJitsiClientConfig } from "@/lib/chat/jitsi";
 import { listMembers } from "@/lib/repos/member-repo";
 import { cn } from "@/lib/utils";
 import { EmptyState } from "@/components/empty-state";
@@ -99,8 +100,16 @@ export default async function ObrolanPage({
       );
     }),
   );
-  const active =
-    conversations.find((c) => c.id === requestedId) ?? conversations[0] ?? null;
+  const matched = requestedId
+    ? conversations.find((c) => c.id === requestedId)
+    : undefined;
+  // M17: Pin the active conversation in `?c=` so 5s router.refresh() never
+  // switches rooms and unmounts an active Jitsi call / draft / recording when
+  // a newer conversation arrives at conversations[0].
+  if (!matched && conversations.length > 0) {
+    redirect(`/obrolan?c=${conversations[0].id}`);
+  }
+  const active = matched ?? null;
   const activeTitle = active
     ? active.kind === "group"
       ? (active.name ?? "Grup")
@@ -123,6 +132,14 @@ export default async function ObrolanPage({
         messages.map((m) => m.id),
       )
     : new Map<string, { url: string; durationSec: number }>();
+  const jitsi = active
+    ? resolveJitsiClientConfig(
+        ids.orgId,
+        active.id,
+        process.env,
+        active.meetingToken,
+      )
+    : undefined;
 
   return (
     <div className="flex flex-col gap-6">
@@ -213,6 +230,7 @@ export default async function ObrolanPage({
             conversationId={active.id}
             title={activeTitle ?? "Obrolan"}
             subtitle={activeSubtitle}
+            jitsi={jitsi}
             messages={messages.map((m) => {
               const ts = formatWIB(m.createdAt);
               return {

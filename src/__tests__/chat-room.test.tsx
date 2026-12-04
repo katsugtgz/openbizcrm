@@ -156,3 +156,76 @@ describe("chat room auto-scroll", () => {
     }
   });
 });
+
+describe("chat room Jitsi video meeting embed (story 64)", () => {
+  it("degrades gracefully with zero iframe, zero script, and zero fetch when unconfigured", () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    try {
+      const { container } = render(
+        <ChatRoom
+          conversationId="c1"
+          title="Tim Produk"
+          jitsi={{
+            configured: false,
+            meetingUrl: null,
+            roomName: "openbizcrm-o1-c1",
+          }}
+          messages={[message("m1", "Halo")]}
+        />,
+      );
+
+      const trigger = screen.getByRole("button", { name: /video meeting/i });
+      fireEvent.click(trigger);
+
+      expect(
+        screen.getByText(/server Jitsi \(JITSI_DOMAIN\) belum dikonfigurasi/i),
+      ).toBeInTheDocument();
+      expect(container.querySelector("iframe")).toBeNull();
+      expect(container.querySelector("script")).toBeNull();
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Text composer remains functional.
+      expect(screen.getByLabelText("Tulis pesan")).toBeEnabled();
+
+      // Close button hides panel cleanly.
+      fireEvent.click(
+        screen.getByRole("button", { name: /tutup panel video meeting/i }),
+      );
+      expect(
+        screen.queryByText(
+          /server Jitsi \(JITSI_DOMAIN\) belum dikonfigurasi/i,
+        ),
+      ).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("mounts Jitsi iframe and external link when configured", () => {
+    const { container } = render(
+      <ChatRoom
+        conversationId="c1"
+        title="Tim Produk"
+        jitsi={{
+          configured: true,
+          meetingUrl: "https://meet.jit.si/openbizcrm-o1-c1",
+          roomName: "openbizcrm-o1-c1",
+        }}
+        messages={[message("m1", "Halo")]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /video meeting/i }));
+    const iframe = container.querySelector("iframe");
+    expect(iframe).not.toBeNull();
+    expect(iframe?.getAttribute("src")).toBe(
+      "https://meet.jit.si/openbizcrm-o1-c1",
+    );
+    const extLink = screen.getByRole("link", { name: /buka di tab baru/i });
+    expect(extLink).toHaveAttribute(
+      "href",
+      "https://meet.jit.si/openbizcrm-o1-c1",
+    );
+  });
+});

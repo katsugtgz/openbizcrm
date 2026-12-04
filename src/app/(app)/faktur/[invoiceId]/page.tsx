@@ -4,9 +4,10 @@ import { notFound, redirect } from "next/navigation";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
+import { isUuid } from "@/app/api/_lib/guards";
 import { invoiceStatusMeta } from "@/lib/invoicing/labels";
 import { getInvoice, listInvoicePayments } from "@/lib/invoicing/service";
-import { listCompanies } from "@/lib/repos/crm-repo";
+import { getCompany } from "@/lib/repos/crm-repo";
 import { jakartaDateISO } from "@/lib/attendance/rules";
 import { formatIDR } from "@/lib/money";
 import { Badge } from "@/components/ui/badge";
@@ -51,9 +52,8 @@ async function InvoiceDetail({
   if (!data) notFound();
   const { invoice, items } = data;
   const [company, payments] = await Promise.all([
-    listCompanies(orgId).then((cs) =>
-      cs.find((c) => c.id === invoice.companyId),
-    ),
+    // M44: Direct org-scoped lookup instead of capped listCompanies(500).
+    invoice.companyId ? getCompany(orgId, invoice.companyId) : null,
     listInvoicePayments(orgId, invoiceId),
   ]);
   const remaining = invoice.total - invoice.paidAmount;
@@ -210,6 +210,7 @@ export default async function InvoiceDetailPage({
   if (!ids) redirect("/dashboard");
   const { userId, orgId } = ids!;
   const { invoiceId } = await params;
+  if (!isUuid(invoiceId)) notFound();
 
   return (
     <Suspense fallback={<DetailSkeleton />}>

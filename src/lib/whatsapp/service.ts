@@ -5,7 +5,7 @@
  * (out of scope) — proses itu nanti membaca/menulis baris ini. Semua mutasi
  * org-guarded, transaction + advisory lock, audit.
  */
-import { and, asc, eq, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   whatsappOutbox,
@@ -15,6 +15,7 @@ import {
 } from "@/db/schema";
 import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
+import { ValidationError } from "@/lib/safe-redirect-error";
 import {
   InvalidWhatsappTransitionError,
   nextWhatsappStatus,
@@ -25,6 +26,10 @@ export { InvalidWhatsappTransitionError };
 
 /** Upaya kirim maksimum per baris outbox sebelum terminal `failed`. */
 export const MAX_OUTBOX_ATTEMPTS = 5;
+/** Batas karakter pesan WA per baris outbox (cegah payload raksasa). */
+export const MAX_OUTBOX_MESSAGE_LENGTH = 4096;
+/** Batas panjang kunci idempotensi per baris outbox. */
+export const MAX_DEDUPE_KEY_LENGTH = 128;
 
 /**
  * Umur lease klaim sebelum baris `sending` boleh direclaim worker lain
@@ -100,14 +105,30 @@ export async function transitionWhatsappSession(
       .limit(1)
       .for("update");
     if (!current) {
-      // Buat dalam tx yang sama bila belum ada (idempoten, lock dipakai).
+      // L8: Buat dalam tx yang sama bila belum ada; jika race dengan
+      // requireSession, baca ulang FOR UPDATE agar tidak melempar 404 palsu.
       const [created] = await tx
         .insert(whatsappSessions)
         .values({ orgId })
         .onConflictDoNothing({ target: whatsappSessions.orgId })
         .returning();
-      if (!created) throw new NotFoundError("Sesi WhatsApp tidak ditemukan.");
-      current = created;
+      if (created) {
+        current = created;
+      } else {
+        const [raced] = await tx
+          .select()
+          .from(whatsappSessions)
+          .where(eq(whatsappSessions.orgId, orgId))
+          .limit(1)
+          .for("update");
+        if (!raced) throw new NotFoundError("Sesi WhatsApp tidak ditemukan.");
+        current = raced;
+      }
+    }
+    if (to !== "disconnected" && current.desiredStatus === "disconnected") {
+      // H12: Admin explicitly disconnected this org's WA session — ignore
+      // late/in-flight socket transitions until admin requests pairing again.
+      return current;
     }
     const next = nextWhatsappStatus(current.status, to);
     const [updated] = await tx
@@ -139,6 +160,196 @@ export async function transitionWhatsappSession(
 }
 
 /**
+ * Permintaan pairing QR atomik oleh Admin/Owner (H12): satu transaksi ber-lock
+ * menyetel desiredStatus='connected' dan mentransisikan disconnected -> qr tanpa
+ * TOCTOU race 409, sekaligus memberi sinyal worker Baileys untuk menyambung.
+ */
+export async function requestWhatsappPairing(
+  userId: string,
+  orgId: string,
+): Promise<WhatsappSession> {
+  await requireOrgRole(userId, orgId, "admin");
+  return db.transaction(async (tx) => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext(${`wa:${orgId}`}))`,
+    );
+    let [current] = await tx
+      .select()
+      .from(whatsappSessions)
+      .where(eq(whatsappSessions.orgId, orgId))
+      .limit(1)
+      .for("update");
+    if (!current) {
+      const [created] = await tx
+        .insert(whatsappSessions)
+        .values({ orgId, desiredStatus: "connected" })
+        .onConflictDoNothing({ target: whatsappSessions.orgId })
+        .returning();
+      if (created) {
+        current = created;
+      } else {
+        const [raced] = await tx
+          .select()
+          .from(whatsappSessions)
+          .where(eq(whatsappSessions.orgId, orgId))
+          .limit(1)
+          .for("update");
+        if (!raced) throw new NotFoundError("Sesi WhatsApp tidak ditemukan.");
+        current = raced;
+      }
+    }
+    const nextStatus =
+      current.status === "disconnected"
+        ? nextWhatsappStatus(current.status, "qr")
+        : current.status;
+    const [updated] = await tx
+      .update(whatsappSessions)
+      .set({
+        status: nextStatus,
+        desiredStatus: "connected",
+        qrCode: nextStatus === "qr" ? current.qrCode : null,
+        updatedAt: new Date(),
+      })
+      .where(eq(whatsappSessions.id, current.id))
+      .returning();
+    if (
+      nextStatus !== current.status ||
+      current.desiredStatus !== "connected"
+    ) {
+      await recordAudit(
+        {
+          orgId,
+          userId,
+          action: "whatsapp.session.transition",
+          entity: "whatsapp_session",
+          entityId: updated.id,
+          metadata: {
+            from: current.status,
+            to: nextStatus,
+            desiredStatus: "connected",
+          },
+        },
+        tx,
+      );
+    }
+    return updated;
+  });
+}
+
+/**
+ * Putuskan sesi WA secara atomik oleh Admin/Owner (H12): menyetel
+ * desiredStatus='disconnected' + status='disconnected' agar worker Baileys
+ * segera menutup socket, menghentikan drain, dan tidak auto-reconnect.
+ */
+export async function disconnectWhatsappSession(
+  userId: string,
+  orgId: string,
+): Promise<WhatsappSession> {
+  await requireOrgRole(userId, orgId, "admin");
+  return db.transaction(async (tx) => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext(${`wa:${orgId}`}))`,
+    );
+    let [current] = await tx
+      .select()
+      .from(whatsappSessions)
+      .where(eq(whatsappSessions.orgId, orgId))
+      .limit(1)
+      .for("update");
+    if (!current) {
+      const [created] = await tx
+        .insert(whatsappSessions)
+        .values({ orgId, desiredStatus: "disconnected" })
+        .onConflictDoNothing({ target: whatsappSessions.orgId })
+        .returning();
+      if (created) {
+        current = created;
+      } else {
+        const [raced] = await tx
+          .select()
+          .from(whatsappSessions)
+          .where(eq(whatsappSessions.orgId, orgId))
+          .limit(1)
+          .for("update");
+        if (!raced) throw new NotFoundError("Sesi WhatsApp tidak ditemukan.");
+        current = raced;
+      }
+    }
+    const nextStatus =
+      current.status === "disconnected"
+        ? "disconnected"
+        : nextWhatsappStatus(current.status, "disconnected");
+    const [updated] = await tx
+      .update(whatsappSessions)
+      .set({
+        status: nextStatus,
+        desiredStatus: "disconnected",
+        qrCode: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(whatsappSessions.id, current.id))
+      .returning();
+    if (
+      nextStatus !== current.status ||
+      current.desiredStatus !== "disconnected"
+    ) {
+      await recordAudit(
+        {
+          orgId,
+          userId,
+          action: "whatsapp.session.transition",
+          entity: "whatsapp_session",
+          entityId: updated.id,
+          metadata: {
+            from: current.status,
+            to: nextStatus,
+            desiredStatus: "disconnected",
+          },
+        },
+        tx,
+      );
+    }
+    return updated;
+  });
+}
+
+export const WORKER_HEARTBEAT_TTL_MS = 90_000;
+
+export function isWorkerHeartbeatFresh(
+  workerHeartbeatAt: Date | string | null | undefined,
+): boolean {
+  if (!workerHeartbeatAt) return false;
+  return (
+    Date.now() - new Date(workerHeartbeatAt).getTime() <=
+    WORKER_HEARTBEAT_TTL_MS
+  );
+}
+
+/**
+ * Catat heartbeat worker dan baca keinginan status admin (`desiredStatus`)
+ * untuk sinkronisasi kontrol antara Next.js API dan proses worker (H12 + L11).
+ */
+export async function recordWorkerHeartbeat(
+  orgId: string,
+): Promise<{ status: WhatsappStatus; desiredStatus: string }> {
+  const now = new Date();
+  const [updated] = await db
+    .update(whatsappSessions)
+    .set({ workerHeartbeatAt: now })
+    .where(eq(whatsappSessions.orgId, orgId))
+    .returning();
+  if (updated) {
+    return { status: updated.status, desiredStatus: updated.desiredStatus };
+  }
+  const created = await requireSession(orgId);
+  await db
+    .update(whatsappSessions)
+    .set({ workerHeartbeatAt: now })
+    .where(eq(whatsappSessions.id, created.id));
+  return { status: created.status, desiredStatus: created.desiredStatus };
+}
+
+/**
  * Perbarui payload QR sesi yang SUDAH berstatus `qr`. Baileys memunculkan QR
  * baru tiap ~20 detik selama menunggu scan, dan `qr` ke `qr` bukan transisi
  * sah di mesin status, jadi ini bukan transisi dan tidak menulis audit.
@@ -163,6 +374,17 @@ export async function updateSessionQr(
 export interface EnqueueOutboxInput {
   phone: string;
   message: string;
+  dedupeKey?: string;
+}
+
+function normalizeDedupeKey(raw?: string): string | null {
+  if (raw === undefined) return null;
+  const key = raw.trim();
+  if (!key) return null;
+  if (key.length > MAX_DEDUPE_KEY_LENGTH) {
+    throw new ValidationError("Kunci dedupe maksimal 128 karakter.");
+  }
+  return key;
 }
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -219,20 +441,72 @@ export async function enqueueWhatsappMessage(
   if (!input.phone.trim() || !input.message.trim()) {
     throw new Error("Nomor dan isi pesan wajib diisi.");
   }
+  if (input.message.length > MAX_OUTBOX_MESSAGE_LENGTH) {
+    throw new ValidationError("Pesan WhatsApp maksimal 4096 karakter.");
+  }
+  const dedupeKey = normalizeDedupeKey(input.dedupeKey);
   return db.transaction(async (tx) => {
     await lockConnectedSession(tx, orgId);
-    const [row] = await tx
-      .insert(whatsappOutbox)
-      .values({
-        orgId,
-        phone: input.phone.trim(),
-        message: input.message,
-        status: "queued",
-        // Same post-lock clock as enqueueWhatsappBatch: the column default
-        // now() is the transaction start time, taken before the lock.
-        createdAt: sql`clock_timestamp()`,
-      })
-      .returning();
+    const values = {
+      orgId,
+      phone: input.phone.trim(),
+      message: input.message,
+      ...(dedupeKey !== null ? { dedupeKey } : {}),
+      status: "queued" as const,
+      // Same post-lock clock as enqueueWhatsappBatch: the column default
+      // now() is the transaction start time, taken before the lock.
+      createdAt: sql`clock_timestamp()`,
+    };
+    let row: WhatsappOutboxRow | undefined;
+    if (dedupeKey !== null) {
+      [row] = await tx
+        .insert(whatsappOutbox)
+        .values(values)
+        .onConflictDoNothing({
+          target: [whatsappOutbox.orgId, whatsappOutbox.dedupeKey],
+          where: sql`dedupe_key IS NOT NULL`,
+        })
+        .returning();
+      if (!row) {
+        const [existing] = await tx
+          .select()
+          .from(whatsappOutbox)
+          .where(
+            and(
+              eq(whatsappOutbox.orgId, orgId),
+              eq(whatsappOutbox.dedupeKey, dedupeKey),
+            ),
+          )
+          .limit(1);
+        if (!existing) throw new NotFoundError("Baris outbox tidak ditemukan.");
+        // L10: Terminally failed deduped rows must allow retry instead of
+        // silently dead-ending future dispatches with `{ enqueued: true }`.
+        if (
+          existing.status === "failed" &&
+          existing.attempts >= MAX_OUTBOX_ATTEMPTS
+        ) {
+          const [requeued] = await tx
+            .update(whatsappOutbox)
+            .set({
+              phone: input.phone.trim(),
+              message: input.message,
+              status: "queued",
+              attempts: 0,
+              lastError: null,
+              claimedAt: null,
+              claimToken: null,
+              createdAt: sql`clock_timestamp()`,
+            })
+            .where(eq(whatsappOutbox.id, existing.id))
+            .returning();
+          row = requeued;
+        } else {
+          return existing;
+        }
+      }
+    } else {
+      [row] = await tx.insert(whatsappOutbox).values(values).returning();
+    }
     await recordAudit(
       {
         orgId,
@@ -280,41 +554,146 @@ export async function enqueueWhatsappBatch(
 ): Promise<WhatsappOutboxRow[]> {
   await requireOrgRole(userId, orgId, "member");
   if (items.length === 0) throw new Error("Daftar kiriman batch kosong.");
-  items.forEach(({ phone, message }, idx) => {
+  const normalized = items.map(({ phone, message, dedupeKey }, idx) => {
     if (!phone.trim() || !message.trim()) {
       throw new Error(
         `Nomor dan isi pesan wajib diisi (kiriman ke-${idx + 1}).`,
       );
     }
+    if (message.length > MAX_OUTBOX_MESSAGE_LENGTH) {
+      throw new ValidationError("Pesan WhatsApp maksimal 4096 karakter.");
+    }
+    return {
+      phone: phone.trim(),
+      message,
+      dedupeKey: normalizeDedupeKey(dedupeKey),
+    };
   });
+  const hasDedupe = normalized.some((item) => item.dedupeKey !== null);
   return db.transaction(async (tx) => {
     await lockConnectedSession(tx, orgId);
-    const rows = await tx
+    if (!hasDedupe) {
+      const rows = await tx
+        .insert(whatsappOutbox)
+        .values(
+          normalized.map(({ phone, message }, idx) => ({
+            orgId,
+            phone,
+            message,
+            status: "queued" as const,
+            // Offset per row pins the list order: the raw clock reading is not
+            // guaranteed to rise from one row to the next.
+            createdAt: sql`clock_timestamp() + ${idx} * interval '1 microsecond'`,
+          })),
+        )
+        .returning();
+      await recordAudit(
+        {
+          orgId,
+          userId,
+          action: audit.action,
+          entity: "whatsapp_outbox",
+          entityId: null,
+          metadata: audit.metadata,
+        },
+        tx,
+      );
+      return rows;
+    }
+
+    const seenKeys = new Set<string>();
+    const toInsert = normalized.filter((item) => {
+      if (item.dedupeKey === null) return true;
+      if (seenKeys.has(item.dedupeKey)) return false;
+      seenKeys.add(item.dedupeKey);
+      return true;
+    });
+    const inserted = await tx
       .insert(whatsappOutbox)
       .values(
-        items.map(({ phone, message }, idx) => ({
+        toInsert.map(({ phone, message, dedupeKey }, idx) => ({
           orgId,
-          phone: phone.trim(),
+          phone,
           message,
+          dedupeKey,
           status: "queued" as const,
-          // Offset per row pins the list order: the raw clock reading is not
-          // guaranteed to rise from one row to the next.
           createdAt: sql`clock_timestamp() + ${idx} * interval '1 microsecond'`,
         })),
       )
+      .onConflictDoNothing({
+        target: [whatsappOutbox.orgId, whatsappOutbox.dedupeKey],
+        where: sql`dedupe_key IS NOT NULL`,
+      })
       .returning();
-    await recordAudit(
-      {
-        orgId,
-        userId,
-        action: audit.action,
-        entity: "whatsapp_outbox",
-        entityId: null,
-        metadata: audit.metadata,
-      },
-      tx,
-    );
-    return rows;
+
+    const byKey = new Map<string, WhatsappOutboxRow>();
+    for (const r of inserted) {
+      if (r.dedupeKey) byKey.set(r.dedupeKey, r);
+    }
+    const missingKeys = [...seenKeys].filter((k) => !byKey.has(k));
+    if (missingKeys.length > 0) {
+      const existing = await tx
+        .select()
+        .from(whatsappOutbox)
+        .where(
+          and(
+            eq(whatsappOutbox.orgId, orgId),
+            inArray(whatsappOutbox.dedupeKey, missingKeys),
+          ),
+        );
+      for (const r of existing) {
+        if (!r.dedupeKey) continue;
+        // L10: Allow retrying terminally failed deduped entries in batch mode too.
+        if (r.status === "failed" && r.attempts >= MAX_OUTBOX_ATTEMPTS) {
+          const item = normalized.find((n) => n.dedupeKey === r.dedupeKey);
+          const [requeued] = await tx
+            .update(whatsappOutbox)
+            .set({
+              phone: item?.phone ?? r.phone,
+              message: item?.message ?? r.message,
+              status: "queued",
+              attempts: 0,
+              lastError: null,
+              claimedAt: null,
+              claimToken: null,
+              createdAt: sql`clock_timestamp()`,
+            })
+            .where(eq(whatsappOutbox.id, r.id))
+            .returning();
+          if (requeued) {
+            byKey.set(r.dedupeKey, requeued);
+            inserted.push(requeued);
+            continue;
+          }
+        }
+        byKey.set(r.dedupeKey, r);
+      }
+    }
+
+    if (inserted.length > 0) {
+      await recordAudit(
+        {
+          orgId,
+          userId,
+          action: audit.action,
+          entity: "whatsapp_outbox",
+          entityId: null,
+          metadata: audit.metadata,
+        },
+        tx,
+      );
+    }
+
+    let nonDedupeCursor = 0;
+    const nonDedupeInserted = inserted.filter((r) => r.dedupeKey === null);
+    return normalized
+      .map((item) => {
+        if (item.dedupeKey !== null) {
+          return byKey.get(item.dedupeKey);
+        }
+        return nonDedupeInserted[nonDedupeCursor++];
+      })
+      .filter((r): r is WhatsappOutboxRow => r !== undefined);
   });
 }
 
@@ -333,12 +712,11 @@ export async function listQueuedOutbox(
     .where(
       and(
         eq(whatsappOutbox.orgId, orgId),
+        // H11: Enforce MAX_OUTBOX_ATTEMPTS on BOTH `queued` and `failed` rows.
+        lt(whatsappOutbox.attempts, MAX_OUTBOX_ATTEMPTS),
         or(
           eq(whatsappOutbox.status, "queued"),
-          and(
-            eq(whatsappOutbox.status, "failed"),
-            lt(whatsappOutbox.attempts, MAX_OUTBOX_ATTEMPTS),
-          ),
+          eq(whatsappOutbox.status, "failed"),
         ),
       ),
     )
@@ -354,11 +732,13 @@ export async function listQueuedOutbox(
  * `failed` yang attempts-nya < MAX_OUTBOX_ATTEMPTS ikut bisa diklaim.
  * attempts dihitung saat KLAIM (bukan resolve): crash sebelum resolve
  * tetap menghabiskan jatah, jadi poison guard reclaim bisa trip
- * (cubic pr10 wa-service:352). claimed_at menandai awal lease.
+ * (cubic pr10 wa-service:352). claimed_at menandai awal lease; claimToken
+ * memagari resolveOutbox/releaseClaimedOutbox (M21).
  */
 export async function claimOutbox(
   orgId: string,
   rowId: string,
+  claimToken?: string,
 ): Promise<boolean> {
   return db.transaction(async (tx) => {
     await tx.execute(
@@ -370,17 +750,17 @@ export async function claimOutbox(
         status: "sending",
         attempts: sql`${whatsappOutbox.attempts} + 1`,
         claimedAt: new Date(),
+        claimToken: claimToken ?? null,
       })
       .where(
         and(
           eq(whatsappOutbox.id, rowId),
           eq(whatsappOutbox.orgId, orgId),
+          // H11: Never re-claim rows that already exhausted MAX_OUTBOX_ATTEMPTS.
+          lt(whatsappOutbox.attempts, MAX_OUTBOX_ATTEMPTS),
           or(
             eq(whatsappOutbox.status, "queued"),
-            and(
-              eq(whatsappOutbox.status, "failed"),
-              lt(whatsappOutbox.attempts, MAX_OUTBOX_ATTEMPTS),
-            ),
+            eq(whatsappOutbox.status, "failed"),
           ),
         ),
       )
@@ -421,7 +801,13 @@ export async function requeueOutbox(
     }
     const [updated] = await tx
       .update(whatsappOutbox)
-      .set({ status: "queued", attempts: 0, lastError: null })
+      .set({
+        status: "queued",
+        attempts: 0,
+        lastError: null,
+        claimedAt: null,
+        claimToken: null,
+      })
       .where(eq(whatsappOutbox.id, row.id))
       .returning();
     await recordAudit(
@@ -481,8 +867,10 @@ export async function reclaimStuckOutbox(
             ? {
                 status: "failed",
                 lastError: "Worker mati saat mengirim; batas percobaan habis.",
+                claimedAt: null,
+                claimToken: null,
               }
-            : { status: "queued" },
+            : { status: "queued", claimedAt: null, claimToken: null },
         )
         .where(eq(whatsappOutbox.id, row.id));
     }
@@ -491,28 +879,24 @@ export async function reclaimStuckOutbox(
 }
 
 /**
- * Lepaskan klaim yang resolve-nya gagal (DB blip setelah send): baris
- * `sending` kembali `queued` + attempts dihitung, jadi drain berikut
- * mencoba lagi alih-alih baris yatim selamanya (cubic pr10 worker:90).
- * At-least-once: bila send aslinya sukses, retry bisa duplikat — kalah
- * penting dibanding pesan hilang diam-diam. Hanya melepas status
- * `sending` (resolve konkuren yang menang tidak diobrak).
+ * Lepaskan klaim yang resolve-nya gagal (DB blip setelah send): bila jatah
+ * attempts belum habis, kembali ke `queued`; bila sudah habis (>= MAX), tandai
+ * terminal `failed` agar tidak memicu loop spam tanpa batas (H11). Tidak
+ * menggandakan hitungan attempts (sudah dinaikkan saat claimOutbox). Dipagari
+ * `claimToken` bila disediakan (M21).
  */
 export async function releaseClaimedOutbox(
   orgId: string,
   rowId: string,
+  claimToken?: string,
 ): Promise<boolean> {
   return db.transaction(async (tx) => {
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtext(${`wa:${orgId}`}))`,
     );
-    const updated = await tx
-      .update(whatsappOutbox)
-      .set({
-        status: "queued",
-        attempts: sql`${whatsappOutbox.attempts} + 1`,
-        claimedAt: null,
-      })
+    const [row] = await tx
+      .select()
+      .from(whatsappOutbox)
       .where(
         and(
           eq(whatsappOutbox.id, rowId),
@@ -520,6 +904,34 @@ export async function releaseClaimedOutbox(
           eq(whatsappOutbox.status, "sending"),
         ),
       )
+      .limit(1)
+      .for("update");
+    if (!row) return false;
+    if (
+      (claimToken !== undefined && row.claimToken !== claimToken) ||
+      (claimToken === undefined && row.claimToken !== null)
+    ) {
+      return false;
+    }
+    const exhausted = row.attempts >= MAX_OUTBOX_ATTEMPTS;
+    const updated = await tx
+      .update(whatsappOutbox)
+      .set(
+        exhausted
+          ? {
+              status: "failed",
+              lastError:
+                "Gagal memperbarui status pengiriman; batas percobaan habis.",
+              claimedAt: null,
+              claimToken: null,
+            }
+          : {
+              status: "queued",
+              claimedAt: null,
+              claimToken: null,
+            },
+      )
+      .where(eq(whatsappOutbox.id, row.id))
       .returning();
     return updated.length > 0;
   });
@@ -529,14 +941,14 @@ export async function releaseClaimedOutbox(
  * Tandai hasil kirim worker (sent / failed + pesan error). Idempoten per
  * baris: sudah sent/failed => tanpa perubahan (transisi terminal per
  * resolve). attempts TIDAK dihitung di sini — klaim yang menghitung
- * (cubic pr10 wa-service:352). Retry otomatis ditangani drain:
- * list/claim menyertakan `failed` yang attempts-nya tersisa, jadi
- * `failed` hanya terminal setelah MAX_OUTBOX_ATTEMPTS atau via requeue.
+ * (cubic pr10 wa-service:352). Dipagari `claimToken` (M21) agar worker basi
+ * setelah CLAIM_LEASE_MS tidak menimpa klaim aktif worker lain.
  */
 export async function resolveOutbox(
   userId: string,
   orgId: string,
   result: OutboxResult,
+  opts?: { claimToken?: string },
 ): Promise<WhatsappOutboxRow | null> {
   await requireOrgRole(userId, orgId, "member");
   return db.transaction(async (tx) => {
@@ -552,15 +964,25 @@ export async function resolveOutbox(
       .limit(1)
       .for("update");
     if (!row) return null;
-    // "sending" berarti worker pemiliknya masih memanggil sender; resolve
-    // dari worker itu sendiri tetap diterima (idempoten terminal di bawah).
     if (row.status === "sent" || row.status === "failed") return row;
+    // M21: Fencing check — if claimed with a token, only the active claim
+    // holder may resolve it. A stale worker past CLAIM_LEASE_MS sees a
+    // mismatched token (or non-sending status) and cannot overwrite.
+    if (opts?.claimToken !== undefined) {
+      if (row.status !== "sending" || row.claimToken !== opts.claimToken) {
+        return null;
+      }
+    } else if (row.claimToken !== null) {
+      return null;
+    }
     const [updated] = await tx
       .update(whatsappOutbox)
       .set({
         status: result.ok ? "sent" : "failed",
         lastError: result.ok ? null : (result.error ?? "Gagal mengirim."),
         sentAt: result.ok ? new Date() : null,
+        claimedAt: null,
+        claimToken: null,
       })
       .where(eq(whatsappOutbox.id, row.id))
       .returning();

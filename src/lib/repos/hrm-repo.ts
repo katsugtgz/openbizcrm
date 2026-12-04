@@ -6,12 +6,14 @@ import {
   gte,
   inArray,
   isNotNull,
+  isNull,
   lte,
   ne,
   sql,
 } from "drizzle-orm";
 import { db } from "@/db";
 import {
+  approvalRequests,
   attendances,
   branches,
   departments,
@@ -23,9 +25,12 @@ import {
   positions,
   shifts,
 } from "@/db/schema";
+import { isUuid } from "@/app/api/_lib/guards";
+import { datesOverlap } from "@/lib/leave/service";
 import {
   OrgScopeError,
   assertInternalId,
+  hasRole,
   requireOrgRole,
 } from "@/lib/org-scope";
 import { pgErrorParts } from "@/lib/db-errors";
@@ -35,7 +40,6 @@ import { isValidPhone } from "@/lib/whatsapp/notify";
 import { recordAudit } from "@/lib/repos/audit-repo";
 import { approve, createApproval, currentState, reject } from "@/lib/approval";
 import {
-  saveApprovalRequest,
   getApprovalRequestByRowIdForUpdate,
   saveApprovalRequestTx,
 } from "@/lib/approval/store";
@@ -309,12 +313,49 @@ export async function getEmployee(
   orgId: string,
   id: string,
 ): Promise<Employee | null> {
+  if (!isUuid(id)) return null;
   const [row] = await db
     .select()
     .from(employees)
     .where(and(eq(employees.id, id), eq(employees.orgId, orgId)))
     .limit(1);
   return row ?? null;
+}
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * M47 / L23: Strict calendar ISO date validation (YYYY-MM-DD, year 1900..2100).
+ * Rejects PG sentinel literals ("infinity", "-infinity"), year 0000, and non-existent dates.
+ */
+export function validateIsoDateStrict(
+  value: string,
+  _label = "Tanggal",
+): string {
+  void _label;
+  const trimmed = value.trim();
+  if (!ISO_DATE_RE.test(trimmed)) {
+    throw new ValidationError("Format tanggal harus YYYY-MM-DD.");
+  }
+  const year = Number(trimmed.slice(0, 4));
+  if (year < 1900 || year > 2100) {
+    throw new ValidationError("Tahun tanggal harus antara 1900 dan 2100.");
+  }
+  const d = new Date(`${trimmed}T00:00:00Z`);
+  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== trimmed) {
+    throw new ValidationError("Tanggal kalender tidak valid.");
+  }
+  return trimmed;
+}
+
+export function validateOptionalIsoDate(
+  value: string | null | undefined,
+  label = "Tanggal",
+): string | null {
+  if (value == null) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  return validateIsoDateStrict(trimmed, label);
 }
 
 /**
@@ -335,6 +376,7 @@ async function requireLinkableUser(
       and(
         eq(orgMemberships.orgId, orgId),
         eq(orgMemberships.userId, linkedUserId),
+        isNull(orgMemberships.revokedAt),
       ),
     )
     .limit(1);
@@ -359,20 +401,29 @@ async function requireLinkableUser(
 }
 
 /**
- * Map a concurrent link race to a friendly ValidationError: when two
- * pre-checks pass together, the employees_org_user_unique unique index
- * speaks last. Reads through drizzle's cause wrapper, where the
- * constraint name lives (it is absent from the outer error message).
- * Anything else is rethrown unchanged. Exported so the branch mapping
- * is covered by deterministic tests.
+ * Map employee unique-constraint races/duplicates to friendly ValidationErrors:
+ * - employees_org_user_unique -> user already linked to another employee
+ * - employees_org_no_unique -> duplicate employeeNo in the org (H5)
+ * Reads through drizzle's cause wrapper, where the constraint name lives.
  */
-export function throwIfLinkRace(error: unknown): never {
+export function throwIfEmployeeConstraintError(error: unknown): never {
   const { code, constraint } = pgErrorParts(error);
   if (code === "23505" && constraint === "employees_org_user_unique") {
     throw new ValidationError("User sudah tertaut ke karyawan lain.");
   }
+  if (
+    code === "23505" &&
+    (constraint === "employees_org_no_unique" ||
+      constraint === "employees_org_no_lower_unique")
+  ) {
+    throw new ValidationError(
+      "Nomor karyawan sudah dipakai di organisasi ini.",
+    );
+  }
   throw error;
 }
+
+export const throwIfLinkRace = throwIfEmployeeConstraintError;
 
 export async function createEmployee(
   userId: string,
@@ -381,6 +432,7 @@ export async function createEmployee(
 ): Promise<Employee> {
   await requireOrgRole(userId, orgId, "admin");
   assertSafeAmount(input.baseSalary, "Gaji pokok");
+  const hireDate = validateOptionalIsoDate(input.hireDate, "Tanggal masuk");
   await requireEmployeeUnits(orgId, input);
   // Eksplisit != null (cubic pr10 r2:2261): "" bukan tautan valid dan
   // tidak boleh diam-diam menjadi NULL (unlink).
@@ -395,23 +447,23 @@ export async function createEmployee(
         orgId,
         userId: input.linkedUserId ?? null,
         branchId: input.branchId ?? null,
-      departmentId: input.departmentId ?? null,
-      positionId: input.positionId ?? null,
-      employeeNo: input.employeeNo,
-      name: input.name,
-      status: input.status ?? "active",
-      taxStatus: input.taxStatus ?? "TK0",
-      baseSalary: input.baseSalary,
-      hireDate: input.hireDate ?? null,
-      bankName: input.bankName ?? null,
-      bankAccount: input.bankAccount ?? null,
-      phone: cleanPhoneInput(input.phone) ?? null,
-      waNotifyOptIn: input.waNotifyOptIn ?? false,
-    })
+        departmentId: input.departmentId ?? null,
+        positionId: input.positionId ?? null,
+        employeeNo: input.employeeNo,
+        name: input.name,
+        status: input.status ?? "active",
+        taxStatus: input.taxStatus ?? "TK0",
+        baseSalary: input.baseSalary,
+        hireDate,
+        bankName: input.bankName ?? null,
+        bankAccount: input.bankAccount ?? null,
+        phone: cleanPhoneInput(input.phone) ?? null,
+        waNotifyOptIn: input.waNotifyOptIn ?? false,
+      })
       .returning();
     row = created;
   } catch (error) {
-    throwIfLinkRace(error);
+    throwIfEmployeeConstraintError(error);
   }
   await recordAudit({
     orgId,
@@ -443,6 +495,9 @@ export async function updateEmployee(
   // linkedUserId bukan nama kolom (kolomnya userId): validasi + petakan
   // eksplisit; undefined = biarkan tautan, null = lepas tautan.
   const { linkedUserId, ...rest } = input;
+  if (rest.hireDate !== undefined) {
+    rest.hireDate = validateOptionalIsoDate(rest.hireDate, "Tanggal masuk");
+  }
   if (linkedUserId != null && linkedUserId !== current.userId) {
     await requireLinkableUser(orgId, linkedUserId, id);
   }
@@ -458,7 +513,7 @@ export async function updateEmployee(
       .returning();
     row = updated;
   } catch (error) {
-    throwIfLinkRace(error);
+    throwIfEmployeeConstraintError(error);
   }
   // Metadata audit member-readable: input mentah bisa memuat gaji pokok,
   // rekening, dan nomor WA — selalu strip field sensitif sebelum dicatat.
@@ -815,25 +870,30 @@ export async function listLeaveRequests(
 
 /** Hitung hari kalender inklusif start..end (input "YYYY-MM-DD"). */
 function daysBetween(start: string, end: string): number {
-  const a = new Date(`${start}T00:00:00Z`).getTime();
-  const b = new Date(`${end}T00:00:00Z`).getTime();
+  const s = validateIsoDateStrict(start, "Tanggal mulai");
+  const e = validateIsoDateStrict(end, "Tanggal selesai");
+  const a = new Date(`${s}T00:00:00Z`).getTime();
+  const b = new Date(`${e}T00:00:00Z`).getTime();
   const diff = Math.round((b - a) / 86_400_000) + 1;
-  if (diff <= 0) {
-    throw new Error("Rentang tanggal tidak valid.");
+  // L23: Explicit Number.isFinite check blocks NaN bypass.
+  if (!Number.isFinite(diff) || diff <= 0) {
+    throw new ValidationError("Rentang tanggal tidak valid.");
   }
   return diff;
 }
 
 /**
- * Buat leave request + rantai approval level-1, dipersist via approval store.
- * Balance divalidasi di sini, dipotong saat approval final (actLeaveApproval).
+ * Buat leave request + rantai approval level-1 secara atomik dalam satu transaksi:
+ * - Mengunci per (orgId, employeeId) via pg_advisory_xact_lock (M11) untuk
+ *   menolak rentang tanggal yang bertumpang tindih dengan pengajuan non-rejected.
+ * - Balance divalidasi di sini, dipotong saat approval final (actLeaveApproval).
  */
 export async function createLeaveRequest(
   userId: string,
   orgId: string,
   input: {
     employeeId: string;
-    type: "cuti" | "izin" | "sakit" | "wfh";
+    type: "cuti" | "izin" | "sakit" | "wfh" | "wfa";
     startDate: string;
     endDate: string;
     reason?: string | null;
@@ -841,59 +901,150 @@ export async function createLeaveRequest(
     approverId: string;
   },
 ): Promise<{ request: LeaveRequest; approvalRequestId: string }> {
-  await requireOrgRole(userId, orgId, "member");
-  await requireEmployee(orgId, input.employeeId);
+  const { role } = await requireOrgRole(userId, orgId, "member");
+  const emp = await requireEmployee(orgId, input.employeeId);
+  // M37: Plain members may only submit leave for their own linked employee.
+  if (!hasRole(role, "admin") && emp.userId !== userId) {
+    throw new OrgScopeError(
+      "INSUFFICIENT_ROLE",
+      "Tidak dapat mengajukan cuti/izin untuk karyawan lain.",
+    );
+  }
   const days = daysBetween(input.startDate, input.endDate);
-  const year = Number(input.startDate.slice(0, 4));
-  if (input.type === "cuti" || input.type === "izin") {
-    const balance = await ensureBalance(orgId, input.employeeId, year);
-    const remaining =
-      input.type === "cuti" ? balance.cutiRemaining : balance.izinRemaining;
-    if (days > remaining) {
-      throw new Error(
-        `Sisa ${input.type} tidak cukup (butuh ${days}, sisa ${remaining}).`,
-      );
-    }
+  const startDate = validateIsoDateStrict(input.startDate, "Tanggal mulai");
+  const endDate = validateIsoDateStrict(input.endDate, "Tanggal selesai");
+  const year = Number(startDate.slice(0, 4));
+  if (!isUuid(input.approverId)) {
+    throw new ValidationError("ID approver tidak valid.");
   }
   if (input.approverId === userId) {
-    throw new Error("Pemohon tidak boleh menjadi approver.");
+    throw new ValidationError("Pemohon tidak boleh menjadi approver.");
   }
-  // ID tak-tertebak (bukan Date.now+Math.random): requestId dipakai sebagai
-  // korelasi lintas approval store dan leave_requests.
-  const requestId = `leave-${crypto.randomUUID()}`;
-  const req = createApproval({
-    requestId,
-    requestedBy: userId,
-    chain: [{ approverId: input.approverId }],
+  // M25 + M37: Target employee cannot also be the approver (SoD).
+  if (emp.userId && input.approverId === emp.userId) {
+    throw new ValidationError(
+      "Karyawan yang diajukan tidak boleh menjadi approver sendiri.",
+    );
+  }
+  // M37 + H5: Approver must be an active admin/owner of this org.
+  const [approverMembership] = await db
+    .select({ role: orgMemberships.role })
+    .from(orgMemberships)
+    .where(
+      and(
+        eq(orgMemberships.orgId, orgId),
+        eq(orgMemberships.userId, input.approverId),
+        isNull(orgMemberships.revokedAt),
+      ),
+    )
+    .limit(1);
+  if (!approverMembership || !hasRole(approverMembership.role, "admin")) {
+    throw new ValidationError("Approver harus admin atau owner organisasi.");
+  }
+
+  return db.transaction(async (tx) => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext(${`leave:${orgId}:${input.employeeId}`}))`,
+    );
+
+    const existing = await tx
+      .select({
+        startDate: leaveRequests.startDate,
+        endDate: leaveRequests.endDate,
+        state: approvalRequests.state,
+      })
+      .from(leaveRequests)
+      .leftJoin(
+        approvalRequests,
+        and(
+          eq(approvalRequests.id, leaveRequests.approvalId),
+          eq(approvalRequests.organizationId, orgId),
+        ),
+      )
+      .where(
+        and(
+          eq(leaveRequests.orgId, orgId),
+          eq(leaveRequests.employeeId, input.employeeId),
+          lte(leaveRequests.startDate, endDate),
+          gte(leaveRequests.endDate, startDate),
+        ),
+      );
+    const overlaps = existing.some(
+      (r) =>
+        datesOverlap(r.startDate, r.endDate, startDate, endDate) &&
+        (!r.state || currentState(r.state).status !== "rejected"),
+    );
+    if (overlaps) {
+      throw new ValidationError(
+        "Tanggal cuti/izin bertumpang tindih dengan pengajuan lain yang masih aktif atau sudah disetujui.",
+      );
+    }
+
+    if (input.type === "cuti" || input.type === "izin") {
+      const balance = await ensureBalanceTx(tx, orgId, input.employeeId, year);
+      const remaining =
+        input.type === "cuti" ? balance.cutiRemaining : balance.izinRemaining;
+      if (days > remaining) {
+        throw new ValidationError(
+          input.type === "cuti"
+            ? "Sisa cuti tidak cukup untuk jumlah hari yang diminta."
+            : "Sisa izin tidak cukup untuk jumlah hari yang diminta.",
+        );
+      }
+    }
+
+    // ID tak-tertebak (bukan Date.now+Math.random): requestId dipakai sebagai
+    // korelasi lintas approval store dan leave_requests.
+    const requestId = `leave-${crypto.randomUUID()}`;
+    const req = createApproval({
+      requestId,
+      requestedBy: userId,
+      chain: [{ approverId: input.approverId }],
+    });
+    const saved = await saveApprovalRequestTx(tx, orgId, req);
+    let row: LeaveRequest;
+    try {
+      const [inserted] = await tx
+        .insert(leaveRequests)
+        .values({
+          orgId,
+          employeeId: input.employeeId,
+          type: input.type,
+          startDate,
+          endDate,
+          reason: input.reason ?? null,
+          attachmentUrl: input.attachmentUrl ?? null,
+          approvalId: saved.id,
+          isActive: true,
+        })
+        .returning();
+      row = inserted;
+    } catch (error) {
+      if (pgErrorParts(error).code === "23P01") {
+        throw new ValidationError(
+          "Tanggal cuti/izin bertumpang tindih dengan pengajuan lain yang masih aktif atau sudah disetujui.",
+        );
+      }
+      throw error;
+    }
+    await recordAudit(
+      {
+        orgId,
+        userId,
+        action: "hrm.leave.create",
+        entity: "leave_request",
+        entityId: row.id,
+        metadata: {
+          type: input.type,
+          startDate,
+          endDate,
+          days,
+        },
+      },
+      tx,
+    );
+    return { request: row, approvalRequestId: req.requestId };
   });
-  const saved = await saveApprovalRequest(orgId, req);
-  const [row] = await db
-    .insert(leaveRequests)
-    .values({
-      orgId,
-      employeeId: input.employeeId,
-      type: input.type,
-      startDate: input.startDate,
-      endDate: input.endDate,
-      reason: input.reason ?? null,
-      attachmentUrl: input.attachmentUrl ?? null,
-      approvalId: saved.id,
-    })
-    .returning();
-  await recordAudit({
-    orgId,
-    userId,
-    action: "hrm.leave.create",
-    entity: "leave_request",
-    entityId: row.id,
-    metadata: {
-      type: input.type,
-      startDate: input.startDate,
-      endDate: input.endDate,
-      days,
-    },
-  });
-  return { request: row, approvalRequestId: req.requestId };
 }
 
 /**
@@ -913,6 +1064,9 @@ export async function actLeaveApproval(
   note?: string,
 ): Promise<"approved" | "rejected" | "pending"> {
   return db.transaction(async (tx) => {
+    // M37 + M26: Require active admin/owner membership at approval time.
+    await requireOrgRole(actorId, orgId, "admin", tx);
+
     const [lr] = await tx
       .select()
       .from(leaveRequests)
@@ -929,6 +1083,17 @@ export async function actLeaveApproval(
         "Leave request tidak ditemukan.",
       );
     }
+    // M25 defense-in-depth: block self-approval at decision time too.
+    const [subjectEmp] = await tx
+      .select({ userId: employees.userId })
+      .from(employees)
+      .where(and(eq(employees.id, lr.employeeId), eq(employees.orgId, orgId)))
+      .limit(1);
+    if (subjectEmp?.userId && subjectEmp.userId === actorId) {
+      throw new ValidationError(
+        "Karyawan tidak boleh menyetujui atau menolak pengajuannya sendiri.",
+      );
+    }
     const { state: stored } = await getApprovalRequestByRowIdForUpdate(
       tx,
       orgId,
@@ -940,6 +1105,15 @@ export async function actLeaveApproval(
         : reject(stored, actorId, note);
     await saveApprovalRequestTx(tx, orgId, next);
     const cs = currentState(next);
+    // M12: Release the DB overlap exclusion slot when rejected.
+    if (cs.status === "rejected") {
+      await tx
+        .update(leaveRequests)
+        .set({ isActive: false })
+        .where(
+          and(eq(leaveRequests.id, lr.id), eq(leaveRequests.orgId, orgId)),
+        );
+    }
     if (
       cs.status === "approved" &&
       (lr.type === "cuti" || lr.type === "izin")

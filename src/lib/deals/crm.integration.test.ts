@@ -2,7 +2,7 @@ import "dotenv/config";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { eq } from "drizzle-orm";
 import { organizations, users, crmDeals as dealsTable } from "@/db/schema";
-import { NotFoundError } from "@/lib/org-scope";
+import { NotFoundError, OrgScopeError } from "@/lib/org-scope";
 
 // DB-touching modules load ONLY when RUN_DB_TESTS=1 (same lazy-import pattern
 // as hrm.integration.test.ts:4).
@@ -91,6 +91,7 @@ describe("crm integration", () => {
       });
       expect(deal.status).toBe("open");
       expect(deal.quotationStatus).toBe("draft");
+      expect(deal.ownerUserId).toBe(ownerA.id);
 
       // --- moveDeal: Leads Baru -> Quotation Dikirim (tetap open) ---
       const moved = await crm.moveDeal(
@@ -392,126 +393,129 @@ describe("crm integration", () => {
     },
   );
 
-  itDb("update/delete deal/kontak/perusahaan + guard closed/relasi", async () => {
-    const owner = await (
-      await import("@/lib/repos/user-repo")
-    ).createUser({
-      workosUserId: `it-crud-${suffix}`,
-      email: `it-crud-${suffix}@test.id`,
-    });
-    createdUserIds.push(owner.id);
-    const org = await (
-      await import("@/lib/repos/org-repo")
-    ).createOrg(
-      { name: "CRM CRUD Org", slug: `it-crud-${suffix}` },
-      owner.id,
-    );
-    createdOrgIds.push(org.id);
+  itDb(
+    "update/delete deal/kontak/perusahaan + guard closed/relasi",
+    async () => {
+      const owner = await (
+        await import("@/lib/repos/user-repo")
+      ).createUser({
+        workosUserId: `it-crud-${suffix}`,
+        email: `it-crud-${suffix}@test.id`,
+      });
+      createdUserIds.push(owner.id);
+      const org = await (
+        await import("@/lib/repos/org-repo")
+      ).createOrg(
+        { name: "CRM CRUD Org", slug: `it-crud-${suffix}` },
+        owner.id,
+      );
+      createdOrgIds.push(org.id);
 
-    const company = await crm.createCompany(owner.id, org.id, {
-      name: `PT CRUD ${suffix}`,
-    });
-    // Default owner = creator.
-    expect(company.ownerUserId).toBe(owner.id);
-    const renamed = await crm.updateCompany(owner.id, org.id, company.id, {
-      name: `PT CRUD Baru ${suffix}`,
-    });
-    expect(renamed.name).toBe(`PT CRUD Baru ${suffix}`);
+      const company = await crm.createCompany(owner.id, org.id, {
+        name: `PT CRUD ${suffix}`,
+      });
+      // Default owner = creator.
+      expect(company.ownerUserId).toBe(owner.id);
+      const renamed = await crm.updateCompany(owner.id, org.id, company.id, {
+        name: `PT CRUD Baru ${suffix}`,
+      });
+      expect(renamed.name).toBe(`PT CRUD Baru ${suffix}`);
 
-    // Invalid email/phone is rejected; a valid one passes.
-    await expect(
-      crm.createContact(owner.id, org.id, {
+      // Invalid email/phone is rejected; a valid one passes.
+      await expect(
+        crm.createContact(owner.id, org.id, {
+          companyId: company.id,
+          name: "Jelek",
+          email: "bukan-email",
+        }),
+      ).rejects.toThrow(/Email kontak/);
+      await expect(
+        crm.createContact(owner.id, org.id, {
+          companyId: company.id,
+          name: "Jelek",
+          phone: "12",
+        }),
+      ).rejects.toThrow(/telepon/);
+      const contact = await crm.createContact(owner.id, org.id, {
         companyId: company.id,
-        name: "Jelek",
-        email: "bukan-email",
-      }),
-    ).rejects.toThrow(/Email kontak/);
-    await expect(
-      crm.createContact(owner.id, org.id, {
+        name: "Kontak CRUD",
+        email: "crud@uji.id",
+        phone: "08123456789",
+      });
+      const contact2 = await crm.createContact(owner.id, org.id, {
         companyId: company.id,
-        name: "Jelek",
-        phone: "12",
-      }),
-    ).rejects.toThrow(/telepon/);
-    const contact = await crm.createContact(owner.id, org.id, {
-      companyId: company.id,
-      name: "Kontak CRUD",
-      email: "crud@uji.id",
-      phone: "08123456789",
-    });
-    const contact2 = await crm.createContact(owner.id, org.id, {
-      companyId: company.id,
-      name: "Kontak Hapus",
-    });
-    const updContact = await crm.updateContact(owner.id, org.id, contact.id, {
-      position: "Direktur",
-    });
-    expect(updContact.position).toBe("Direktur");
-    await crm.deleteContact(owner.id, org.id, contact2.id);
-    await expect(
-      crm.deleteContact(owner.id, org.id, contact2.id),
-    ).rejects.toThrow(/tidak ditemukan/);
+        name: "Kontak Hapus",
+      });
+      const updContact = await crm.updateContact(owner.id, org.id, contact.id, {
+        position: "Direktur",
+      });
+      expect(updContact.position).toBe("Direktur");
+      await crm.deleteContact(owner.id, org.id, contact2.id);
+      await expect(
+        crm.deleteContact(owner.id, org.id, contact2.id),
+      ).rejects.toThrow(/tidak ditemukan/);
 
-    const { pipeline, stages } = await crm.getOrCreateDefaultPipeline(
-      org.id,
-      company.id,
-      { userId: owner.id },
-    );
-    // Pipeline creation is audited.
-    const { auditLogs } = await import("@/db/schema");
-    const pipeAudits = await db
-      .select()
-      .from(auditLogs)
-      .where(eq(auditLogs.entityId, pipeline.id));
-    expect(pipeAudits.map((a) => a.action)).toContain("crm.pipeline.create");
+      const { pipeline, stages } = await crm.getOrCreateDefaultPipeline(
+        org.id,
+        company.id,
+        { userId: owner.id },
+      );
+      // Pipeline creation is audited.
+      const { auditLogs } = await import("@/db/schema");
+      const pipeAudits = await db
+        .select()
+        .from(auditLogs)
+        .where(eq(auditLogs.entityId, pipeline.id));
+      expect(pipeAudits.map((a) => a.action)).toContain("crm.pipeline.create");
 
-    const deal = await crm.createDeal(owner.id, org.id, {
-      pipelineId: pipeline.id,
-      stageId: stages[0].id,
-      companyId: company.id,
-      contactId: contact.id,
-      title: "Deal CRUD",
-      value: 1_000_000,
-    });
-    const updDeal = await crm.updateDeal(owner.id, org.id, deal.id, {
-      title: "Deal CRUD Revisi",
-      value: 2_000_000,
-    });
-    expect(updDeal.title).toBe("Deal CRUD Revisi");
-    expect(updDeal.value).toBe(2_000_000);
+      const deal = await crm.createDeal(owner.id, org.id, {
+        pipelineId: pipeline.id,
+        stageId: stages[0].id,
+        companyId: company.id,
+        contactId: contact.id,
+        title: "Deal CRUD",
+        value: 1_000_000,
+      });
+      const updDeal = await crm.updateDeal(owner.id, org.id, deal.id, {
+        title: "Deal CRUD Revisi",
+        value: 2_000_000,
+      });
+      expect(updDeal.title).toBe("Deal CRUD Revisi");
+      expect(updDeal.value).toBe(2_000_000);
 
-    // A company with deals cannot be deleted.
-    await expect(
-      crm.deleteCompany(owner.id, org.id, company.id),
-    ).rejects.toThrow(/masih memiliki deal/);
+      // A company with deals cannot be deleted.
+      await expect(
+        crm.deleteCompany(owner.id, org.id, company.id),
+      ).rejects.toThrow(/masih memiliki deal/);
 
-    // Close (lost is exempt from quotation), then the deal freezes:
-    // update/delete are rejected.
-    await deals.setQuotationStatus(owner.id, org.id, deal.id, "sent");
-    await deals.closeDeal(owner.id, org.id, deal.id, "lost");
-    await expect(
-      crm.updateDeal(owner.id, org.id, deal.id, { title: "Ubah Histori" }),
-    ).rejects.toThrow(/tidak bisa diubah/);
-    await expect(
-      crm.deleteDeal(owner.id, org.id, deal.id),
-    ).rejects.toThrow(/tidak bisa dihapus/);
+      // Close (lost is exempt from quotation), then the deal freezes:
+      // update/delete are rejected.
+      await deals.setQuotationStatus(owner.id, org.id, deal.id, "sent");
+      await deals.closeDeal(owner.id, org.id, deal.id, "lost");
+      await expect(
+        crm.updateDeal(owner.id, org.id, deal.id, { title: "Ubah Histori" }),
+      ).rejects.toThrow(/tidak bisa diubah/);
+      await expect(crm.deleteDeal(owner.id, org.id, deal.id)).rejects.toThrow(
+        /tidak bisa dihapus/,
+      );
 
-    // Another open deal can be deleted; then an empty company can be
-    // deleted. (The lost deal above still blocks it: pin its guard, then
-    // done.)
-    const dealOpen = await crm.createDeal(owner.id, org.id, {
-      pipelineId: pipeline.id,
-      stageId: stages[0].id,
-      companyId: company.id,
-      title: "Deal Sementara",
-      value: 10_000,
-    });
-    await crm.deleteDeal(owner.id, org.id, dealOpen.id);
-    expect(await crm.getDeal(org.id, dealOpen.id)).toBeNull();
-    await expect(
-      crm.deleteCompany(owner.id, org.id, company.id),
-    ).rejects.toThrow(/masih memiliki deal/);
-  });
+      // Another open deal can be deleted; then an empty company can be
+      // deleted. (The lost deal above still blocks it: pin its guard, then
+      // done.)
+      const dealOpen = await crm.createDeal(owner.id, org.id, {
+        pipelineId: pipeline.id,
+        stageId: stages[0].id,
+        companyId: company.id,
+        title: "Deal Sementara",
+        value: 10_000,
+      });
+      await crm.deleteDeal(owner.id, org.id, dealOpen.id);
+      expect(await crm.getDeal(org.id, dealOpen.id)).toBeNull();
+      await expect(
+        crm.deleteCompany(owner.id, org.id, company.id),
+      ).rejects.toThrow(/masih memiliki deal/);
+    },
+  );
 
   itDb("createDeal menolak kontak dari company lain (org sama)", async () => {
     const owner = await (
@@ -554,64 +558,178 @@ describe("crm integration", () => {
     ).rejects.toThrow(/Kontak tidak ditemukan/);
   });
 
-  itDb("countDealsByCompany: hitungan seluruh org, tanpa cap 500 baris listDeals", async () => {
-    const owner = await (
-      await import("@/lib/repos/user-repo")
-    ).createUser({
-      workosUserId: `it-crm-count-${suffix}`,
-      email: `it-crm-count-${suffix}@test.id`,
-    });
-    createdUserIds.push(owner.id);
-    const org = await (
-      await import("@/lib/repos/org-repo")
-    ).createOrg(
-      { name: "CRM Hitung", slug: `it-crm-count-${suffix}` },
-      owner.id,
-    );
-    createdOrgIds.push(org.id);
-    const companyA = await crm.createCompany(owner.id, org.id, {
-      name: `PT Banyak ${suffix}`,
-    });
-    const companyB = await crm.createCompany(owner.id, org.id, {
-      name: `PT Sedikit ${suffix}`,
-    });
-    // Each company has its own pipeline: a company B deal in company A's
-    // pipeline is a relation that createDeal rejects.
-    const flowA = await crm.getOrCreateDefaultPipeline(org.id, companyA.id);
-    const flowB = await crm.getOrCreateDefaultPipeline(org.id, companyB.id);
-    const row = (
-      flow: Awaited<ReturnType<typeof crm.getOrCreateDefaultPipeline>>,
-      companyId: string,
-      title: string,
-    ) => ({
-      orgId: org.id,
-      pipelineId: flow.pipeline.id,
-      stageId: flow.stages[0].id,
-      companyId,
-      title,
-      value: 1,
-    });
-    await db.insert(dealsTable).values([
-      ...Array.from({ length: 501 }, (_, i) =>
-        row(flowA, companyA.id, `Deal ${i}`),
-      ),
-      row(flowB, companyB.id, "Deal B"),
-    ]);
+  itDb(
+    "countDealsByCompany: hitungan seluruh org, tanpa cap 500 baris listDeals",
+    async () => {
+      const owner = await (
+        await import("@/lib/repos/user-repo")
+      ).createUser({
+        workosUserId: `it-crm-count-${suffix}`,
+        email: `it-crm-count-${suffix}@test.id`,
+      });
+      createdUserIds.push(owner.id);
+      const org = await (
+        await import("@/lib/repos/org-repo")
+      ).createOrg(
+        { name: "CRM Hitung", slug: `it-crm-count-${suffix}` },
+        owner.id,
+      );
+      createdOrgIds.push(org.id);
+      const companyA = await crm.createCompany(owner.id, org.id, {
+        name: `PT Banyak ${suffix}`,
+      });
+      const companyB = await crm.createCompany(owner.id, org.id, {
+        name: `PT Sedikit ${suffix}`,
+      });
+      // Each company has its own pipeline: a company B deal in company A's
+      // pipeline is a relation that createDeal rejects.
+      const flowA = await crm.getOrCreateDefaultPipeline(org.id, companyA.id);
+      const flowB = await crm.getOrCreateDefaultPipeline(org.id, companyB.id);
+      const row = (
+        flow: Awaited<ReturnType<typeof crm.getOrCreateDefaultPipeline>>,
+        companyId: string,
+        title: string,
+      ) => ({
+        orgId: org.id,
+        pipelineId: flow.pipeline.id,
+        stageId: flow.stages[0].id,
+        companyId,
+        title,
+        value: 1,
+      });
+      await db
+        .insert(dealsTable)
+        .values([
+          ...Array.from({ length: 501 }, (_, i) =>
+            row(flowA, companyA.id, `Deal ${i}`),
+          ),
+          row(flowB, companyB.id, "Deal B"),
+        ]);
 
-    // The list is cut at 500; the count is not.
-    expect(await crm.listDeals(org.id)).toHaveLength(500);
-    expect(await crm.countDealsByCompany(org.id)).toEqual(
-      new Map([
-        [companyA.id, 501],
-        [companyB.id, 1],
-      ]),
-    );
-    // Pipeline value also comes from the aggregate: 502 deals x Rp1, not
-    // 500 from the list.
-    expect(await crm.getDealStats(org.id)).toEqual({
-      open: { count: 502, value: 502 },
-      won: { count: 0, value: 0 },
-      lost: { count: 0, value: 0 },
-    });
-  });
+      // The list is cut at 500; the count is not.
+      expect(await crm.listDeals(org.id)).toHaveLength(500);
+      expect(await crm.countDealsByCompany(org.id)).toEqual(
+        new Map([
+          [companyA.id, 501],
+          [companyB.id, 1],
+        ]),
+      );
+      // Pipeline value also comes from the aggregate: 502 deals x Rp1, not
+      // 500 from the list.
+      expect(await crm.getDealStats(org.id)).toEqual({
+        open: { count: 502, value: 502 },
+        won: { count: 0, value: 0 },
+        lost: { count: 0, value: 0 },
+      });
+    },
+  );
+
+  itDb(
+    "H12 deal ownership: member lain ditolak, owner & admin diizinkan, legacy ownerUserId=null tetap bisa dipindah",
+    async () => {
+      const { createUser } = await import("@/lib/repos/user-repo");
+      const { createOrg } = await import("@/lib/repos/org-repo");
+      const { addMember } = await import("@/lib/repos/member-repo");
+
+      const orgOwner = await createUser({
+        workosUserId: `it-h12-orgowner-${suffix}`,
+        email: `it-h12-orgowner-${suffix}@test.id`,
+      });
+      createdUserIds.push(orgOwner.id);
+      const memberA = await createUser({
+        workosUserId: `it-h12-ma-${suffix}`,
+        email: `it-h12-ma-${suffix}@test.id`,
+      });
+      createdUserIds.push(memberA.id);
+      const memberB = await createUser({
+        workosUserId: `it-h12-mb-${suffix}`,
+        email: `it-h12-mb-${suffix}@test.id`,
+      });
+      createdUserIds.push(memberB.id);
+      const admin = await createUser({
+        workosUserId: `it-h12-adm-${suffix}`,
+        email: `it-h12-adm-${suffix}@test.id`,
+      });
+      createdUserIds.push(admin.id);
+
+      const org = await createOrg(
+        { name: "H12 Org", slug: `it-h12-${suffix}` },
+        orgOwner.id,
+      );
+      createdOrgIds.push(org.id);
+      await addMember(orgOwner.id, org.id, memberA.id, "member");
+      await addMember(orgOwner.id, org.id, memberB.id, "member");
+      await addMember(orgOwner.id, org.id, admin.id, "admin");
+
+      const company = await crm.createCompany(memberA.id, org.id, {
+        name: `PT H12 ${suffix}`,
+      });
+      const { pipeline, stages } = await crm.getOrCreateDefaultPipeline(
+        org.id,
+        company.id,
+      );
+      const deal = await crm.createDeal(memberA.id, org.id, {
+        pipelineId: pipeline.id,
+        stageId: stages[0].id,
+        companyId: company.id,
+        title: "Deal Milik Member A",
+        value: 1_000_000,
+      });
+      expect(deal.ownerUserId).toBe(memberA.id);
+
+      // Member B (bukan pemilik, bukan admin) ditolak di semua mutasi deal.
+      await expect(
+        crm.moveDeal(memberB.id, org.id, deal.id, stages[1].id),
+      ).rejects.toThrow(OrgScopeError);
+      await expect(
+        crm.updateDeal(memberB.id, org.id, deal.id, { title: "Hijack" }),
+      ).rejects.toThrow(OrgScopeError);
+      await expect(
+        deals.setQuotationStatus(memberB.id, org.id, deal.id, "sent"),
+      ).rejects.toThrow(OrgScopeError);
+      await expect(
+        deals.closeDeal(memberB.id, org.id, deal.id, "lost"),
+      ).rejects.toThrow(OrgScopeError);
+      await expect(crm.deleteDeal(memberB.id, org.id, deal.id)).rejects.toThrow(
+        OrgScopeError,
+      );
+
+      // Pemilik (memberA) boleh mengubah deal miliknya sendiri.
+      const movedByOwner = await crm.moveDeal(
+        memberA.id,
+        org.id,
+        deal.id,
+        stages[1].id,
+      );
+      expect(movedByOwner.stageId).toBe(stages[1].id);
+
+      // Admin org boleh mengubah/menghapus deal milik memberA.
+      const updatedByAdmin = await crm.updateDeal(admin.id, org.id, deal.id, {
+        title: "Direvisi Admin",
+      });
+      expect(updatedByAdmin.title).toBe("Direvisi Admin");
+      await crm.deleteDeal(admin.id, org.id, deal.id);
+
+      // Deal legacy tanpa owner (ownerUserId = null) tetap bisa dipindah member.
+      const [legacy] = await db
+        .insert(dealsTable)
+        .values({
+          orgId: org.id,
+          pipelineId: pipeline.id,
+          stageId: stages[0].id,
+          companyId: company.id,
+          ownerUserId: null,
+          title: "Legacy Deal",
+          value: 500_000,
+        })
+        .returning();
+      const movedLegacy = await crm.moveDeal(
+        memberB.id,
+        org.id,
+        legacy.id,
+        stages[1].id,
+      );
+      expect(movedLegacy.stageId).toBe(stages[1].id);
+    },
+  );
 });

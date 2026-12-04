@@ -1,7 +1,13 @@
 import "dotenv/config";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { eq } from "drizzle-orm";
-import { approvalRequests, employees, organizations, users } from "@/db/schema";
+import {
+  approvalRequests,
+  employees,
+  leaveRequests,
+  organizations,
+  users,
+} from "@/db/schema";
 import { OrgScopeError } from "@/lib/org-scope";
 
 // DB-touching modules load ONLY when RUN_DB_TESTS=1: static top-level
@@ -58,6 +64,7 @@ describe("leave repo integration", () => {
   afterAll(async () => {
     if (process.env.RUN_DB_TESTS !== "1") return;
     if (orgId) {
+      await db.delete(leaveRequests).where(eq(leaveRequests.orgId, orgId));
       await db
         .delete(approvalRequests)
         .where(eq(approvalRequests.organizationId, orgId));
