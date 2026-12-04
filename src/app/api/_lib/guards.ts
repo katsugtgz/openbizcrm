@@ -1,17 +1,14 @@
 /**
  * Route-layer guards shared by API routes: UUID pre-validation, fixed-window
- * rate limit, same-origin CSRF check, per-conversation AI turn lock, gateway
- * TLS check, and domain-error mapping.
+ * rate limit, same-origin CSRF check, and domain-error mapping.
  *
- * Limiter/lock state is in-memory per instance: it bounds abuse on a single
+ * Limiter state is in-memory per instance: it bounds abuse on a single
  * server but is not a distributed throttle — document, do not rely on it
  * across replicas.
  *
  * DEPLOYMENT REQUIREMENT (cubic pr10 guards:96/chat:147): single Next.js
- * instance. The per-conversation AI turn lock cannot serialize turns across
- * replicas, and the rate-limiter buckets are per-process (an attacker gets
- * one budget per replica); horizontal scaling needs a shared atomic lock
- * (DB advisory lock or Redis SET NX) and a shared throttle before a second
+ * instance. Rate-limiter buckets are per-process (an attacker gets one budget
+ * per replica); horizontal scaling needs a shared throttle before a second
  * replica is added.
  */
 import { isUuid, NotFoundError, OrgScopeError } from "@/lib/org-scope";
@@ -49,41 +46,6 @@ export function isAllowedOrigin(request: Request): boolean {
     if (actual !== expected) return false;
   }
   return true;
-}
-
-// ---- per-conversation AI turn lock ----
-
-const inFlightTurns = new Set<string>();
-
-/**
- * Reserve a turn; false means another turn is already running.
- * Single-instance only (see header): cross-replica turns are NOT fenced.
- */
-export function tryBeginTurn(conversationId: string): boolean {
-  if (inFlightTurns.has(conversationId)) return false;
-  inFlightTurns.add(conversationId);
-  return true;
-}
-
-export function endTurn(conversationId: string): void {
-  inFlightTurns.delete(conversationId);
-}
-
-// ---- AI gateway TLS check ----
-
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
-
-/** True when the gateway URL would ship org data over plaintext non-loopback. */
-export function isInsecureGatewayUrl(baseURL: string): boolean {
-  let url: URL;
-  try {
-    url = new URL(baseURL);
-  } catch {
-    return true;
-  }
-  if (url.protocol === "https:") return false;
-  if (url.protocol !== "http:") return true;
-  return !LOOPBACK_HOSTS.has(url.hostname.toLowerCase());
 }
 
 // ---- domain-error mapping (no raw internals to clients) ----

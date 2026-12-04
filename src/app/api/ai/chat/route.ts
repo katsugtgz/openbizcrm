@@ -3,9 +3,7 @@
  * -> validasi request -> delegasi penuh ke runChatTurn.
  * AI belum dikonfigurasi / gateway non-TLS di produksi => 503 generik.
  */
-import { session } from "@/lib/auth";
-import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
+import { resolveApiWorkspaceSession } from "@/lib/workspace-session";
 import {
   AI_MAX_MESSAGE_LENGTH,
   AiConfigError,
@@ -30,22 +28,9 @@ export async function POST(request: Request) {
   if (!isAllowedOrigin(request)) {
     return Response.json({ error: "Akses ditolak." }, { status: 403 });
   }
-  const user = await session.getSession();
-  if (!user) {
-    return Response.json({ error: "Belum masuk." }, { status: 401 });
-  }
-  const ids = await resolveSessionIds(user);
-  if (!ids) {
-    return Response.json({ error: "Akses ditolak." }, { status: 403 });
-  }
-  const { userId, orgId } = ids;
-  try {
-    await requireOrgRole(userId, orgId, "member");
-  } catch (e) {
-    const mapped = toDomainErrorResponse(e);
-    if (mapped) return mapped;
-    throw e;
-  }
+  const ws = await resolveApiWorkspaceSession("member");
+  if (ws instanceof Response) return ws;
+  const { userId, orgId } = ws;
 
   const throttle = checkRateLimit(
     `ai-chat:${userId}`,

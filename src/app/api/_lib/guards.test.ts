@@ -2,12 +2,9 @@ import { describe, it, expect, beforeEach } from "vitest";
 import {
   __resetRateLimits,
   checkRateLimit,
-  endTurn,
   isAllowedOrigin,
-  isInsecureGatewayUrl,
   isUuid,
   toDomainErrorResponse,
-  tryBeginTurn,
 } from "./guards";
 import { NotFoundError, OrgScopeError } from "@/lib/org-scope";
 import { PayrollError } from "@/lib/payroll/service";
@@ -70,36 +67,6 @@ describe("isAllowedOrigin", () => {
     expect(isAllowedOrigin(req({ referer: "https://evil.example/p" }))).toBe(
       false,
     );
-  });
-});
-
-describe("turn lock", () => {
-  it("turn kedua konkuren ditolak sampai selesai", () => {
-    const id = "550e8400-e29b-41d4-a716-446655440000";
-    expect(tryBeginTurn(id)).toBe(true);
-    expect(tryBeginTurn(id)).toBe(false);
-    endTurn(id);
-    expect(tryBeginTurn(id)).toBe(true);
-    endTurn(id);
-  });
-});
-
-describe("isInsecureGatewayUrl", () => {
-  it("https aman", () => {
-    expect(isInsecureGatewayUrl("https://gw.example/v1")).toBe(false);
-  });
-
-  it("http loopback diizinkan (dev lokal)", () => {
-    expect(isInsecureGatewayUrl("http://localhost:11434/v1")).toBe(false);
-    expect(isInsecureGatewayUrl("http://127.0.0.1:11434/v1")).toBe(false);
-  });
-
-  it("http non-loopback tidak aman", () => {
-    expect(isInsecureGatewayUrl("http://gw.example/v1")).toBe(true);
-  });
-
-  it("URL tidak valid ditolak", () => {
-    expect(isInsecureGatewayUrl("bukan-url")).toBe(true);
   });
 });
 

@@ -44,7 +44,7 @@ import {
   timesheets,
   users,
 } from "@/db/schema";
-import { jakartaDateISO } from "@/lib/attendance/rules";
+import { jakartaDateISO } from "@/lib/date";
 import { DEFAULT_STAGE_NAMES } from "@/lib/deals/service";
 import { computePayslip } from "@/lib/payroll/engine";
 import { seedFinanceAssetsAndBudgets } from "./seed-finance";

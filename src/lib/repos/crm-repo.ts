@@ -17,16 +17,6 @@ export type CrmCompany = typeof crmCompanies.$inferSelect;
 export type CrmContact = typeof crmContacts.$inferSelect;
 export type CrmActivity = typeof crmActivities.$inferSelect;
 
-// Compatibility shim for untouched Wave 2 callers (dashboard, laporan,
-// palette/search, seed, kpi-aggregates test). Wave 2 removes this re-export.
-export {
-  DEFAULT_STAGE_NAMES,
-  getDealStats,
-  listDeals,
-  type CrmDeal,
-  type DealStats,
-} from "@/lib/deals/service";
-
 /** Email kontak: bentuk user@domain.tld tanpa spasi. */
 export function assertContactEmail(email: string | null): void {
   if (email === null) return;
