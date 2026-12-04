@@ -1,11 +1,13 @@
 import { describe, it, expect } from "vitest";
 import {
+  compileRegexMatcher,
   findAutoReplyMatch,
   matchAutoReplyRule,
   validateAutoReplyInput,
   validateRegexSafety,
   MAX_AUTO_REPLY_KEYWORD_LENGTH,
   MAX_AUTO_REPLY_REPLY_LENGTH,
+  MAX_REGEX_CACHE_SIZE,
   MAX_REGEX_INPUT_LENGTH,
   type AutoReplyRuleLike,
 } from "./match";
@@ -382,5 +384,50 @@ describe("keamanan regex (anti-ReDoS, PR #25 match.ts:67)", () => {
       compared += 1;
     }
     expect(compared).toBeGreaterThan(500);
+  });
+});
+
+describe("cache NFA matcher (bounded LRU)", () => {
+  it("reuses the same compiled matcher and avoids state leakage across repeated calls", () => {
+    const pattern = "^order\\s+#?\\d+\\b";
+    const m1 = compileRegexMatcher(pattern);
+    const m2 = compileRegexMatcher(pattern);
+    expect(m1).not.toBeNull();
+    expect(m1).toBe(m2);
+
+    expect(m1!("order #123")).toBe(true);
+    expect(m1!("bukan order")).toBe(false);
+    expect(m1!("")).toBe(false);
+    expect(m1!("ORDER 99 ok")).toBe(true);
+    expect(m1!("orderan")).toBe(false);
+  });
+
+  it("caches and returns null cleanly for unsafe or invalid patterns", () => {
+    expect(compileRegexMatcher("(a+)+$")).toBeNull();
+    expect(compileRegexMatcher("(a+)+$")).toBeNull();
+    expect(compileRegexMatcher("([")).toBeNull();
+  });
+
+  it("evicts least-recently-used entries when exceeding MAX_REGEX_CACHE_SIZE", () => {
+    const cold = "^lru_cold_pattern_0$";
+    const hot = "^lru_hot_pattern_1$";
+    const mCold = compileRegexMatcher(cold);
+    const mHot = compileRegexMatcher(hot);
+    expect(mCold).not.toBeNull();
+    expect(mHot).not.toBeNull();
+
+    for (let i = 0; i < MAX_REGEX_CACHE_SIZE - 2; i++) {
+      compileRegexMatcher(`^lru_fill_${i}$`);
+    }
+    // Promote `hot` so `cold` becomes the oldest entry.
+    expect(compileRegexMatcher(hot)).toBe(mHot);
+    // Adding one more pattern exceeds capacity and evicts `cold`, keeping `hot`.
+    compileRegexMatcher("^lru_evict_trigger$");
+
+    expect(compileRegexMatcher(hot)).toBe(mHot);
+    const recompiledCold = compileRegexMatcher(cold);
+    expect(recompiledCold).not.toBe(mCold);
+    expect(mHot!("lru_hot_pattern_1")).toBe(true);
+    expect(recompiledCold!("lru_cold_pattern_0")).toBe(true);
   });
 });

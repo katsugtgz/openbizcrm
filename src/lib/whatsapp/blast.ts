@@ -50,29 +50,6 @@ export function planBlast(
   };
 }
 
-/** Potong array jadi chunk ukuran n — MURNI (untuk batch UI/progress). */
-export function chunkArray<T>(items: T[], size: number): T[][] {
-  if (!Number.isInteger(size) || size <= 0) {
-    throw new Error("Ukuran chunk harus bilangan bulat > 0.");
-  }
-  const out: T[][] = [];
-  for (let i = 0; i < items.length; i += size) {
-    out.push(items.slice(i, i + size));
-  }
-  return out;
-}
-
-/**
- * Sampel nomor samar untuk metadata audit — MURNI. Jangan pernah menaruh
- * nomor mentah di audit member-readable.
- */
-export function maskedPhoneSample(
-  phones: string[],
-  limit: number = BLAST_AUDIT_PHONE_SAMPLE,
-): string[] {
-  return phones.slice(0, Math.max(limit, 0)).map(maskPhone);
-}
-
 export interface BlastContact {
   id: string;
   name: string;
@@ -164,7 +141,9 @@ export async function sendBlast(
         count: input.recipients.length,
         ratePerMinute,
         intervalMs,
-        phones: maskedPhoneSample(input.recipients.map((r) => r.phone)),
+        phones: input.recipients
+          .slice(0, BLAST_AUDIT_PHONE_SAMPLE)
+          .map((r) => maskPhone(r.phone)),
       },
     },
   );

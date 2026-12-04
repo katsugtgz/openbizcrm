@@ -1,9 +1,8 @@
 /** PERINGATAN BAN-RISK (story 84, keputusan accepted-risk #11 R3): socket Baileys memakai koneksi non-resmi - nomor bisnis berisiko dibatasi/diban WhatsApp, terutama saat volume tiba-tiba (blast). Mitigasi wajib: kirim HANYA lewat outbox ini (claim atomik + pacing worker minIntervalMs), JANGAN tembak socket/API langsung; baca docs/whatsapp-rollout.md sebelum menaikkan laju kirim. */
 /**
- * Service WhatsApp org-scoped: sesi status (machine state murni dipakai di
- * sini) + antrean outbox. Socket Baileys asli berjalan proses terpisah
- * (out of scope) — proses itu nanti membaca/menulis baris ini. Semua mutasi
- * org-guarded, transaction + advisory lock, audit.
+ * Service WhatsApp org-scoped: mesin status sesi + antrean outbox + utilitas
+ * telepon kanonik. Socket Baileys berjalan proses terpisah — semua mutasi
+ * org-guarded, transaction + advisory lock `wa:{orgId}`, audit.
  */
 import { and, asc, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { db } from "@/db";
@@ -15,13 +14,45 @@ import {
 } from "@/db/schema";
 import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
-import {
-  InvalidWhatsappTransitionError,
-  nextWhatsappStatus,
-  type WhatsappStatus,
-} from "./session-state";
 
-export { InvalidWhatsappTransitionError };
+export type WhatsappStatus = "disconnected" | "qr" | "connecting" | "connected";
+
+export class InvalidWhatsappTransitionError extends Error {
+  constructor(from: WhatsappStatus, to: WhatsappStatus) {
+    super(
+      `Transisi WhatsApp tidak valid: ${from} -> ${to}. ` +
+        "Path yang sah: disconnected -> qr -> connecting -> connected, " +
+        "disconnected -> connected (creds tersimpan), qr -> qr (refresh QR), " +
+        "serta disconnected dari status mana pun.",
+    );
+    this.name = "InvalidWhatsappTransitionError";
+  }
+}
+
+/** from -> daftar status tujuan yang sah (deklaratif; sumber kebenaran). */
+export const WHATSAPP_TRANSITIONS = new Map<WhatsappStatus, WhatsappStatus[]>([
+  ["disconnected", ["qr", "connected", "disconnected"]],
+  ["qr", ["qr", "connecting", "disconnected"]],
+  ["connecting", ["connected", "disconnected"]],
+  ["connected", ["disconnected"]],
+]);
+
+export function canTransition(
+  from: WhatsappStatus,
+  to: WhatsappStatus,
+): boolean {
+  return (WHATSAPP_TRANSITIONS.get(from) ?? []).includes(to);
+}
+
+export function nextWhatsappStatus(
+  from: WhatsappStatus,
+  to: WhatsappStatus,
+): WhatsappStatus {
+  if (!canTransition(from, to)) {
+    throw new InvalidWhatsappTransitionError(from, to);
+  }
+  return to;
+}
 
 /** Upaya kirim maksimum per baris outbox sebelum terminal `failed`. */
 export const MAX_OUTBOX_ATTEMPTS = 5;
@@ -32,6 +63,41 @@ export const MAX_OUTBOX_ATTEMPTS = 5;
  * resolve jauh sebelum lease kedaluwarsa.
  */
 export const CLAIM_LEASE_MS = 60_000;
+
+function normalizedPhoneDigits(raw: string): string {
+  let digits = raw.replace(/\D/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("0")) digits = `62${digits.slice(1)}`;
+  return digits;
+}
+
+/**
+ * Normalisasi nomor Indonesia: buang spasi/tanda, `0...` -> `62...`,
+ * pertahankan `+` bila ada. Kembalikan "" bila tidak ada digit.
+ */
+export function normalizePhone(raw: string): string {
+  const trimmed = raw.trim();
+  const digits = normalizedPhoneDigits(trimmed);
+  if (!digits) return "";
+  return `${trimmed.startsWith("+") ? "+" : ""}${digits}`;
+}
+
+/** Valid: 7-16 digit (setelah normalisasi, tanpa `+`). */
+export function isValidPhone(raw: string): boolean {
+  const digits = normalizedPhoneDigits(raw);
+  return digits.length >= 7 && digits.length <= 16;
+}
+
+/**
+ * Normalkan nomor lokal ke JID pengguna: `08...`, `+628...`, `628...` menjadi
+ * `628...@s.whatsapp.net`. Null bila bukan 7-16 digit.
+ */
+export function phoneToJid(phone: string): string | null {
+  const digits = normalizedPhoneDigits(phone);
+  return digits.length >= 7 && digits.length <= 16
+    ? `${digits}@s.whatsapp.net`
+    : null;
+}
 
 /** Samarkan nomor untuk audit member-readable: +628******1234. */
 export function maskPhone(phone: string): string {
@@ -53,34 +119,50 @@ export function redactSenderError(error: string): string {
   );
 }
 
-/** Sesi org, dibuat lazy (default disconnected). Dipakai actions (GET). */
-export async function requireSession(orgId: string): Promise<WhatsappSession> {
-  const [existing] = await db
-    .select()
-    .from(whatsappSessions)
-    .where(eq(whatsappSessions.orgId, orgId))
-    .limit(1);
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type SessionExec = Tx | typeof db;
+
+async function lockOrgQueue(tx: Tx, orgId: string): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtext(${`wa:${orgId}`}))`,
+  );
+}
+
+async function findOrCreateSession(
+  exec: SessionExec,
+  orgId: string,
+  lockForUpdate = false,
+): Promise<WhatsappSession> {
+  const selectSession = () => {
+    const query = exec
+      .select()
+      .from(whatsappSessions)
+      .where(eq(whatsappSessions.orgId, orgId))
+      .limit(1);
+    return lockForUpdate ? query.for("update") : query;
+  };
+  const [existing] = await selectSession();
   if (existing) return existing;
-  const [created] = await db
+  const [created] = await exec
     .insert(whatsappSessions)
     .values({ orgId })
     .onConflictDoNothing({ target: whatsappSessions.orgId })
     .returning();
   if (created) return created;
-  const [raced] = await db
-    .select()
-    .from(whatsappSessions)
-    .where(eq(whatsappSessions.orgId, orgId))
-    .limit(1);
+  const [raced] = await selectSession();
   if (!raced) throw new NotFoundError("Sesi WhatsApp tidak ditemukan.");
   return raced;
 }
 
+/** Sesi org, dibuat lazy (default disconnected). Dipakai actions (GET). */
+export async function requireSession(orgId: string): Promise<WhatsappSession> {
+  return findOrCreateSession(db, orgId);
+}
+
 /**
  * Transisi status sesi org. Read-modify-write dalam satu tx dengan advisory
- * lock per org (family lock sama dengan accounting: menulis ke table yang
- * sama per-org, konsistensi cukup di level org). Optimistic: status dibaca
- * ulang DALAM tx, bukan dari luar — state machine murni menolak lompatan.
+ * lock per org. Transisi diri (mis. refresh payload QR `qr -> qr`)
+ * memperbarui baris tanpa menulis audit perubahan status duplikat.
  */
 export async function transitionWhatsappSession(
   userId: string,
@@ -90,25 +172,8 @@ export async function transitionWhatsappSession(
 ): Promise<WhatsappSession> {
   await requireOrgRole(userId, orgId, "member");
   return db.transaction(async (tx) => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`wa:${orgId}`}))`,
-    );
-    let [current] = await tx
-      .select()
-      .from(whatsappSessions)
-      .where(eq(whatsappSessions.orgId, orgId))
-      .limit(1)
-      .for("update");
-    if (!current) {
-      // Buat dalam tx yang sama bila belum ada (idempoten, lock dipakai).
-      const [created] = await tx
-        .insert(whatsappSessions)
-        .values({ orgId })
-        .onConflictDoNothing({ target: whatsappSessions.orgId })
-        .returning();
-      if (!created) throw new NotFoundError("Sesi WhatsApp tidak ditemukan.");
-      current = created;
-    }
+    await lockOrgQueue(tx, orgId);
+    const current = await findOrCreateSession(tx, orgId, true);
     const next = nextWhatsappStatus(current.status, to);
     const [updated] = await tx
       .update(whatsappSessions)
@@ -123,49 +188,27 @@ export async function transitionWhatsappSession(
       })
       .where(eq(whatsappSessions.id, current.id))
       .returning();
-    await recordAudit(
-      {
-        orgId,
-        userId,
-        action: "whatsapp.session.transition",
-        entity: "whatsapp_session",
-        entityId: updated.id,
-        metadata: { from: current.status, to: next },
-      },
-      tx,
-    );
+    if (current.status !== next) {
+      await recordAudit(
+        {
+          orgId,
+          userId,
+          action: "whatsapp.session.transition",
+          entity: "whatsapp_session",
+          entityId: updated.id,
+          metadata: { from: current.status, to: next },
+        },
+        tx,
+      );
+    }
     return updated;
   });
-}
-
-/**
- * Perbarui payload QR sesi yang SUDAH berstatus `qr`. Baileys memunculkan QR
- * baru tiap ~20 detik selama menunggu scan, dan `qr` ke `qr` bukan transisi
- * sah di mesin status, jadi ini bukan transisi dan tidak menulis audit.
- * Status bukan `qr` => tanpa perubahan: QR yang terlambat tidak menghidupkan
- * sesi yang sudah maju. System-level (dipanggil proses socket), orgId dari
- * sisi server. Kembalikan true bila ada baris yang diperbarui.
- */
-export async function updateSessionQr(
-  orgId: string,
-  qrCode: string,
-): Promise<boolean> {
-  const updated = await db
-    .update(whatsappSessions)
-    .set({ qrCode, updatedAt: new Date() })
-    .where(
-      and(eq(whatsappSessions.orgId, orgId), eq(whatsappSessions.status, "qr")),
-    )
-    .returning();
-  return updated.length > 0;
 }
 
 export interface EnqueueOutboxInput {
   phone: string;
   message: string;
 }
-
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /**
  * Lock the org queue (advisory lock), then read its session FOR UPDATE.
@@ -174,34 +217,8 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  * (P1). The session is created lazily in the same tx.
  */
 async function lockConnectedSession(tx: Tx, orgId: string): Promise<void> {
-  await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtext(${`wa:${orgId}`}))`,
-  );
-  let [session] = await tx
-    .select()
-    .from(whatsappSessions)
-    .where(eq(whatsappSessions.orgId, orgId))
-    .limit(1)
-    .for("update");
-  if (!session) {
-    // Lazy-create in the same tx; on a concurrent conflict, re-read (P2).
-    const [created] = await tx
-      .insert(whatsappSessions)
-      .values({ orgId })
-      .onConflictDoNothing({ target: whatsappSessions.orgId })
-      .returning();
-    if (created) {
-      session = created;
-    } else {
-      const [raced] = await tx
-        .select()
-        .from(whatsappSessions)
-        .where(eq(whatsappSessions.orgId, orgId))
-        .limit(1);
-      if (!raced) throw new NotFoundError("Sesi WhatsApp tidak ditemukan.");
-      session = raced;
-    }
-  }
+  await lockOrgQueue(tx, orgId);
+  const session = await findOrCreateSession(tx, orgId, true);
   if (session.status !== "connected") {
     throw new Error(
       "Sesi WhatsApp belum tersambung — hubungkan dulu sebelum mengirim.",
@@ -255,22 +272,13 @@ export interface WhatsappBatchAudit {
 }
 
 /**
- * Enqueue many messages at once in ONE transaction (blast): one advisory
- * lock, one session check, one multi-row INSERT, one audit row. All rows
- * go in or none at all: a failure at any step (invalid item, session not
- * yet connected, audit failed) leaves no half-built queue.
+ * Enqueue many messages at once in ONE transaction (blast / HR batch): one
+ * advisory lock, one session check, one multi-row INSERT, one audit row.
+ * All rows go in or none at all: a failure at any step (invalid item,
+ * session not yet connected, audit failed) leaves no half-built queue.
  *
  * FIFO: each row's `createdAt` goes up by 1 microsecond following the order
- * of `items`, computed from the DB clock like the single-row path. The
- * worker drains ORDER BY created_at, so the batch is sent in list order and
- * other entries that came in before or after it stay in position. The
- * result rows follow the order of `items`.
- *
- * The clock is read with clock_timestamp() at INSERT time, after the queue
- * lock, on this path and on the single-row path. now() returns the
- * transaction start time, which is taken before the lock, so two enqueues
- * contending for one org could sort opposite to the order the lock
- * serialized them in.
+ * of `items`, computed from the DB clock like the single-row path.
  */
 export async function enqueueWhatsappBatch(
   userId: string,
@@ -349,21 +357,14 @@ export async function listQueuedOutbox(
 /**
  * Klaim atomik sebelum send (hardening worker): UPDATE ... WHERE status =
  * 'queued' di dalam advisory lock per-org, jadi dua worker (atau crash
- * sebelum resolve) tidak pernah mengirim pesan yang sama dua kali. Baris
- * yang gagal diklaim (sudah diambil worker lain) dilewati. Retry: baris
- * `failed` yang attempts-nya < MAX_OUTBOX_ATTEMPTS ikut bisa diklaim.
- * attempts dihitung saat KLAIM (bukan resolve): crash sebelum resolve
- * tetap menghabiskan jatah, jadi poison guard reclaim bisa trip
- * (cubic pr10 wa-service:352). claimed_at menandai awal lease.
+ * sebelum resolve) tidak pernah mengirim pesan yang sama dua kali.
  */
 export async function claimOutbox(
   orgId: string,
   rowId: string,
 ): Promise<boolean> {
   return db.transaction(async (tx) => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`wa:${orgId}`}))`,
-    );
+    await lockOrgQueue(tx, orgId);
     const updated = await tx
       .update(whatsappOutbox)
       .set({
@@ -406,9 +407,7 @@ export async function requeueOutbox(
 ): Promise<WhatsappOutboxRow> {
   await requireOrgRole(userId, orgId, "member");
   return db.transaction(async (tx) => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`wa:${orgId}`}))`,
-    );
+    await lockOrgQueue(tx, orgId);
     const [row] = await tx
       .select()
       .from(whatsappOutbox)
@@ -441,13 +440,8 @@ export async function requeueOutbox(
 
 /**
  * Pemulihan crash: baris `sending` yang pemiliknya mati (kill -9 antara
- * claim dan resolve) tidak pernah dibaca listQueued — kembalikan ke
- * `queued` agar terkirim ulang. Baris yang attempts-nya sudah habis
- * langsung `failed` (racun tidak boleh diulang selamanya). Hanya baris
- * yang lease-nya kedaluwarsa (atau pra-lease, claimed_at NULL) yang
- * diambil — kiriman aktif worker lain tidak boleh dicuri (cubic pr10
- * wa-service:340). Dipanggil sekali saat worker start. Kembalikan jumlah
- * baris dipulihkan.
+ * claim dan resolve) dikembalikan ke `queued` (atau terminal `failed` bila
+ * jatah percobaan habis). Hanya baris yang lease-nya kedaluwarsa.
  */
 export async function reclaimStuckOutbox(
   orgId: string,
@@ -456,9 +450,7 @@ export async function reclaimStuckOutbox(
   const leaseMs = opts.leaseMs ?? CLAIM_LEASE_MS;
   const cutoff = new Date(Date.now() - leaseMs);
   return db.transaction(async (tx) => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`wa:${orgId}`}))`,
-    );
+    await lockOrgQueue(tx, orgId);
     const stuck = await tx
       .select()
       .from(whatsappOutbox)
@@ -493,19 +485,14 @@ export async function reclaimStuckOutbox(
 /**
  * Lepaskan klaim yang resolve-nya gagal (DB blip setelah send): baris
  * `sending` kembali `queued` + attempts dihitung, jadi drain berikut
- * mencoba lagi alih-alih baris yatim selamanya (cubic pr10 worker:90).
- * At-least-once: bila send aslinya sukses, retry bisa duplikat — kalah
- * penting dibanding pesan hilang diam-diam. Hanya melepas status
- * `sending` (resolve konkuren yang menang tidak diobrak).
+ * mencoba lagi alih-alih baris yatim selamanya.
  */
 export async function releaseClaimedOutbox(
   orgId: string,
   rowId: string,
 ): Promise<boolean> {
   return db.transaction(async (tx) => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`wa:${orgId}`}))`,
-    );
+    await lockOrgQueue(tx, orgId);
     const updated = await tx
       .update(whatsappOutbox)
       .set({
@@ -527,11 +514,7 @@ export async function releaseClaimedOutbox(
 
 /**
  * Tandai hasil kirim worker (sent / failed + pesan error). Idempoten per
- * baris: sudah sent/failed => tanpa perubahan (transisi terminal per
- * resolve). attempts TIDAK dihitung di sini — klaim yang menghitung
- * (cubic pr10 wa-service:352). Retry otomatis ditangani drain:
- * list/claim menyertakan `failed` yang attempts-nya tersisa, jadi
- * `failed` hanya terminal setelah MAX_OUTBOX_ATTEMPTS atau via requeue.
+ * baris: sudah sent/failed => tanpa perubahan.
  */
 export async function resolveOutbox(
   userId: string,
@@ -540,9 +523,7 @@ export async function resolveOutbox(
 ): Promise<WhatsappOutboxRow | null> {
   await requireOrgRole(userId, orgId, "member");
   return db.transaction(async (tx) => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`wa:${orgId}`}))`,
-    );
+    await lockOrgQueue(tx, orgId);
     const [row] = await tx
       .select()
       .from(whatsappOutbox)
@@ -552,8 +533,6 @@ export async function resolveOutbox(
       .limit(1)
       .for("update");
     if (!row) return null;
-    // "sending" berarti worker pemiliknya masih memanggil sender; resolve
-    // dari worker itu sendiri tetap diterima (idempoten terminal di bawah).
     if (row.status === "sent" || row.status === "failed") return row;
     const [updated] = await tx
       .update(whatsappOutbox)

@@ -28,24 +28,29 @@ const defaultRows: WhatsappOutboxRow[] = [
   row("row-2", 0, "+6282", "m2"),
 ];
 
-vi.mock("./service", () => ({
-  listQueuedOutbox: vi.fn(async () => defaultRows),
-  claimOutbox: vi.fn(async () => true),
-  releaseClaimedOutbox: vi.fn(async () => true),
-  reclaimStuckOutbox: vi.fn(async () => 0),
-  resolveOutbox: vi.fn(
-    async (
-      _u: string,
-      _o: string,
-      r: { id: string; ok: boolean; error?: string },
-    ) => {
-      resolveCalls.push(r);
-      return null;
-    },
-  ),
-}));
+vi.mock("./service", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./service")>();
+  return {
+    ...actual,
+    listQueuedOutbox: vi.fn(async () => defaultRows),
+    claimOutbox: vi.fn(async () => true),
+    releaseClaimedOutbox: vi.fn(async () => true),
+    reclaimStuckOutbox: vi.fn(async () => 0),
+    resolveOutbox: vi.fn(
+      async (
+        _u: string,
+        _o: string,
+        r: { id: string; ok: boolean; error?: string },
+      ) => {
+        resolveCalls.push(r);
+        return null;
+      },
+    ),
+  };
+});
 
 import {
+  DEFAULT_MIN_INTERVAL_MS,
   computeRetryBackoffMs,
   drainOutbox,
   resolveMinIntervalMs,
@@ -53,6 +58,7 @@ import {
   runWorker,
   stubSender,
 } from "./worker";
+import { BLAST_DEFAULT_RATE_PER_MINUTE, blastIntervalMs } from "./blast";
 import { claimOutbox, listQueuedOutbox, reclaimStuckOutbox } from "./service";
 
 beforeEach(() => {
@@ -342,14 +348,23 @@ describe("resolveWorkerTransport (pure)", () => {
 });
 
 describe("resolveMinIntervalMs (pure)", () => {
-  it("bawaan 3000ms; WA_MIN_INTERVAL_MS angka positif menimpa", () => {
-    expect(resolveMinIntervalMs({})).toBe(3_000);
+  it("bawaan selaras dengan blastIntervalMs(BLAST_DEFAULT_RATE_PER_MINUTE); WA_MIN_INTERVAL_MS positif menimpa", () => {
+    expect(DEFAULT_MIN_INTERVAL_MS).toBe(
+      blastIntervalMs(BLAST_DEFAULT_RATE_PER_MINUTE),
+    );
+    expect(resolveMinIntervalMs({})).toBe(DEFAULT_MIN_INTERVAL_MS);
     expect(resolveMinIntervalMs({ WA_MIN_INTERVAL_MS: "5000" })).toBe(5_000);
   });
 
-  it("nilai tidak sah (0, negatif, bukan angka) kembali ke 3000ms — tanpa pacing dilarang", () => {
-    expect(resolveMinIntervalMs({ WA_MIN_INTERVAL_MS: "0" })).toBe(3_000);
-    expect(resolveMinIntervalMs({ WA_MIN_INTERVAL_MS: "-5" })).toBe(3_000);
-    expect(resolveMinIntervalMs({ WA_MIN_INTERVAL_MS: "cepat" })).toBe(3_000);
+  it("nilai tidak sah (0, negatif, bukan angka) kembali ke DEFAULT_MIN_INTERVAL_MS — tanpa pacing dilarang", () => {
+    expect(resolveMinIntervalMs({ WA_MIN_INTERVAL_MS: "0" })).toBe(
+      DEFAULT_MIN_INTERVAL_MS,
+    );
+    expect(resolveMinIntervalMs({ WA_MIN_INTERVAL_MS: "-5" })).toBe(
+      DEFAULT_MIN_INTERVAL_MS,
+    );
+    expect(resolveMinIntervalMs({ WA_MIN_INTERVAL_MS: "cepat" })).toBe(
+      DEFAULT_MIN_INTERVAL_MS,
+    );
   });
 });

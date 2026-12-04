@@ -1,15 +1,19 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-vi.mock("./service", () => ({
-  listQueuedOutbox: vi.fn(async () => [
-    { id: "row-1", phone: "+6281", message: "m1" },
-    { id: "row-2", phone: "+6282", message: "m2" },
-    { id: "row-3", phone: "+6283", message: "m3" },
-  ]),
-  claimOutbox: vi.fn(async () => true),
-  releaseClaimedOutbox: vi.fn(async () => true),
-  resolveOutbox: vi.fn(async () => null),
-}));
+vi.mock("./service", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./service")>();
+  return {
+    ...actual,
+    listQueuedOutbox: vi.fn(async () => [
+      { id: "row-1", phone: "+6281", message: "m1" },
+      { id: "row-2", phone: "+6282", message: "m2" },
+      { id: "row-3", phone: "+6283", message: "m3" },
+    ]),
+    claimOutbox: vi.fn(async () => true),
+    releaseClaimedOutbox: vi.fn(async () => true),
+    resolveOutbox: vi.fn(async () => null),
+  };
+});
 
 import { drainOutbox, stubSender } from "./worker";
 import { listQueuedOutbox } from "./service";

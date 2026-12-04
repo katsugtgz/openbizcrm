@@ -1,9 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-// Fake @/db malas seperti drizzle asli: query baru "dimulai" saat then
-// dipanggil (await / Promise.all), lalu menunggu gerbang yang dikendalikan
-// test. `started` merekam tabel yang query-nya sudah dimulai, sehingga test
-// membedakan baca beruntun (waterfall) dari baca bersamaan.
 interface Lazy {
   limit(): Lazy;
   then(
@@ -12,50 +8,108 @@ interface Lazy {
   ): Promise<unknown>;
 }
 
-const fake = vi.hoisted(() => ({
-  rows: new Map<unknown, unknown>(),
-  started: [] as unknown[],
-  gate: Promise.resolve() as Promise<void>,
-}));
+type Row = Record<string, unknown>;
 
-vi.mock("@/db", () => ({
-  db: {
-    select: () => ({
-      from: (table: unknown) => ({
-        where: () => {
-          const rows = fake.rows.get(table) ?? [];
-          const lazy: Lazy = {
-            limit: () => lazy,
-            then: (done, fail) => {
-              fake.started.push(table);
-              return fake.gate.then(() => rows).then(done, fail);
-            },
-          };
-          return lazy;
-        },
+const fake = vi.hoisted(() => {
+  const rows = new Map<unknown, Row[]>();
+  const started: unknown[] = [];
+  const insertedBatches: Row[][] = [];
+  let txCount = 0;
+  let seq = 0;
+  let gate: Promise<void> = Promise.resolve();
+
+  return {
+    rows,
+    started,
+    insertedBatches,
+    get txCount() {
+      return txCount;
+    },
+    get gate() {
+      return gate;
+    },
+    set gate(p: Promise<void>) {
+      gate = p;
+    },
+    reset() {
+      rows.clear();
+      started.length = 0;
+      insertedBatches.length = 0;
+      txCount = 0;
+      seq = 0;
+      gate = Promise.resolve();
+    },
+    db: {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => {
+            const list = rows.get(table) ?? [];
+            const lazy: Lazy = {
+              limit: () => lazy,
+              then: (done, fail) => {
+                started.push(table);
+                return gate.then(() => list).then(done, fail);
+              },
+            };
+            return lazy;
+          },
+        }),
       }),
-    }),
-  },
-}));
+      transaction: async (run: (tx: unknown) => Promise<unknown>) => {
+        txCount += 1;
+        const tx = {
+          execute: async () => {},
+          select: () => ({
+            from: (table: unknown) => ({
+              where: () => ({
+                limit: () => ({
+                  for: async () => rows.get(table) ?? [],
+                }),
+              }),
+            }),
+          }),
+          insert: () => ({
+            values: (values: Row | Row[]) => ({
+              returning: async () => {
+                const list = Array.isArray(values) ? values : [values];
+                const inserted = list.map((item) => ({
+                  id: `outbox-${++seq}`,
+                  status: "queued",
+                  ...item,
+                }));
+                insertedBatches.push(inserted);
+                return inserted;
+              },
+            }),
+          }),
+        };
+        return run(tx);
+      },
+    },
+  };
+});
 
-vi.mock("./service", () => ({
-  enqueueWhatsappMessage: vi.fn(
-    async (
-      _userId: string,
-      _orgId: string,
-      input: { phone: string; message: string },
-    ) => ({ id: `row-${input.phone}` }),
-  ),
-  maskPhone: vi.fn((phone: string) => phone),
+vi.mock("@/db", () => ({ db: fake.db }));
+vi.mock("@/lib/org-scope", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/org-scope")>();
+  return {
+    ...actual,
+    requireOrgRole: vi.fn(async () => ({ role: "member" as const })),
+  };
+});
+vi.mock("@/lib/repos/audit-repo", () => ({
+  recordAudit: vi.fn(async () => ({})),
 }));
 
 import { employees, organizations, whatsappSessions } from "@/db/schema";
-import { enqueueWhatsappMessage } from "./service";
 import {
   sendWaNotify,
   sendWaNotifyBatch,
   type HrNotifyEvent,
 } from "./hr-notify";
+
+const ORG = "11111111-1111-4111-8111-111111111111";
+const USER = "22222222-2222-4222-8222-222222222222";
 
 const SINTA = {
   id: "e-sinta",
@@ -87,8 +141,7 @@ const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 beforeEach(() => {
   vi.clearAllMocks();
-  fake.rows.clear();
-  fake.started.length = 0;
+  fake.reset();
   fake.rows.set(organizations, [{ name: "PT Maju", waNotifyEnabled: true }]);
   fake.rows.set(whatsappSessions, [{ status: "connected" }]);
   fake.rows.set(employees, [SINTA]);
@@ -97,23 +150,24 @@ beforeEach(() => {
 describe("baca konteks HR berjalan bersamaan", () => {
   it("sendWaNotify: org, sesi, dan karyawan dimulai sebelum salah satu selesai", async () => {
     const open = closeGate();
-    const pending = sendWaNotify("u", "o", EVENT);
+    const pending = sendWaNotify(USER, ORG, EVENT);
     await flush();
     expect(fake.started).toHaveLength(3);
     expect(fake.started).toEqual(
       expect.arrayContaining([organizations, whatsappSessions, employees]),
     );
+    expect(fake.txCount).toBe(0);
 
     open();
     await expect(pending).resolves.toEqual({
       enqueued: true,
-      outboxId: "row-6281234567890",
+      outboxId: "outbox-1",
     });
-    // Tidak ada baca ulang setelah gerbang terbuka.
     expect(fake.started).toHaveLength(3);
+    expect(fake.txCount).toBe(1);
   });
 
-  it("sendWaNotifyBatch: baca maju bersamaan, antrean tetap berurutan", async () => {
+  it("sendWaNotifyBatch: baca maju bersamaan, lalu 1 transaksi atomik menjaga urutan events", async () => {
     fake.rows.set(employees, [BUDI, SINTA]);
     const events: HrNotifyEvent[] = [
       EVENT,
@@ -121,57 +175,31 @@ describe("baca konteks HR berjalan bersamaan", () => {
       { ...EVENT, employeeId: "e-org-lain" },
     ];
     const open = closeGate();
-    // Urutan *waktu* antrean, bukan urutan pemanggilan: antrean paralel tetap
-    // memanggil sesuai urutan events, tapi memulai yang kedua sebelum yang
-    // pertama selesai — createdAt di outbox jadi tidak berurutan.
-    const order: string[] = [];
-    let releaseFirst!: () => void;
-    const firstHold = new Promise<void>((resolve) => {
-      releaseFirst = resolve;
-    });
-    vi.mocked(enqueueWhatsappMessage)
-      .mockImplementationOnce(async (_userId, _orgId, input) => {
-        order.push(`mulai ${input.phone}`);
-        await firstHold;
-        order.push(`selesai ${input.phone}`);
-        // Baris outbox palsu: pemanggil hanya memakai id.
-        return { id: `row-${input.phone}` } as never;
-      })
-      .mockImplementationOnce(async (_userId, _orgId, input) => {
-        order.push(`mulai ${input.phone}`);
-        return { id: `row-${input.phone}` } as never;
-      });
-    const pending = sendWaNotifyBatch("u", "o", events);
+    const pending = sendWaNotifyBatch(USER, ORG, events);
     await flush();
     expect(fake.started).toHaveLength(3);
     expect(fake.started).toEqual(
       expect.arrayContaining([organizations, whatsappSessions, employees]),
     );
-    expect(enqueueWhatsappMessage).not.toHaveBeenCalled();
+    expect(fake.txCount).toBe(0);
 
     open();
-    await flush();
-    // Bacaan sudah selesai dan antrean pertama masih ditahan: yang kedua
-    // belum boleh dimulai.
-    expect(order).toEqual(["mulai 6281234567890"]);
-
-    releaseFirst();
     await expect(pending).resolves.toEqual([
-      { enqueued: true, outboxId: "row-6281234567890" },
-      { enqueued: true, outboxId: "row-6281234567891" },
+      { enqueued: true, outboxId: "outbox-1" },
+      { enqueued: true, outboxId: "outbox-2" },
       { enqueued: false, reason: "missing_phone" },
     ]);
-    // Urutan antrean = urutan events (outbox dikuras FIFO menurut createdAt).
-    expect(order).toEqual([
-      "mulai 6281234567890",
-      "selesai 6281234567890",
-      "mulai 6281234567891",
+    expect(fake.txCount).toBe(1);
+    expect(fake.insertedBatches).toHaveLength(1);
+    expect(fake.insertedBatches[0]?.map((r) => r.phone)).toEqual([
+      "6281234567890",
+      "6281234567891",
     ]);
   });
 
-  it("sendWaNotifyBatch: event kosong tetap tanpa antrean", async () => {
-    fake.gate = Promise.resolve();
-    await expect(sendWaNotifyBatch("u", "o", [])).resolves.toEqual([]);
-    expect(enqueueWhatsappMessage).not.toHaveBeenCalled();
+  it("sendWaNotifyBatch: event kosong tanpa query dan tanpa tx", async () => {
+    await expect(sendWaNotifyBatch(USER, ORG, [])).resolves.toEqual([]);
+    expect(fake.started).toHaveLength(0);
+    expect(fake.txCount).toBe(0);
   });
 });
