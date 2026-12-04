@@ -3,11 +3,13 @@ import { notFound, redirect } from "next/navigation";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
+import { isUuid } from "@/app/api/_lib/guards";
 import {
   getDeal,
   getCompany,
   listActivities,
   listContacts,
+  listStages,
 } from "@/lib/repos/crm-repo";
 import { listAuditLogsByEntity } from "@/lib/repos/audit-repo";
 import { formatIDR } from "@/lib/money";
@@ -61,6 +63,7 @@ export default async function DealDetailPage({
 }) {
   const [{ dealId }, user] = await Promise.all([params, session.getSession()]);
   if (!user) redirect("/login");
+  if (!isUuid(dealId)) notFound();
   // WorkOS session IDs -> internal UUIDs before the org-scoped reads.
   const ids = await resolveSessionIds(user);
   if (!ids) redirect("/dashboard");
@@ -70,12 +73,15 @@ export default async function DealDetailPage({
 
   const deal = await getDeal(orgId, dealId);
   if (!deal) notFound();
-  const [company, activities, contacts, history] = await Promise.all([
+  const [company, activities, contacts, history, stages] = await Promise.all([
     getCompany(orgId, deal.companyId),
     listActivities(orgId, dealId),
     listContacts(orgId, deal.companyId),
     listAuditLogsByEntity(userId, orgId, "crm_deal", dealId),
+    listStages(orgId, deal.pipelineId),
   ]);
+  const stageNameById = new Map(stages.map((s) => [s.id, s.name]));
+  const currentStageName = stageNameById.get(deal.stageId);
 
   return (
     <div className="flex flex-col gap-6">
@@ -90,7 +96,10 @@ export default async function DealDetailPage({
             </Badge>
           </div>
           <p className="mt-1 text-sm text-muted-foreground">
-            {company?.name ?? "-"} &middot;{" "}
+            {company?.name ?? "-"}
+            {currentStageName
+              ? ` · Tahap: ${currentStageName}`
+              : ""} &middot;{" "}
             <span className="tabular-nums font-medium">
               {formatIDR(deal.value)}
             </span>{" "}
@@ -150,7 +159,19 @@ export default async function DealDetailPage({
                   to?: string;
                   value?: number;
                   status?: string;
+                  fromStageId?: string;
+                  toStageId?: string;
+                  stageId?: string;
                 };
+                const fromStage = meta.fromStageId
+                  ? (stageNameById.get(meta.fromStageId) ?? meta.fromStageId)
+                  : null;
+                const toStage = meta.toStageId
+                  ? (stageNameById.get(meta.toStageId) ?? meta.toStageId)
+                  : null;
+                const closedStage = meta.stageId
+                  ? stageNameById.get(meta.stageId)
+                  : null;
                 const detail =
                   h.action === "crm.deal.quotation_status" && meta.to
                     ? `${QUOT_LABEL[meta.from ?? ""] ?? meta.from ?? "?"} → ${QUOT_LABEL[meta.to] ?? meta.to}${
@@ -158,9 +179,21 @@ export default async function DealDetailPage({
                           ? ` · ${formatIDR(meta.value)}`
                           : ""
                       }`
-                    : h.action === "crm.deal.move" && meta.status
-                      ? `status: ${STATUS_LABEL[meta.status] ?? meta.status}`
-                      : null;
+                    : h.action === "crm.deal.move"
+                      ? fromStage || toStage
+                        ? `${fromStage ?? "?"} → ${toStage ?? "?"}${
+                            meta.status
+                              ? ` (${STATUS_LABEL[meta.status] ?? meta.status})`
+                              : ""
+                          }`
+                        : meta.status
+                          ? `status: ${STATUS_LABEL[meta.status] ?? meta.status}`
+                          : null
+                      : (h.action === "crm.deal.won" ||
+                            h.action === "crm.deal.lost") &&
+                          closedStage
+                        ? `Tahap: ${closedStage}`
+                        : null;
                 return (
                   <li
                     key={h.id}
@@ -171,7 +204,9 @@ export default async function DealDetailPage({
                         {HISTORY_LABEL[h.action] ?? h.action}
                       </p>
                       {detail && (
-                        <p className="text-xs text-muted-foreground">{detail}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {detail}
+                        </p>
                       )}
                     </div>
                     <time

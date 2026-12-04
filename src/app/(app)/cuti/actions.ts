@@ -1,35 +1,40 @@
 "use server";
 
 import { redirect } from "next/navigation";
-import { and, eq } from "drizzle-orm";
+import { and, eq, gte, lte, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { leaveRequests as leaveRequestsTable } from "@/db/schema";
+import {
+  approvalRequests,
+  leaveRequests as leaveRequestsTable,
+} from "@/db/schema";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { hasRole, requireOrgRole } from "@/lib/org-scope";
+import { isUuid } from "@/app/api/_lib/guards";
+import { assertISODate } from "@/lib/accounting/engine";
 import {
-  saveApprovalRequest,
   getApprovalRequestByRowIdForUpdate,
   saveApprovalRequestTx,
 } from "@/lib/approval/store";
 import {
   approve as approveApproval,
+  currentState,
   reject as rejectApproval,
 } from "@/lib/approval";
 import {
   createLeaveRequest,
+  datesOverlap,
   inferType,
   computeDuration,
 } from "@/lib/leave/service";
 import {
-  createLeave,
   getOrCreateBalance,
   debitBalanceChecked,
   getEmployeeByUser,
 } from "@/lib/leave/repo";
 import { listMembers } from "@/lib/repos/member-repo";
 import { recordAudit } from "@/lib/repos/audit-repo";
-import { ValidationError, safeRedirectError } from "@/lib/safe-redirect-error";
+import { ValidationError, safeActionError } from "@/lib/safe-redirect-error";
 
 async function requireSession() {
   const user = await session.getSession();
@@ -40,9 +45,6 @@ async function requireSession() {
   return ids;
 }
 
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /**
  * Ajukan cuti/izin. Auto-detect izin/cuti dari tanggal (mid-year rule)
  * kecuali user paksa via `type`.
@@ -51,8 +53,8 @@ export async function submitLeaveAction(formData: FormData): Promise<void> {
   const { userId, orgId } = await requireSession();
   await requireOrgRole(userId, orgId, "member");
 
-  const startDate = String(formData.get("startDate") ?? "");
-  const endDate = String(formData.get("endDate") ?? "");
+  const startDate = String(formData.get("startDate") ?? "").trim();
+  const endDate = String(formData.get("endDate") ?? "").trim();
   const reason = String(formData.get("reason") ?? "").trim() || null;
   const typeRaw = String(formData.get("type") ?? "");
   const forcedType =
@@ -62,6 +64,8 @@ export async function submitLeaveAction(formData: FormData): Promise<void> {
     if (!startDate || !endDate) {
       throw new ValidationError("Tanggal mulai dan selesai wajib diisi.");
     }
+    assertISODate(startDate, "Tanggal mulai");
+    assertISODate(endDate, "Tanggal selesai");
 
     const employee = await getEmployeeByUser(userId, orgId);
     if (!employee)
@@ -103,29 +107,72 @@ export async function submitLeaveAction(formData: FormData): Promise<void> {
       chain: [{ approverId: approver.id, label: approver.name ?? "Atasan" }],
     });
 
-    const { id: approvalId } = await saveApprovalRequest(
-      orgId,
-      approval.approval,
-    );
-    await createLeave(userId, orgId, {
-      employeeId: employee.id,
-      type,
-      startDate,
-      endDate,
-      reason,
-      approvalId,
-    });
+    await db.transaction(async (tx) => {
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtext(${`leave:${orgId}:${employee.id}`}))`,
+      );
+      const existing = await tx
+        .select({
+          startDate: leaveRequestsTable.startDate,
+          endDate: leaveRequestsTable.endDate,
+          state: approvalRequests.state,
+        })
+        .from(leaveRequestsTable)
+        .leftJoin(
+          approvalRequests,
+          and(
+            eq(approvalRequests.id, leaveRequestsTable.approvalId),
+            eq(approvalRequests.organizationId, orgId),
+          ),
+        )
+        .where(
+          and(
+            eq(leaveRequestsTable.orgId, orgId),
+            eq(leaveRequestsTable.employeeId, employee.id),
+            lte(leaveRequestsTable.startDate, endDate),
+            gte(leaveRequestsTable.endDate, startDate),
+          ),
+        );
+      const overlaps = existing.some(
+        (r) =>
+          datesOverlap(r.startDate, r.endDate, startDate, endDate) &&
+          (!r.state || currentState(r.state).status !== "rejected"),
+      );
+      if (overlaps) {
+        throw new ValidationError(
+          "Tanggal cuti/izin bertumpang tindih dengan pengajuan lain yang masih aktif atau sudah disetujui.",
+        );
+      }
 
-    await recordAudit({
-      orgId,
-      userId: userId,
-      action: "leave.submit",
-      entity: "leave_request",
-      entityId: requestId,
-      metadata: { type, startDate, endDate, days },
+      const { id: approvalId } = await saveApprovalRequestTx(
+        tx,
+        orgId,
+        approval.approval,
+      );
+      await tx.insert(leaveRequestsTable).values({
+        orgId,
+        employeeId: employee.id,
+        type,
+        startDate,
+        endDate,
+        reason,
+        approvalId,
+      });
+
+      await recordAudit(
+        {
+          orgId,
+          userId: userId,
+          action: "leave.submit",
+          entity: "leave_request",
+          entityId: requestId,
+          metadata: { type, startDate, endDate, days },
+        },
+        tx,
+      );
     });
   } catch (error) {
-    const message = safeRedirectError(error, "Pengajuan gagal disimpan.");
+    const message = safeActionError(error, "Pengajuan gagal disimpan.");
     redirect(`/cuti?error=${encodeURIComponent(message)}`);
   }
   redirect(`/cuti?ok=${encodeURIComponent("Pengajuan cuti/izin terkirim.")}`);
@@ -149,7 +196,7 @@ export async function actLeaveAction(formData: FormData): Promise<void> {
     // Bentuk UUID dicek dulu: nilai liar jadi "tidak valid", bukan error
     // cast uuid PG 22P02.
     if (
-      !UUID_RE.test(approvalRowId) ||
+      !isUuid(approvalRowId) ||
       (decision !== "approve" && decision !== "reject")
     ) {
       throw new ValidationError("Keputusan tidak valid.");
@@ -225,7 +272,7 @@ export async function actLeaveAction(formData: FormData): Promise<void> {
       );
     });
   } catch (error) {
-    const message = safeRedirectError(error, "Keputusan gagal disimpan.");
+    const message = safeActionError(error, "Keputusan gagal disimpan.");
     redirect(`/cuti?error=${encodeURIComponent(message)}`);
   }
   redirect(

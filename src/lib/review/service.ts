@@ -1,10 +1,13 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { timingSafeEqual } from "node:crypto";
+import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   announcements,
   courseCompletions,
+  employees,
   orgMemberships,
+  organizations,
   courseMaterials,
   courses,
   reviewAssignments,
@@ -12,6 +15,7 @@ import {
   reviewPeriods,
   reviewResponses,
   users,
+  whatsappSessions,
   type ReviewFormField,
   type ReviewForm,
   type ReviewPeriod,
@@ -20,6 +24,10 @@ import {
 } from "@/db/schema";
 import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
+import {
+  ANNOUNCE_MAX_RECIPIENTS,
+  notifyAnnouncement,
+} from "@/lib/whatsapp/notify";
 import { validateAnswers } from "./validate";
 import { aggregate360 } from "./aggregate";
 
@@ -546,16 +554,30 @@ export async function submitResponse(
   });
 }
 
+const PUBLIC_TOKEN_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function timingSafeUuidMatch(expected: string, actual: string): boolean {
+  const bufA = Buffer.from(expected.toLowerCase(), "utf8");
+  const bufB = Buffer.from(actual.toLowerCase(), "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
 /**
  * Submit publik lewat slug: tanpa login, konteks = slug form aktif +
- * assignmentId dari tautan yang dibagikan. unique(assignment_id) + flip
- * status menjamin satu kali.
+ * publicToken dari tautan yang dibagikan (?a=<publicToken>). Tidak pernah
+ * menerima assignment.id mentah (bughunt M3). unique(assignment_id) +
+ * flip status menjamin satu kali.
  */
 export async function submitPublicResponse(
   slug: string,
-  assignmentId: string,
+  publicToken: string,
   answers: Record<string, unknown>,
 ): Promise<ReviewResponse> {
+  if (!PUBLIC_TOKEN_UUID_RE.test(publicToken)) {
+    throw new NotFoundError("Tautan tidak valid.");
+  }
   // Lock org sama dengan mutasi review lain: publik tidak boleh lolos
   // periode ditutup secara konkuren. Lock baris form juga: slug dibaca
   // sekali, lalu form diverifikasi masih aktif di transaksi yang sama.
@@ -577,13 +599,17 @@ export async function submitPublicResponse(
       .from(reviewAssignments)
       .where(
         and(
-          eq(reviewAssignments.id, assignmentId),
+          eq(reviewAssignments.publicToken, publicToken),
           eq(reviewAssignments.orgId, form.orgId),
         ),
       )
       .limit(1)
       .for("update");
-    if (!assignment) throw new NotFoundError("Tautan tidak valid.");
+    if (
+      !assignment ||
+      !timingSafeUuidMatch(assignment.publicToken, publicToken)
+    )
+      throw new NotFoundError("Tautan tidak valid.");
     if (assignment.status === "submitted")
       throw new Error("Penilaian untuk tautan ini sudah pernah dikirim.");
 
@@ -606,12 +632,12 @@ export async function submitPublicResponse(
 
     const [response] = await tx
       .insert(reviewResponses)
-      .values({ orgId: form.orgId, assignmentId, answers })
+      .values({ orgId: form.orgId, assignmentId: assignment.id, answers })
       .returning();
     await tx
       .update(reviewAssignments)
       .set({ status: "submitted" })
-      .where(eq(reviewAssignments.id, assignmentId));
+      .where(eq(reviewAssignments.id, assignment.id));
     return response;
   });
 }
@@ -822,6 +848,64 @@ export async function listCompletions(orgId: string, userId: string) {
 
 // ---------------- Pengumuman ----------------
 
+async function dispatchAnnouncementWhatsapp(
+  userId: string,
+  orgId: string,
+  announcement: { id: string; title: string; body: string },
+): Promise<void> {
+  try {
+    const [[org], [waSession]] = await Promise.all([
+      db
+        .select({
+          name: organizations.name,
+          waNotifyEnabled: organizations.waNotifyEnabled,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, orgId))
+        .limit(1),
+      db
+        .select({ status: whatsappSessions.status })
+        .from(whatsappSessions)
+        .where(eq(whatsappSessions.orgId, orgId))
+        .limit(1),
+    ]);
+    if (!org?.waNotifyEnabled || waSession?.status !== "connected") return;
+
+    const recipients = await db
+      .select({ phone: employees.phone })
+      .from(employees)
+      .where(
+        and(
+          eq(employees.orgId, orgId),
+          eq(employees.waNotifyOptIn, true),
+          isNotNull(employees.phone),
+        ),
+      );
+    const phones = recipients
+      .map((r) => r.phone?.trim() ?? "")
+      .filter((p) => p.length > 0);
+    if (phones.length === 0) return;
+
+    for (let i = 0; i < phones.length; i += ANNOUNCE_MAX_RECIPIENTS) {
+      const chunk = phones.slice(i, i + ANNOUNCE_MAX_RECIPIENTS);
+      try {
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop -- kirim chunk berurutan agar urutan FIFO outbox terjaga
+        await notifyAnnouncement(userId, orgId, {
+          phones: chunk,
+          title: announcement.title,
+          body: announcement.body,
+          companyName: org.name,
+          dedupePrefix: `ann:${announcement.id}`,
+        });
+      } catch (chunkErr) {
+        console.warn("[announcement] WA notify chunk gagal:", chunkErr);
+      }
+    }
+  } catch (err) {
+    console.warn("[announcement] WA notify gagal (best-effort):", err);
+  }
+}
+
 export async function createAnnouncement(
   userId: string,
   orgId: string,
@@ -839,6 +923,7 @@ export async function createAnnouncement(
     entity: "announcement",
     entityId: row.id,
   });
+  await dispatchAnnouncementWhatsapp(userId, orgId, row);
   return row;
 }
 

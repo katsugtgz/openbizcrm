@@ -115,4 +115,28 @@ describe("enqueue created_at", () => {
       "insert",
     ]);
   });
+
+  it("enforces 4096-char message length cap and 128-char dedupeKey cap", async () => {
+    await expect(
+      enqueueWhatsappMessage(USER, ORG, {
+        phone: "+6281",
+        message: "x".repeat(4097),
+      }),
+    ).rejects.toThrow("4096");
+    await expect(
+      enqueueWhatsappBatch(
+        USER,
+        ORG,
+        [{ phone: "+6281", message: "x".repeat(4097) }],
+        { action: "whatsapp.batch.test", metadata: {} },
+      ),
+    ).rejects.toThrow("4096");
+    await expect(
+      enqueueWhatsappMessage(USER, ORG, {
+        phone: "+6281",
+        message: "ok",
+        dedupeKey: "k".repeat(129),
+      }),
+    ).rejects.toThrow("128");
+  });
 });

@@ -2,15 +2,20 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useTransition } from "react";
+import { toast } from "sonner";
 import { signOutAction } from "@/app/actions/sign-out";
+import { switchOrgAction } from "@/app/actions/switch-org";
+import { HRM_EXTRA_NAV } from "@/config/hrm-nav";
 import {
   Award,
   BarChart3,
   BookOpen,
+  Bot,
   Building2,
   CalendarDays as CalendarDaysIcon,
+  Check,
   ChevronDown,
   ChevronRight,
   CloudIcon,
@@ -24,6 +29,7 @@ import {
   LogOut,
   Megaphone,
   Menu,
+  MessageCircle,
   MessageSquare,
   Receipt,
   Settings,
@@ -65,6 +71,12 @@ export interface ShellUser {
   organizationName?: string | null;
 }
 
+export interface ShellOrg {
+  id: string;
+  name: string;
+  role: string;
+}
+
 interface NavItem {
   label: string;
   href: string;
@@ -96,6 +108,7 @@ const NAV_GROUPS: readonly NavGroup[] = [
       { label: "LMS", href: "/lms", icon: BookOpen },
       { label: "Penilaian 360", href: "/penilaian", icon: Award },
       { label: "Poin Penalti", href: "/penalti", icon: ShieldAlert },
+      ...HRM_EXTRA_NAV,
     ],
   },
   {
@@ -115,10 +128,12 @@ const NAV_GROUPS: readonly NavGroup[] = [
     title: "Ruang Kerja",
     items: [
       { label: "Obrolan", href: "/obrolan", icon: MessageSquare },
+      { label: "Asisten AI", href: "/asisten", icon: Bot },
+      { label: "WhatsApp", href: "/whatsapp", icon: MessageCircle },
       { label: "Pengumuman", href: "/pengumuman", icon: Megaphone },
       { label: "Formulir", href: "/formulir", icon: FileSpreadsheet },
       { label: "Cloud", href: "/cloud", icon: CloudIcon },
-      { label: "Pengaturan", href: "#", icon: Settings, soon: true },
+      { label: "Pengaturan", href: "/pengaturan", icon: Settings },
     ],
   },
 ] as const;
@@ -291,34 +306,128 @@ function UserMenu({ user }: { user: ShellUser }) {
   );
 }
 
-function OrgSwitcher({ user }: { user: ShellUser }) {
+const ROLE_LABEL: Record<string, string> = {
+  owner: "Owner",
+  admin: "Admin",
+  member: "Member",
+};
+
+function OrgSwitcher({
+  user,
+  organizations,
+  activeOrgId,
+}: {
+  user: ShellUser;
+  organizations?: readonly ShellOrg[];
+  activeOrgId?: string | null;
+}) {
+  const router = useRouter();
+  const [pending, startTransition] = useTransition();
+  const currentId = activeOrgId ?? user.organizationId ?? null;
+  const currentOrg = organizations?.find((o) => o.id === currentId);
   const label =
+    currentOrg?.name ||
     user.organizationName?.trim() ||
-    (user.organizationId
-      ? `Org ${user.organizationId.slice(0, 8)}…`
-      : "Organisasi");
+    (currentId ? `Org ${currentId.slice(0, 8)}…` : "Organisasi");
+
+  if (!organizations || organizations.length === 0) {
+    return (
+      <div
+        className="flex max-w-[205px] min-w-0 items-center gap-2 rounded-full bg-muted/70 px-3 py-1.5 sm:max-w-[240px]"
+        title={
+          user.organizationName ?? user.organizationId ?? "Tanpa organisasi"
+        }
+      >
+        <Building2
+          className="size-3.5 shrink-0 text-brand-text"
+          aria-hidden="true"
+        />
+        <span className="truncate text-xs font-semibold text-foreground">
+          {label}
+        </span>
+      </div>
+    );
+  }
 
   return (
-    <div
-      className="flex max-w-[205px] min-w-0 items-center gap-2 rounded-full bg-muted/70 px-3 py-1.5 sm:max-w-[240px]"
-      title={user.organizationName ?? user.organizationId ?? "Tanpa organisasi"}
-    >
-      <Building2
-        className="size-3.5 shrink-0 text-brand-text"
-        aria-hidden="true"
-      />
-      <span className="truncate text-xs font-semibold text-foreground">
-        {label}
-      </span>
-    </div>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={pending}
+          aria-label={`Organisasi aktif: ${label}. Ganti organisasi`}
+          className="h-8 max-w-[220px] min-w-0 gap-1.5 rounded-full bg-muted/70 px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-muted sm:max-w-[260px]"
+        >
+          <Building2
+            className="size-3.5 shrink-0 text-brand-text"
+            aria-hidden="true"
+          />
+          <span className="truncate">{pending ? "Mengganti…" : label}</span>
+          <ChevronDown
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-hidden="true"
+          />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-68">
+        <DropdownMenuLabel className="text-xs font-medium text-muted-foreground">
+          Organisasi Tersedia
+        </DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        {organizations.map((org) => {
+          const isActive = org.id === currentId;
+          return (
+            <DropdownMenuItem
+              key={org.id}
+              disabled={pending}
+              onSelect={(event) => {
+                if (isActive) return;
+                event.preventDefault();
+                startTransition(async () => {
+                  const fd = new FormData();
+                  fd.set("orgId", org.id);
+                  const res = await switchOrgAction(fd);
+                  if (!res.ok) {
+                    toast.error(res.error);
+                    return;
+                  }
+                  toast.success(`Beralih ke ${org.name}`);
+                  router.refresh();
+                });
+              }}
+              className="flex items-center justify-between gap-2"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <Check
+                  className={cn(
+                    "size-3.5 shrink-0 text-brand",
+                    isActive ? "opacity-100" : "opacity-0",
+                  )}
+                  aria-hidden="true"
+                />
+                <span className="truncate font-medium">{org.name}</span>
+              </span>
+              <Badge variant="neutral" className="shrink-0 text-[10px]">
+                {ROLE_LABEL[org.role] ?? org.role}
+              </Badge>
+            </DropdownMenuItem>
+          );
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
 export function AppShell({
   user,
+  organizations,
+  activeOrgId,
   children,
 }: {
   user: ShellUser;
+  organizations?: readonly ShellOrg[];
+  activeOrgId?: string | null;
   children: React.ReactNode;
 }) {
   const [mobileOpen, setMobileOpen] = React.useState(false);
@@ -389,7 +498,11 @@ export function AppShell({
             </SheetContent>
           </Sheet>
 
-          <OrgSwitcher user={user} />
+          <OrgSwitcher
+            user={user}
+            organizations={organizations}
+            activeOrgId={activeOrgId}
+          />
 
           {activeNav && (
             <nav

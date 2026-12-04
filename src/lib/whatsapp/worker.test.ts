@@ -20,6 +20,7 @@ const row = (
   lastError: null,
   sentAt: null,
   claimedAt: null,
+  dedupeKey: null,
   createdAt: new Date(),
 });
 
@@ -104,6 +105,7 @@ describe("worker drain (mocked service)", () => {
         lastError: null,
         sentAt: null,
         claimedAt: null,
+        dedupeKey: null,
         createdAt: new Date(),
       },
       {
@@ -116,6 +118,7 @@ describe("worker drain (mocked service)", () => {
         lastError: null,
         sentAt: null,
         claimedAt: null,
+        dedupeKey: null,
         createdAt: new Date(),
       },
     ]);

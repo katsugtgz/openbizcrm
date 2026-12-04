@@ -6,10 +6,14 @@ import {
   auditLogs,
   orgMemberships,
   organizations,
+  reviewAssignments,
+  reviewForms,
+  reviewPeriods,
   users,
 } from "@/db/schema";
 import { OrgScopeError } from "@/lib/org-scope";
 import { NotFoundError, UUIDContractError } from "@/lib/org-scope";
+import { ValidationError } from "@/lib/safe-redirect-error";
 import { createApproval } from "@/lib/approval";
 
 // DB-touching modules load ONLY when RUN_DB_TESTS=1: a static top-level
@@ -467,6 +471,80 @@ describe("repos integration", () => {
           ),
         );
       expect(remainingOwners).toHaveLength(1);
+    },
+  );
+
+  itDb(
+    "removeMember blocks offboarding a member referenced in review_assignments (H9)",
+    async () => {
+      const owner = await createUser({
+        workosUserId: `it-h9-owner-${suffix}`,
+        email: `it-h9-owner-${suffix}@test.id`,
+      });
+      trackUser(owner.id);
+      const reviewer = await createUser({
+        workosUserId: `it-h9-rev-${suffix}`,
+        email: `it-h9-rev-${suffix}@test.id`,
+      });
+      trackUser(reviewer.id);
+      const reviewee = await createUser({
+        workosUserId: `it-h9-ee-${suffix}`,
+        email: `it-h9-ee-${suffix}@test.id`,
+      });
+      trackUser(reviewee.id);
+
+      const org = await createOrg(
+        { name: "H9 Org", slug: `it-h9-${suffix}` },
+        owner.id,
+      );
+      createdOrgIds.push(org.id);
+      await addMember(owner.id, org.id, reviewer.id, "member");
+      await addMember(owner.id, org.id, reviewee.id, "member");
+
+      const [form] = await db
+        .insert(reviewForms)
+        .values({
+          orgId: org.id,
+          title: "Form H9",
+          slug: `h9-form-${suffix}`,
+          status: "active",
+          fields: [],
+        })
+        .returning();
+      const [period] = await db
+        .insert(reviewPeriods)
+        .values({
+          orgId: org.id,
+          formId: form.id,
+          title: "Q4 H9",
+          status: "open",
+        })
+        .returning();
+      const [assignment] = await db
+        .insert(reviewAssignments)
+        .values({
+          orgId: org.id,
+          periodId: period.id,
+          reviewerUserId: reviewer.id,
+          revieweeUserId: reviewee.id,
+          relation: "peer",
+        })
+        .returning();
+
+      await expect(removeMember(owner.id, org.id, reviewer.id)).rejects.toThrow(
+        ValidationError,
+      );
+      await expect(removeMember(owner.id, org.id, reviewee.id)).rejects.toThrow(
+        ValidationError,
+      );
+
+      // Bukti penilaian dan keanggotaan tetap utuh.
+      const [stillThere] = await db
+        .select({ id: reviewAssignments.id })
+        .from(reviewAssignments)
+        .where(eq(reviewAssignments.id, assignment.id))
+        .limit(1);
+      expect(stillThere?.id).toBe(assignment.id);
     },
   );
 });

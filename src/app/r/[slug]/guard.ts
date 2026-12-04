@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { reviewAssignments, reviewPeriods } from "@/db/schema";
@@ -87,20 +88,33 @@ const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * Token ?a= valid hanya jika assignment-nya terikat ke form+org yang sama
- * (assignment -> period -> form). UUID tak valid langsung false (tanpa
- * query, cegah PG 22P02). Dipakai /r/[slug] + /f/[slug] agar slug
- * tebak-tebakan (slugify judul) tidak membocorkan form lintas-org
- * (bughunt batch1 app:3).
+ * Perbandingan token konstan-waktu (case-insensitive untuk UUID hex).
+ */
+export function timingSafeTokenMatch(
+  expected: string,
+  actual: string,
+): boolean {
+  const bufA = Buffer.from(expected.toLowerCase(), "utf8");
+  const bufB = Buffer.from(actual.toLowerCase(), "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * Token ?a=<publicToken> valid hanya jika assignment-nya terikat ke form+org
+ * yang sama (assignment -> period -> form) dan cocok dengan public_token
+ * (timingSafeEqual). Tidak pernah menerima assignment.id mentah agar UUID
+ * row tidak bisa dienumerasi (bughunt M3). UUID tak valid langsung false
+ * (tanpa query, cegah PG 22P02).
  */
 export async function verifyAssignmentToken(
-  assignmentId: string,
+  token: string,
   formId: string,
   orgId: string,
 ): Promise<boolean> {
-  if (!UUID_RE.test(assignmentId)) return false;
+  if (!UUID_RE.test(token)) return false;
   const [row] = await db
-    .select({ id: reviewAssignments.id })
+    .select({ publicToken: reviewAssignments.publicToken })
     .from(reviewAssignments)
     .innerJoin(
       reviewPeriods,
@@ -111,11 +125,12 @@ export async function verifyAssignmentToken(
     )
     .where(
       and(
-        eq(reviewAssignments.id, assignmentId),
+        eq(reviewAssignments.publicToken, token),
         eq(reviewAssignments.orgId, orgId),
         eq(reviewPeriods.formId, formId),
       ),
     )
     .limit(1);
-  return !!row;
+  if (!row) return false;
+  return timingSafeTokenMatch(row.publicToken, token);
 }

@@ -134,9 +134,18 @@ describe("app shell", () => {
       "LMS",
       "Penilaian 360",
       "Poin Penalti",
+      "Shift Kerja",
+      "WFH / WFA",
+      "Kunjungan",
+      "Reimbursement",
+      "Kantin",
+      "Rekrutmen",
+      "Simpan Pinjam",
       "Formulir",
       "Pengumuman",
       "Obrolan",
+      "Asisten AI",
+      "WhatsApp",
       "Cloud",
       "Laporan",
       "Pengaturan",
@@ -147,9 +156,21 @@ describe("app shell", () => {
       "href",
       "/dashboard",
     );
-    // CRM & Proyek now real routes (was placeholder # before module build-out)
+    // CRM, Proyek & Pengaturan now real routes (was placeholder # before module build-out)
     expect(within(nav).getByText("CRM")).toHaveAttribute("href", "/crm");
     expect(within(nav).getByText("Proyek")).toHaveAttribute("href", "/proyek");
+    expect(within(nav).getByText("Asisten AI")).toHaveAttribute(
+      "href",
+      "/asisten",
+    );
+    expect(within(nav).getByText("WhatsApp")).toHaveAttribute(
+      "href",
+      "/whatsapp",
+    );
+    expect(within(nav).getByText("Pengaturan")).toHaveAttribute(
+      "href",
+      "/pengaturan",
+    );
 
     // Org display renders (cubic ui-smoke.test.tsx:59 — asserted, not assumed)
     expect(screen.getByText("Organisasi")).toBeInTheDocument();
@@ -171,5 +192,41 @@ describe("app shell", () => {
     fireEvent.pointerDown(menuTrigger, { button: 0, ctrlKey: false });
     expect(await screen.findByText("Keluar")).toBeInTheDocument();
     // Auth gate (server layout) covered by e2e — redirect needs a router.
+  });
+
+  it("renders interactive OrgSwitcher when organizations prop is supplied", async () => {
+    const { AppShell } = await import("@/components/app-shell");
+    render(
+      <AppShell
+        user={{
+          name: "Budi Owner",
+          email: user.email,
+          organizationId: "11111111-1111-4111-8111-111111111111",
+          organizationName: "PT Contoh Sejahtera",
+        }}
+        activeOrgId="11111111-1111-4111-8111-111111111111"
+        organizations={[
+          {
+            id: "11111111-1111-4111-8111-111111111111",
+            name: "PT Contoh Sejahtera",
+            role: "owner",
+          },
+          {
+            id: "22222222-2222-4222-8222-222222222222",
+            name: "CV Nusantara Digital",
+            role: "admin",
+          },
+        ]}
+      >
+        <div>isi</div>
+      </AppShell>,
+    );
+
+    const orgTrigger = screen.getByRole("button", {
+      name: /Organisasi aktif: PT Contoh Sejahtera/,
+    });
+    expect(orgTrigger).toBeInTheDocument();
+    fireEvent.pointerDown(orgTrigger, { button: 0, ctrlKey: false });
+    expect(await screen.findByText("CV Nusantara Digital")).toBeInTheDocument();
   });
 });

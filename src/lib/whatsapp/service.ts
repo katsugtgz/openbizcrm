@@ -5,7 +5,7 @@
  * (out of scope) — proses itu nanti membaca/menulis baris ini. Semua mutasi
  * org-guarded, transaction + advisory lock, audit.
  */
-import { and, asc, eq, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   whatsappOutbox,
@@ -15,6 +15,7 @@ import {
 } from "@/db/schema";
 import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
+import { ValidationError } from "@/lib/safe-redirect-error";
 import {
   InvalidWhatsappTransitionError,
   nextWhatsappStatus,
@@ -25,6 +26,10 @@ export { InvalidWhatsappTransitionError };
 
 /** Upaya kirim maksimum per baris outbox sebelum terminal `failed`. */
 export const MAX_OUTBOX_ATTEMPTS = 5;
+/** Batas karakter pesan WA per baris outbox (cegah payload raksasa). */
+export const MAX_OUTBOX_MESSAGE_LENGTH = 4096;
+/** Batas panjang kunci idempotensi per baris outbox. */
+export const MAX_DEDUPE_KEY_LENGTH = 128;
 
 /**
  * Umur lease klaim sebelum baris `sending` boleh direclaim worker lain
@@ -163,6 +168,17 @@ export async function updateSessionQr(
 export interface EnqueueOutboxInput {
   phone: string;
   message: string;
+  dedupeKey?: string;
+}
+
+function normalizeDedupeKey(raw?: string): string | null {
+  if (raw === undefined) return null;
+  const key = raw.trim();
+  if (!key) return null;
+  if (key.length > MAX_DEDUPE_KEY_LENGTH) {
+    throw new ValidationError("Kunci dedupe maksimal 128 karakter.");
+  }
+  return key;
 }
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -219,20 +235,49 @@ export async function enqueueWhatsappMessage(
   if (!input.phone.trim() || !input.message.trim()) {
     throw new Error("Nomor dan isi pesan wajib diisi.");
   }
+  if (input.message.length > MAX_OUTBOX_MESSAGE_LENGTH) {
+    throw new ValidationError("Pesan WhatsApp maksimal 4096 karakter.");
+  }
+  const dedupeKey = normalizeDedupeKey(input.dedupeKey);
   return db.transaction(async (tx) => {
     await lockConnectedSession(tx, orgId);
-    const [row] = await tx
-      .insert(whatsappOutbox)
-      .values({
-        orgId,
-        phone: input.phone.trim(),
-        message: input.message,
-        status: "queued",
-        // Same post-lock clock as enqueueWhatsappBatch: the column default
-        // now() is the transaction start time, taken before the lock.
-        createdAt: sql`clock_timestamp()`,
-      })
-      .returning();
+    const values = {
+      orgId,
+      phone: input.phone.trim(),
+      message: input.message,
+      ...(dedupeKey !== null ? { dedupeKey } : {}),
+      status: "queued" as const,
+      // Same post-lock clock as enqueueWhatsappBatch: the column default
+      // now() is the transaction start time, taken before the lock.
+      createdAt: sql`clock_timestamp()`,
+    };
+    let row: WhatsappOutboxRow | undefined;
+    if (dedupeKey !== null) {
+      [row] = await tx
+        .insert(whatsappOutbox)
+        .values(values)
+        .onConflictDoNothing({
+          target: [whatsappOutbox.orgId, whatsappOutbox.dedupeKey],
+          where: sql`dedupe_key IS NOT NULL`,
+        })
+        .returning();
+      if (!row) {
+        const [existing] = await tx
+          .select()
+          .from(whatsappOutbox)
+          .where(
+            and(
+              eq(whatsappOutbox.orgId, orgId),
+              eq(whatsappOutbox.dedupeKey, dedupeKey),
+            ),
+          )
+          .limit(1);
+        if (!existing) throw new NotFoundError("Baris outbox tidak ditemukan.");
+        return existing;
+      }
+    } else {
+      [row] = await tx.insert(whatsappOutbox).values(values).returning();
+    }
     await recordAudit(
       {
         orgId,
@@ -280,41 +325,122 @@ export async function enqueueWhatsappBatch(
 ): Promise<WhatsappOutboxRow[]> {
   await requireOrgRole(userId, orgId, "member");
   if (items.length === 0) throw new Error("Daftar kiriman batch kosong.");
-  items.forEach(({ phone, message }, idx) => {
+  const normalized = items.map(({ phone, message, dedupeKey }, idx) => {
     if (!phone.trim() || !message.trim()) {
       throw new Error(
         `Nomor dan isi pesan wajib diisi (kiriman ke-${idx + 1}).`,
       );
     }
+    if (message.length > MAX_OUTBOX_MESSAGE_LENGTH) {
+      throw new ValidationError("Pesan WhatsApp maksimal 4096 karakter.");
+    }
+    return {
+      phone: phone.trim(),
+      message,
+      dedupeKey: normalizeDedupeKey(dedupeKey),
+    };
   });
+  const hasDedupe = normalized.some((item) => item.dedupeKey !== null);
   return db.transaction(async (tx) => {
     await lockConnectedSession(tx, orgId);
-    const rows = await tx
+    if (!hasDedupe) {
+      const rows = await tx
+        .insert(whatsappOutbox)
+        .values(
+          normalized.map(({ phone, message }, idx) => ({
+            orgId,
+            phone,
+            message,
+            status: "queued" as const,
+            // Offset per row pins the list order: the raw clock reading is not
+            // guaranteed to rise from one row to the next.
+            createdAt: sql`clock_timestamp() + ${idx} * interval '1 microsecond'`,
+          })),
+        )
+        .returning();
+      await recordAudit(
+        {
+          orgId,
+          userId,
+          action: audit.action,
+          entity: "whatsapp_outbox",
+          entityId: null,
+          metadata: audit.metadata,
+        },
+        tx,
+      );
+      return rows;
+    }
+
+    const seenKeys = new Set<string>();
+    const toInsert = normalized.filter((item) => {
+      if (item.dedupeKey === null) return true;
+      if (seenKeys.has(item.dedupeKey)) return false;
+      seenKeys.add(item.dedupeKey);
+      return true;
+    });
+    const inserted = await tx
       .insert(whatsappOutbox)
       .values(
-        items.map(({ phone, message }, idx) => ({
+        toInsert.map(({ phone, message, dedupeKey }, idx) => ({
           orgId,
-          phone: phone.trim(),
+          phone,
           message,
+          dedupeKey,
           status: "queued" as const,
-          // Offset per row pins the list order: the raw clock reading is not
-          // guaranteed to rise from one row to the next.
           createdAt: sql`clock_timestamp() + ${idx} * interval '1 microsecond'`,
         })),
       )
+      .onConflictDoNothing({
+        target: [whatsappOutbox.orgId, whatsappOutbox.dedupeKey],
+        where: sql`dedupe_key IS NOT NULL`,
+      })
       .returning();
-    await recordAudit(
-      {
-        orgId,
-        userId,
-        action: audit.action,
-        entity: "whatsapp_outbox",
-        entityId: null,
-        metadata: audit.metadata,
-      },
-      tx,
-    );
-    return rows;
+
+    const byKey = new Map<string, WhatsappOutboxRow>();
+    for (const r of inserted) {
+      if (r.dedupeKey) byKey.set(r.dedupeKey, r);
+    }
+    const missingKeys = [...seenKeys].filter((k) => !byKey.has(k));
+    if (missingKeys.length > 0) {
+      const existing = await tx
+        .select()
+        .from(whatsappOutbox)
+        .where(
+          and(
+            eq(whatsappOutbox.orgId, orgId),
+            inArray(whatsappOutbox.dedupeKey, missingKeys),
+          ),
+        );
+      for (const r of existing) {
+        if (r.dedupeKey) byKey.set(r.dedupeKey, r);
+      }
+    }
+
+    if (inserted.length > 0) {
+      await recordAudit(
+        {
+          orgId,
+          userId,
+          action: audit.action,
+          entity: "whatsapp_outbox",
+          entityId: null,
+          metadata: audit.metadata,
+        },
+        tx,
+      );
+    }
+
+    let nonDedupeCursor = 0;
+    const nonDedupeInserted = inserted.filter((r) => r.dedupeKey === null);
+    return normalized
+      .map((item) => {
+        if (item.dedupeKey !== null) {
+          return byKey.get(item.dedupeKey);
+        }
+        return nonDedupeInserted[nonDedupeCursor++];
+      })
+      .filter((r): r is WhatsappOutboxRow => r !== undefined);
   });
 }
 

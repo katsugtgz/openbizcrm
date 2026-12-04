@@ -4,6 +4,7 @@ import { notFound, redirect } from "next/navigation";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
+import { isUuid } from "@/app/api/_lib/guards";
 import { invoiceStatusMeta } from "@/lib/invoicing/labels";
 import { getInvoice, listInvoicePayments } from "@/lib/invoicing/service";
 import { listCompanies } from "@/lib/repos/crm-repo";
@@ -210,6 +211,7 @@ export default async function InvoiceDetailPage({
   if (!ids) redirect("/dashboard");
   const { userId, orgId } = ids!;
   const { invoiceId } = await params;
+  if (!isUuid(invoiceId)) notFound();
 
   return (
     <Suspense fallback={<DetailSkeleton />}>

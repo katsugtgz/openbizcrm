@@ -15,14 +15,14 @@ Rollout WA: [docs/whatsapp-rollout.md](./whatsapp-rollout.md) (#15).
 Auth, org switcher, nav, layout, manifest PWA, skema DB inti, repo
 org-scoped, seed script. Diverifikasi sebelum track mulai.
 
-| Item | Bukti tree |
-| --- | --- |
-| Auth WorkOS | `src/app/login/page.tsx:29` (`getSignInUrl`), `:45` (session gate); `src/app/api/auth/callback/route.ts:4` (`handleAuth`); `src/proxy.ts:18` (`authkitProxy`) |
-| OrgSwitcher | `src/components/app-shell.tsx:164` (definisi), `:237` (dipakai di header). **Nuansa:** kini tampilan statis single-org (`:165` "real switcher when multi-org lands") — switch multi-org sungguhan masih pending |
-| Gate `(app)` | `src/app/(app)/layout.tsx:17-18` (`session.getSession()` + `redirect("/")`) |
-| Manifest PWA | `public/manifest.webmanifest:9` (`"lang": "id"`); registrasi SW `src/components/pwa-register.tsx:9`, diimpor `src/app/layout.tsx:3` |
-| Skema + repo org-scoped | `src/db/schema.ts`; `src/lib/repos/{org,member,branch,user,audit,crm,hrm,project}-repo.ts` via `requireOrgRole` dari `@/lib/org-scope` (contoh `org-repo.ts:4`) |
-| Seed | `src/db/seed.ts` (guard env + idempotent), `package.json:37` (`bun src/db/seed.ts`) |
+| Item                    | Bukti tree                                                                                                                                                                                              |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Auth WorkOS             | `src/app/login/page.tsx:63` (`getSignInUrl`), `:98` (session gate); `src/app/api/auth/callback/route.ts:4` (`handleAuth`); `src/proxy.ts:18` (`authkitProxy`)                                           |
+| OrgSwitcher             | `src/components/app-shell.tsx:315-420` (interaktif multi-org dropdown via `switchOrgAction` + fallback single-org) · `src/lib/repos/org-repo.ts` (`listUserOrgs`) · `src/app/(app)/pengaturan/page.tsx` |
+| Gate `(app)`            | `src/app/(app)/layout.tsx:30-31` (`session.getSession()` + `redirect("/")`)                                                                                                                             |
+| Manifest PWA            | `public/manifest.webmanifest:9` (`"lang": "id"`); registrasi SW `src/components/pwa-register.tsx:9`, diimpor `src/app/layout.tsx:3`                                                                     |
+| Skema + repo org-scoped | `src/db/schema.ts`; `src/lib/repos/{org,member,branch,user,audit,crm,hrm,project}-repo.ts` via `requireOrgRole` dari `@/lib/org-scope` (contoh `org-repo.ts:4`)                                         |
+| Seed                    | `src/db/seed.ts` (guard env + idempotent), `package.json:37` (`bun src/db/seed.ts`)                                                                                                                     |
 
 ## Phase 1 — Parallel tracks: ADA ✓
 
@@ -54,35 +54,27 @@ Issue #17 memfile P2 sebagai "belum" — keduanya sudah mendarat sejak itu
   ikon 192/512 + manifest, pengecualian shell PWA di matcher proxy
   (`src/proxy.ts:29`).
 
-## Phase 3 — Heavy/infra saja: FONDASI PARSIAL ◐
+## Phase 3 — Heavy/infra + Graceful Degradation: IMPLEMENTED ✓ (stale → kini)
 
 Jitsi Meet, scale-up WA blast/auto-reply (#15), AI features GA.
 **Tidak ada item Phase 3 boleh memblokir selesainya Phase 1.**
 
-- **Jitsi: NOL kode.** `rg jitsi` di `src/`, `public/`, `.env.example`
-  = nol hit. Satu-satunya hit repo-wide adalah dokumen: story kanonis
-  `docs/SPEC-shell-and-tracks.md:90`, roadmap `README.md:134`
-  (belum centang), batas gate `docs/review-gates.md:133-138`
-  ("NOL by design"), co-host VPS escape-hatch Ably
-  (`docs/infra-deploy.md:59-61`). Implementasi mulai dari nol
-  setelah VPS diputuskan (lihat gating di bawah).
-- **WA: sesi + outbox + modul kirim.** `src/lib/whatsapp/`:
-  `session-state.ts` (sesi), `service.ts` (outbox FIFO + claim atomik;
-  header `:1` memuat peringatan ban-risk accepted-risk #11 R3),
-  `notify.ts`, `auto-reply.ts`, `blast.ts`, `worker.ts:3`
-  (penguras outbox + pacing) + tests. Socket Baileys asli jalan di
-  proses terpisah (`service.ts:4`); `README.md:133` socket wiring
-  belum centang ("outbox contract + worker seam ready"). Urutan
-  rollout notify → auto-reply → blast terkunci (#11 Gap 3c);
-  vonis GA milik #15 / `docs/whatsapp-rollout.md`.
-- **AI: dependensi + gateway guard.** `@ai-sdk/openai-compatible`
-  (`package.json:40`), `ai` (`package.json:48`);
-  `src/lib/ai/provider.ts:31-45` melempar `ConfigError` Indonesia
-  ("AI belum dikonfigurasi…") bila `AI_GATEWAY_URL` kosong;
-  env `AI_GATEWAY_URL` (`.env.example:49`) +
-  `AI_GATEWAY_MODEL=gpt-4o-mini` (`:53`).
-  (Catatan: nomor `.env.example:43-47` di teks #17 sudah basi —
-  43-44 kini Ably.)
+- **Jitsi: Env-gated embed + graceful degrade.** `src/lib/chat/jitsi.ts`
+  (`resolveJitsiConfig`, `buildJitsiMeetingUrl`) + `src/components/chat/jitsi-meeting-panel.tsx`
+  terpasang di `src/app/(app)/obrolan/chat-room.tsx`. Bila `JITSI_DOMAIN` /
+  `NEXT_PUBLIC_JITSI_DOMAIN` kosong, tombol Video Meeting menampilkan pesan
+  konfigurasi Indonesia tanpa iframe atau network request gagal.
+- **WA: sesi + QR/disconnect UI & API + outbox `dedupe_key` + pengumuman + live-socket test.**
+  `src/app/api/whatsapp/session/route.ts`, `src/components/whatsapp/wa-session-panel.tsx`,
+  `src/lib/whatsapp/qr-svg.ts`, halaman `src/app/(app)/whatsapp/page.tsx`,
+  dan embed di `/pengaturan` (`src/app/(app)/pengaturan/page.tsx`). `createAnnouncement`
+  terhubung best-effort ke `notifyAnnouncement` (batch 500 penerima + `dedupe_key`),
+  dan `src/lib/whatsapp/baileys.live.test.ts` menguji transport WebSocket live.
+- **AI GA (stories 69–70): Asisten + Meeting Recap + Transkripsi + PDF.**
+  `src/app/(app)/asisten/page.tsx`, `src/components/ai/ai-assistant-panel.tsx`,
+  `src/lib/ai/recap.ts`, `src/lib/ai/transcribe.ts`, `src/lib/ai/pdf.ts`,
+  `src/app/api/ai/{chat,recap,transcribe}/route.ts`, dan `src/app/api/ai/recap/[id]/pdf/route.ts`.
+  Mengembalikan `503` dan panduan konfigurasi bila `AI_GATEWAY_URL` kosong.
 
 ## Gating Jitsi (story 64, BUKAN issue #64)
 
@@ -110,16 +102,14 @@ embed) from chat") — bukan nomor GitHub issue
 
 ## Checklist verifikasi P0
 
-Centang saat gate Shell #14 lolos (`docs/review-gates.md` G1):
+Terverifikasi lengkap pada `2026-12-04` (gate Shell + multi-org + integrasi DB + E2E live):
 
-- [ ] Login WorkOS end-to-end (atau `AUTH_FAKE=1` di dev):
-      `/login` → callback → `/dashboard`.
-- [ ] `(app)` tanpa sesi redirect ke `/` (`layout.tsx:17-18`).
-- [ ] Header menampilkan OrgSwitcher + menu user
-      (`app-shell.tsx:237-240`).
-- [ ] Manifest ter-serve (`/manifest.webmanifest`, `lang: id`);
-      SW teregistrasi; offline → `offline.html`.
-- [ ] `bun run db:seed` sukses + rerun idempotent; guard menolak
-      prod tanpa `ALLOW_SEED=1`.
-- [ ] Repo menolak akses lintas-org (`requireOrgRole` —
-      bukti uji di `src/lib/repos/*.integration.test.ts`).
+- [x] Login WorkOS end-to-end (atau `AUTH_FAKE=1` di dev / `SHOWCASE_MODE=1` di demo tanpa WorkOS):
+      `/login` → `/dashboard` — terverifikasi Playwright E2E `bun run test:e2e` (`e2e/smoke.spec.ts` 1/1 pass vs `next start` `SHOWCASE_MODE=1`), serta `src/app/actions/fake-sign-in.test.ts` & `src/lib/auth/config.test.ts`.
+- [x] `(app)` tanpa sesi redirect ke `/` (`src/app/(app)/layout.tsx:31`) — terverifikasi di build produksi & alur auth layout.
+- [x] Header menampilkan `OrgSwitcher` interaktif multi-org + menu user (`src/components/app-shell.tsx:315-420`, terverifikasi `src/__tests__/ui-smoke.test.tsx`).
+- [x] Manifest ter-serve (`/manifest.webmanifest`, `"lang": "id"` → HTTP `200`);
+      SW teregistrasi (`/sw.js` → HTTP `200`, `src/components/pwa-register.tsx`);
+      offline fallback (`/offline.html` → HTTP `200`).
+- [x] `bun run db:seed` sukses + rerun idempotent (`Seed selesai (idempotent)` 2x berturut-turut); guard menolak `NODE_ENV=production` tanpa `ALLOW_SEED=1` (`Refusing to seed in production. Set ALLOW_SEED=1 to override.`).
+- [x] Repo menolak akses lintas-org (`requireOrgRole` — bukti uji di `RUN_DB_TESTS=1 bun run test:coverage` mencakup `src/lib/repos/*.integration.test.ts`, `src/lib/hrm/hrm-extended.integration.test.ts`, `src/lib/review/service.integration.test.ts`, `src/lib/payroll/service.integration.test.ts`, `src/lib/deals/crm.integration.test.ts`).

@@ -44,10 +44,10 @@ import { NotFoundError } from "@/lib/org-scope";
 import { ConfigError, DriveError } from "@/lib/drive/service";
 import { sendVoiceNoteAction } from "./actions";
 
-const sendForm = () => {
+const sendForm = (fileId = "00000000-0000-4000-8000-000000000011") => {
   const fd = new FormData();
   fd.set("conversationId", "55555555-5555-4555-8555-555555555555");
-  fd.set("fileId", "file-1");
+  fd.set("fileId", fileId);
   fd.set("durationSec", "3");
   fd.set("clientMsgId", "voice-1");
   return fd;
@@ -71,7 +71,9 @@ describe("sendVoiceNoteAction", () => {
 
   it("tells the client to upload again when confirmUpload removed the reservation after a size mismatch", async () => {
     fake.confirmUpload.mockRejectedValueOnce(
-      new DriveError("Ukuran objek tidak sesuai reservasi. Silakan unggah ulang."),
+      new DriveError(
+        "Ukuran objek tidak sesuai reservasi. Silakan unggah ulang.",
+      ),
     );
     await expect(sendVoiceNoteAction(sendForm())).resolves.toEqual({
       ok: false,
@@ -89,5 +91,15 @@ describe("sendVoiceNoteAction", () => {
       ok: false,
       error: "Konfigurasi drive (R2) belum lengkap.",
     });
+  });
+
+  it("rejects a non-UUID fileId cleanly before touching drive", async () => {
+    await expect(
+      sendVoiceNoteAction(sendForm("not-a-uuid")),
+    ).resolves.toStrictEqual({
+      ok: false,
+      error: "Berkas audio tak valid.",
+    });
+    expect(fake.confirmUpload).not.toHaveBeenCalled();
   });
 });

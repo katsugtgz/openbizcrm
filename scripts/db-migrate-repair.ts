@@ -132,6 +132,8 @@ export interface SchemaCatalog {
   indexes: Set<string>;
   /** Enum types. */
   types: Set<string>;
+  /** `"enum_type.value"` labels present in `pg_enum`. */
+  enumValues?: Set<string>;
 }
 
 /** One row of drizzle.__drizzle_migrations. */
@@ -213,8 +215,9 @@ type Effect =
   | { kind: "drop-index"; name: string }
   | { kind: "table"; name: string }
   | { kind: "type"; name: string }
-  /** Changes rows, so the catalog cannot tell whether it already ran. */
-  | { kind: "data" };
+  | { kind: "enum-value"; type: string; value: string }
+  /** Changes rows, so the catalog cannot tell whether it already ran (unless guarded by a FK constraint in the same migration). */
+  | { kind: "data"; guardTable?: string };
 
 const FK_ACTIONS: Record<string, string> = {
   "no action": "a",
@@ -290,7 +293,14 @@ const EFFECTS: [RegExp, (statement: string, ...groups: string[]) => Effect][] =
       /^CREATE TYPE "[^"]+"\."([^"]+)"/,
       (_statement, name) => ({ kind: "type", name }),
     ],
+    [
+      /^ALTER TYPE (?:"[^"]+"\.)?"([^"]+)" ADD VALUE (?:IF NOT EXISTS )?'([^']+)'/,
+      (_statement, type, value) => ({ kind: "enum-value", type, value }),
+    ],
   ];
+
+const DEFENSIVE_ORPHAN_UPDATE_RE =
+  /^UPDATE "([^"]+)" SET "([^"]+)" = NULL WHERE "\2" IS NOT NULL AND NOT EXISTS \(/i;
 
 /** What one statement leaves behind, or null when the statement is not understood. */
 function parseEffect(statement: string): Effect | null {
@@ -299,6 +309,8 @@ function parseEffect(statement: string): Effect | null {
     const match = pattern.exec(line);
     if (match) return effect(statement, ...(match.slice(1) as string[]));
   }
+  const defensive = DEFENSIVE_ORPHAN_UPDATE_RE.exec(line);
+  if (defensive) return { kind: "data", guardTable: defensive[1] };
   return /^(UPDATE|DELETE|INSERT)\b/i.test(line) ? { kind: "data" } : null;
 }
 
@@ -347,8 +359,18 @@ function isSatisfied(
       return catalog.tables.has(effect.name);
     case "type":
       return catalog.types.has(effect.name);
+    case "enum-value":
+      return catalog.enumValues?.has(`${effect.type}.${effect.value}`) ?? false;
     case "data":
-      return false;
+      if (!effect.guardTable) return false;
+      return effects.some(
+        (other, at) =>
+          at > position &&
+          other?.kind === "add-constraint" &&
+          other.table === effect.guardTable &&
+          other.rule !== null &&
+          isSatisfied(other, effects, at, catalog),
+      );
   }
 }
 
@@ -378,6 +400,9 @@ function applyEffect(effect: Effect, catalog: SchemaCatalog): void {
       break;
     case "type":
       catalog.types.add(effect.name);
+      break;
+    case "enum-value":
+      catalog.enumValues?.add(`${effect.type}.${effect.value}`);
       break;
     case "data":
       break;
@@ -485,14 +510,18 @@ function isComplete(
 }
 
 /**
- * True when the catalog alone proves the migration ran: it changes no rows,
- * every statement is understood, and every effect is visible.
+ * True when the catalog alone proves the migration ran: every statement is
+ * understood and every effect is visible (unguarded row-changing statements
+ * return false from isSatisfied; defensive orphan-nulling UPDATEs before a
+ * satisfied FK constraint count as proven).
  */
 function isProven(effects: (Effect | null)[], catalog: SchemaCatalog): boolean {
   return (
     effects.length > 0 &&
-    effects.every((effect) => effect !== null && effect.kind !== "data") &&
-    effects.every((effect, at) => isSatisfied(effect!, effects, at, catalog))
+    effects.every(
+      (effect, at) =>
+        effect !== null && isSatisfied(effect, effects, at, catalog),
+    )
   );
 }
 
@@ -568,6 +597,7 @@ export function buildRepairPlan({
     constraints: new Map(live.constraints),
     indexes: new Set(live.indexes),
     types: new Set(live.types),
+    enumValues: new Set(live.enumValues),
   };
 
   // Map every history row to a migration.
@@ -740,6 +770,8 @@ export async function loadCatalog(sql: Sql): Promise<SchemaCatalog> {
     await sql`select indexname as name from pg_indexes where schemaname = 'public'`;
   const types =
     await sql`select t.typname as name from pg_type t join pg_namespace n on n.oid = t.typnamespace where n.nspname = 'public' and t.typtype = 'e'`;
+  const enumValues =
+    await sql`select t.typname as type_name, e.enumlabel as value from pg_enum e join pg_type t on t.oid = e.enumtypid join pg_namespace n on n.oid = t.typnamespace where n.nspname = 'public'`;
   return {
     tables: new Set(tables.map((row) => row.name)),
     columns: new Map(
@@ -755,6 +787,9 @@ export async function loadCatalog(sql: Sql): Promise<SchemaCatalog> {
     ),
     indexes: new Set(indexes.map((row) => row.name)),
     types: new Set(types.map((row) => row.name)),
+    enumValues: new Set(
+      enumValues.map((row) => `${row.type_name}.${row.value}`),
+    ),
   };
 }
 

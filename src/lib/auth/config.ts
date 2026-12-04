@@ -1,10 +1,8 @@
 /**
- * WorkOS readiness predicates — single source of truth shared by src/proxy.ts,
- * the login page, and the session adapter picker so the checks cannot drift.
- * Side-effect free (no authkit import) so server components, the proxy, and
- * the picker can all use them. Cookie password must be at least 32 chars and
- * (for full readiness) the redirect URI set (cubic P2 middleware:18 /
- * login:21 — partial config used to pass).
+ * WorkOS & Showcase readiness predicates — single source of truth shared by
+ * src/proxy.ts, the login page, server actions, and the session adapter picker
+ * so the checks cannot drift. Side-effect free (no authkit import) so server
+ * components, the proxy, and the picker can all use them.
  */
 
 /**
@@ -14,24 +12,22 @@
  */
 export const WORKOS_MIN_COOKIE_PASSWORD_LENGTH = 32;
 
-export function isWorkosConfigured(): boolean {
-  return (
-    process.env.AUTH_FAKE !== "1" &&
-    isWorkosSessionEnvReady() &&
-    !!process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI
-  );
-}
+/** Cookie holding the user's actively selected organization UUID. */
+export const ACTIVE_ORG_COOKIE = "ob_active_org";
 
 /**
  * Presence-only variant for the fake-fallback predicate: only a truly
- * absent WorkOS config falls back to fake outside production. Length is
- * deliberately NOT checked here (cubic pr10 auth-config:36).
+ * absent WorkOS config falls back to fake outside production (or allows
+ * explicit SHOWCASE_MODE=1). Length is deliberately NOT checked here
+ * (cubic pr10 auth-config:36).
  */
-export function isWorkosEnvPresent(): boolean {
+export function isWorkosEnvPresent(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
   return (
-    !!process.env.WORKOS_API_KEY &&
-    !!process.env.WORKOS_CLIENT_ID &&
-    !!process.env.WORKOS_COOKIE_PASSWORD
+    !!env.WORKOS_API_KEY &&
+    !!env.WORKOS_CLIENT_ID &&
+    !!env.WORKOS_COOKIE_PASSWORD
   );
 }
 
@@ -42,10 +38,48 @@ export function isWorkosEnvPresent(): boolean {
  * sessions). Built on isWorkosEnvPresent so the key/client checks can't
  * drift (cubic pr10 r2:2258).
  */
-export function isWorkosSessionEnvReady(): boolean {
-  const cookiePassword = process.env.WORKOS_COOKIE_PASSWORD ?? "";
+export function isWorkosSessionEnvReady(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const cookiePassword = env.WORKOS_COOKIE_PASSWORD ?? "";
   return (
-    isWorkosEnvPresent() &&
+    isWorkosEnvPresent(env) &&
     cookiePassword.length >= WORKOS_MIN_COOKIE_PASSWORD_LENGTH
+  );
+}
+
+/**
+ * Explicit public showcase opt-in (`SHOWCASE_MODE=1`).
+ * Never enabled when WorkOS credentials are present, and never triggered by
+ * `AUTH_FAKE=1` alone in `NODE_ENV=production`.
+ */
+export function isShowcaseModeEnabled(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return env.SHOWCASE_MODE === "1" && !isWorkosEnvPresent(env);
+}
+
+/**
+ * Whether ready-to-click seeded demo login is active:
+ * - non-production `AUTH_FAKE=1`, OR
+ * - explicit `SHOWCASE_MODE=1` (with WorkOS env absent).
+ */
+export function isDemoLoginActive(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return (
+    (env.AUTH_FAKE === "1" && env.NODE_ENV !== "production") ||
+    isShowcaseModeEnabled(env)
+  );
+}
+
+export function isWorkosConfigured(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return (
+    env.AUTH_FAKE !== "1" &&
+    !isShowcaseModeEnabled(env) &&
+    isWorkosSessionEnvReady(env) &&
+    !!env.NEXT_PUBLIC_WORKOS_REDIRECT_URI
   );
 }

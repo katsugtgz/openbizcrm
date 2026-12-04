@@ -12,6 +12,7 @@ import {
 } from "drizzle-orm";
 import { db } from "@/db";
 import {
+  approvalRequests,
   attendances,
   branches,
   departments,
@@ -23,6 +24,8 @@ import {
   positions,
   shifts,
 } from "@/db/schema";
+import { isUuid } from "@/app/api/_lib/guards";
+import { datesOverlap } from "@/lib/leave/service";
 import {
   OrgScopeError,
   assertInternalId,
@@ -35,7 +38,6 @@ import { isValidPhone } from "@/lib/whatsapp/notify";
 import { recordAudit } from "@/lib/repos/audit-repo";
 import { approve, createApproval, currentState, reject } from "@/lib/approval";
 import {
-  saveApprovalRequest,
   getApprovalRequestByRowIdForUpdate,
   saveApprovalRequestTx,
 } from "@/lib/approval/store";
@@ -309,6 +311,7 @@ export async function getEmployee(
   orgId: string,
   id: string,
 ): Promise<Employee | null> {
+  if (!isUuid(id)) return null;
   const [row] = await db
     .select()
     .from(employees)
@@ -359,20 +362,25 @@ async function requireLinkableUser(
 }
 
 /**
- * Map a concurrent link race to a friendly ValidationError: when two
- * pre-checks pass together, the employees_org_user_unique unique index
- * speaks last. Reads through drizzle's cause wrapper, where the
- * constraint name lives (it is absent from the outer error message).
- * Anything else is rethrown unchanged. Exported so the branch mapping
- * is covered by deterministic tests.
+ * Map employee unique-constraint races/duplicates to friendly ValidationErrors:
+ * - employees_org_user_unique -> user already linked to another employee
+ * - employees_org_no_unique -> duplicate employeeNo in the org (H5)
+ * Reads through drizzle's cause wrapper, where the constraint name lives.
  */
-export function throwIfLinkRace(error: unknown): never {
+export function throwIfEmployeeConstraintError(error: unknown): never {
   const { code, constraint } = pgErrorParts(error);
   if (code === "23505" && constraint === "employees_org_user_unique") {
     throw new ValidationError("User sudah tertaut ke karyawan lain.");
   }
+  if (code === "23505" && constraint === "employees_org_no_unique") {
+    throw new ValidationError(
+      "Nomor karyawan sudah dipakai di organisasi ini.",
+    );
+  }
   throw error;
 }
+
+export const throwIfLinkRace = throwIfEmployeeConstraintError;
 
 export async function createEmployee(
   userId: string,
@@ -395,23 +403,23 @@ export async function createEmployee(
         orgId,
         userId: input.linkedUserId ?? null,
         branchId: input.branchId ?? null,
-      departmentId: input.departmentId ?? null,
-      positionId: input.positionId ?? null,
-      employeeNo: input.employeeNo,
-      name: input.name,
-      status: input.status ?? "active",
-      taxStatus: input.taxStatus ?? "TK0",
-      baseSalary: input.baseSalary,
-      hireDate: input.hireDate ?? null,
-      bankName: input.bankName ?? null,
-      bankAccount: input.bankAccount ?? null,
-      phone: cleanPhoneInput(input.phone) ?? null,
-      waNotifyOptIn: input.waNotifyOptIn ?? false,
-    })
+        departmentId: input.departmentId ?? null,
+        positionId: input.positionId ?? null,
+        employeeNo: input.employeeNo,
+        name: input.name,
+        status: input.status ?? "active",
+        taxStatus: input.taxStatus ?? "TK0",
+        baseSalary: input.baseSalary,
+        hireDate: input.hireDate ?? null,
+        bankName: input.bankName ?? null,
+        bankAccount: input.bankAccount ?? null,
+        phone: cleanPhoneInput(input.phone) ?? null,
+        waNotifyOptIn: input.waNotifyOptIn ?? false,
+      })
       .returning();
     row = created;
   } catch (error) {
-    throwIfLinkRace(error);
+    throwIfEmployeeConstraintError(error);
   }
   await recordAudit({
     orgId,
@@ -458,7 +466,7 @@ export async function updateEmployee(
       .returning();
     row = updated;
   } catch (error) {
-    throwIfLinkRace(error);
+    throwIfEmployeeConstraintError(error);
   }
   // Metadata audit member-readable: input mentah bisa memuat gaji pokok,
   // rekening, dan nomor WA — selalu strip field sensitif sebelum dicatat.
@@ -825,15 +833,17 @@ function daysBetween(start: string, end: string): number {
 }
 
 /**
- * Buat leave request + rantai approval level-1, dipersist via approval store.
- * Balance divalidasi di sini, dipotong saat approval final (actLeaveApproval).
+ * Buat leave request + rantai approval level-1 secara atomik dalam satu transaksi:
+ * - Mengunci per (orgId, employeeId) via pg_advisory_xact_lock (M11) untuk
+ *   menolak rentang tanggal yang bertumpang tindih dengan pengajuan non-rejected.
+ * - Balance divalidasi di sini, dipotong saat approval final (actLeaveApproval).
  */
 export async function createLeaveRequest(
   userId: string,
   orgId: string,
   input: {
     employeeId: string;
-    type: "cuti" | "izin" | "sakit" | "wfh";
+    type: "cuti" | "izin" | "sakit" | "wfh" | "wfa";
     startDate: string;
     endDate: string;
     reason?: string | null;
@@ -845,55 +855,99 @@ export async function createLeaveRequest(
   await requireEmployee(orgId, input.employeeId);
   const days = daysBetween(input.startDate, input.endDate);
   const year = Number(input.startDate.slice(0, 4));
-  if (input.type === "cuti" || input.type === "izin") {
-    const balance = await ensureBalance(orgId, input.employeeId, year);
-    const remaining =
-      input.type === "cuti" ? balance.cutiRemaining : balance.izinRemaining;
-    if (days > remaining) {
-      throw new Error(
-        `Sisa ${input.type} tidak cukup (butuh ${days}, sisa ${remaining}).`,
+  if (input.approverId === userId) {
+    throw new ValidationError("Pemohon tidak boleh menjadi approver.");
+  }
+
+  return db.transaction(async (tx) => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext(${`leave:${orgId}:${input.employeeId}`}))`,
+    );
+
+    const existing = await tx
+      .select({
+        startDate: leaveRequests.startDate,
+        endDate: leaveRequests.endDate,
+        state: approvalRequests.state,
+      })
+      .from(leaveRequests)
+      .leftJoin(
+        approvalRequests,
+        and(
+          eq(approvalRequests.id, leaveRequests.approvalId),
+          eq(approvalRequests.organizationId, orgId),
+        ),
+      )
+      .where(
+        and(
+          eq(leaveRequests.orgId, orgId),
+          eq(leaveRequests.employeeId, input.employeeId),
+          lte(leaveRequests.startDate, input.endDate),
+          gte(leaveRequests.endDate, input.startDate),
+        ),
+      );
+    const overlaps = existing.some(
+      (r) =>
+        datesOverlap(r.startDate, r.endDate, input.startDate, input.endDate) &&
+        (!r.state || currentState(r.state).status !== "rejected"),
+    );
+    if (overlaps) {
+      throw new ValidationError(
+        "Tanggal cuti/izin bertumpang tindih dengan pengajuan lain yang masih aktif atau sudah disetujui.",
       );
     }
-  }
-  if (input.approverId === userId) {
-    throw new Error("Pemohon tidak boleh menjadi approver.");
-  }
-  // ID tak-tertebak (bukan Date.now+Math.random): requestId dipakai sebagai
-  // korelasi lintas approval store dan leave_requests.
-  const requestId = `leave-${crypto.randomUUID()}`;
-  const req = createApproval({
-    requestId,
-    requestedBy: userId,
-    chain: [{ approverId: input.approverId }],
+
+    if (input.type === "cuti" || input.type === "izin") {
+      const balance = await ensureBalanceTx(tx, orgId, input.employeeId, year);
+      const remaining =
+        input.type === "cuti" ? balance.cutiRemaining : balance.izinRemaining;
+      if (days > remaining) {
+        throw new Error(
+          `Sisa ${input.type} tidak cukup (butuh ${days}, sisa ${remaining}).`,
+        );
+      }
+    }
+
+    // ID tak-tertebak (bukan Date.now+Math.random): requestId dipakai sebagai
+    // korelasi lintas approval store dan leave_requests.
+    const requestId = `leave-${crypto.randomUUID()}`;
+    const req = createApproval({
+      requestId,
+      requestedBy: userId,
+      chain: [{ approverId: input.approverId }],
+    });
+    const saved = await saveApprovalRequestTx(tx, orgId, req);
+    const [row] = await tx
+      .insert(leaveRequests)
+      .values({
+        orgId,
+        employeeId: input.employeeId,
+        type: input.type,
+        startDate: input.startDate,
+        endDate: input.endDate,
+        reason: input.reason ?? null,
+        attachmentUrl: input.attachmentUrl ?? null,
+        approvalId: saved.id,
+      })
+      .returning();
+    await recordAudit(
+      {
+        orgId,
+        userId,
+        action: "hrm.leave.create",
+        entity: "leave_request",
+        entityId: row.id,
+        metadata: {
+          type: input.type,
+          startDate: input.startDate,
+          endDate: input.endDate,
+          days,
+        },
+      },
+      tx,
+    );
+    return { request: row, approvalRequestId: req.requestId };
   });
-  const saved = await saveApprovalRequest(orgId, req);
-  const [row] = await db
-    .insert(leaveRequests)
-    .values({
-      orgId,
-      employeeId: input.employeeId,
-      type: input.type,
-      startDate: input.startDate,
-      endDate: input.endDate,
-      reason: input.reason ?? null,
-      attachmentUrl: input.attachmentUrl ?? null,
-      approvalId: saved.id,
-    })
-    .returning();
-  await recordAudit({
-    orgId,
-    userId,
-    action: "hrm.leave.create",
-    entity: "leave_request",
-    entityId: row.id,
-    metadata: {
-      type: input.type,
-      startDate: input.startDate,
-      endDate: input.endDate,
-      days,
-    },
-  });
-  return { request: row, approvalRequestId: req.requestId };
 }
 
 /**

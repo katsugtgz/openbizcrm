@@ -38,7 +38,11 @@ sejak sebelum scope ini; tidak ada item WA lain di PR track Phase 1.
 
 ```ts
 import { notifyPayslipReady, notifyAnnouncement } from "@/lib/whatsapp/notify";
-import { sendBlast, listBlastContacts, blastIntervalMs } from "@/lib/whatsapp/blast";
+import {
+  sendBlast,
+  listBlastContacts,
+  blastIntervalMs,
+} from "@/lib/whatsapp/blast";
 
 // Slip gaji siap (story 80) — dipanggil payroll setelah run sukses.
 await notifyPayslipReady(userId, orgId, {
@@ -93,25 +97,25 @@ juga membuka satu socket Baileys per org (`src/lib/whatsapp/baileys.ts`).
 Route Next.js tidak mengimpor kedua file itu, jadi modul `baileys` tidak masuk
 ke bundle aplikasi.
 
-| Variabel | Diperlukan | Isi |
-| --- | --- | --- |
-| `WORKER_USER_ID` | Selalu | UUID user internal. Harus anggota dari setiap org yang diurus, karena mutasi sesi dan outbox dijaga per org. |
-| `WORKER_ORG_ID` atau `WORKER_ORG_IDS` | Selalu | UUID org internal. `WORKER_ORG_IDS` dipisah koma. |
-| `WA_AUTH_DIR` | Transport `baileys` | Folder induk creds. Worker menyimpan satu folder per org di bawahnya. |
-| `WA_TRANSPORT` | Tidak | `baileys` atau `stub`. Kosong berarti otomatis. |
-| `WA_MIN_INTERVAL_MS` | Tidak | Jeda minimal antar-kirim dalam ms. Bawaan 3000. Nilai 0, negatif, atau bukan angka kembali ke bawaan. |
+| Variabel                              | Diperlukan          | Isi                                                                                                          |
+| ------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `WORKER_USER_ID`                      | Selalu              | UUID user internal. Harus anggota dari setiap org yang diurus, karena mutasi sesi dan outbox dijaga per org. |
+| `WORKER_ORG_ID` atau `WORKER_ORG_IDS` | Selalu              | UUID org internal. `WORKER_ORG_IDS` dipisah koma.                                                            |
+| `WA_AUTH_DIR`                         | Transport `baileys` | Folder induk creds. Worker menyimpan satu folder per org di bawahnya.                                        |
+| `WA_TRANSPORT`                        | Tidak               | `baileys` atau `stub`. Kosong berarti otomatis.                                                              |
+| `WA_MIN_INTERVAL_MS`                  | Tidak               | Jeda minimal antar-kirim dalam ms. Bawaan 3000. Nilai 0, negatif, atau bukan angka kembali ke bawaan.        |
 
 ### Memilih transport
 
-| `NODE_ENV` | `WA_TRANSPORT` | `WA_AUTH_DIR` | Hasil |
-| --- | --- | --- | --- |
-| development | kosong | kosong | `stub` |
-| development | kosong | diisi | `baileys` |
-| development | `stub` | apa pun | `stub` |
-| development | `baileys` | apa pun | `baileys` |
-| lainnya atau kosong | `baileys` atau kosong | apa pun | `baileys` |
-| lainnya atau kosong | `stub` | apa pun | worker menolak start |
-| apa pun | nilai lain | apa pun | worker menolak start |
+| `NODE_ENV`          | `WA_TRANSPORT`        | `WA_AUTH_DIR` | Hasil                |
+| ------------------- | --------------------- | ------------- | -------------------- |
+| development         | kosong                | kosong        | `stub`               |
+| development         | kosong                | diisi         | `baileys`            |
+| development         | `stub`                | apa pun       | `stub`               |
+| development         | `baileys`             | apa pun       | `baileys`            |
+| lainnya atau kosong | `baileys` atau kosong | apa pun       | `baileys`            |
+| lainnya atau kosong | `stub`                | apa pun       | worker menolak start |
+| apa pun             | nilai lain            | apa pun       | worker menolak start |
 
 `stub` menandai setiap pesan `sent` tanpa mengirim. Karena itu stub hanya sah
 dengan `NODE_ENV=development`. Bun tidak mengisi `NODE_ENV` untuk `bun run`,
@@ -140,8 +144,10 @@ NODE_ENV=production WA_AUTH_DIR=/var/lib/openbizcrm/wa bun run wa:worker
 4. `creds.json` di `WA_AUTH_DIR/<orgId>` menyimpan sesi. Start berikutnya
    tersambung tanpa QR.
 
-Belum ada halaman atau route untuk menampilkan QR. Saat ini QR dibaca langsung
-dari tabel `whatsapp_sessions`.
+Halaman admin `/whatsapp` (dan `/pengaturan`) menampilkan status sesi,
+payload QR dalam SVG ISO/IEC 18004 scannable (dibangun in-process via paket
+`qrcode`), dan tombol pairing/putuskan sesi melalui endpoint
+`GET/POST /api/whatsapp/session` (wajib role `admin`+).
 
 ### Putus dan sambung ulang
 
@@ -164,12 +170,16 @@ dari tabel `whatsapp_sessions`.
 berjalan selesai, menutup socket tanpa logout, dan menyetel status sesi ke
 `disconnected`. Creds tetap tersimpan.
 
-### Yang belum tercakup
+### Pengujian socket & env produksi
 
-- Tidak ada uji dengan socket WhatsApp sungguhan. Unit test memakai socket
-  palsu.
-- Folder creds di mesin dev harus berada di luar repo atau masuk
-  `.gitignore` sendiri.
+- **Live-socket test (`src/lib/whatsapp/baileys.live.test.ts`):** memakai
+  `WebSocketServer` (`ws`) in-process di `127.0.0.1:0` untuk menguji siklus
+  QR -> connecting -> connected, `drainOutbox`, auto-reply, reconnect backoff,
+  dan `401 loggedOut`. Uji smoke ke jaringan WhatsApp nyata dipagar di
+  `RUN_WA_LIVE_TEST=1`.
+- **Env produksi worker:** set `WORKER_USER_ID` (UUID user admin internal),
+  `WORKER_ORG_IDS` (atau `WORKER_ORG_ID`), dan `WA_AUTH_DIR` (volume persisten
+  di luar repo). `baileys` dan `worker.ts` tidak pernah diimpor ke route Next.js.
 
 ## Followup wiring (di luar scope impl-wa)
 
@@ -183,14 +193,15 @@ berjalan selesai, menutup socket tanpa logout, dan menyetel status sesi ke
   aktif untuk absensi terlambat (`src/lib/attendance/service.ts`), payroll
   final (`src/lib/payroll/service.ts`), dan penalti diterbitkan
   (`src/lib/penalty/service.ts`) melalui `src/lib/whatsapp/hr-notify.ts`.
-- **Wiring pengumuman**: `src/lib/review/service.ts` `createAnnouncement()`
-  dapat memanggil `notifyAnnouncement` memakai `employees.phone` yang
-  sekarang sudah tersedia bila pengumuman WA diaktifkan nanti.
-- **Wiring socket**: SELESAI (issue #22). Worker memanggil
-  `findAutoReply(orgId, teks)` untuk pesan masuk dan mengantrekan balasan
-  lewat `enqueueWhatsappMessage` (lihat "Menjalankan worker"). Route untuk
-  menampilkan QR dan memutuskan sesi dari UI belum ada (`src/app/api/…` di
-  luar kepemilikan scope ini).
-- **Idempotensi notify**: `notify*` mengandalkan pemanggil ("panggil sekali
-  per event"); kunci dedupe kolom `dedupe_key` di outbox adalah followup bila
-  dibutuhkan.
+- **Wiring pengumuman**: SELESAI — `createAnnouncement()` di
+  `src/lib/review/service.ts` mengirim notifikasi best-effort secara
+  chunked (`500` per batch) ke karyawan opt-in melalui `notifyAnnouncement`
+  dengan `dedupePrefix: "ann:" + row.id`, tanpa pernah menggagalkan pembuatan
+  pengumuman saat WA terputus/nonaktif.
+- **Wiring socket & UI session**: SELESAI — `GET/POST /api/whatsapp/session`,
+  komponen `WaSessionPanel`, dan halaman `/whatsapp` menyediakan tampilan QR
+  scannable, status worker, dan aksi `request_qr` / `disconnect`.
+- **Idempotensi notify (`dedupe_key`)**: SELESAI — kolom `whatsapp_outbox.dedupe_key`
+  - indeks unik parsial `(org_id, dedupe_key) WHERE dedupe_key IS NOT NULL`
+    menjamin notifikasi HR (`payslip:*`, `late:*`, `penalty:*`) dan pengumuman
+    (`ann:<id>:<phone>`) idempoten per organisasi.

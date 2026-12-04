@@ -129,6 +129,7 @@ export const attendanceStatusEnum = pgEnum("attendance_status", [
   "absent",
   "leave",
   "wfh",
+  "wfa",
 ]);
 
 export const leaveTypeEnum = pgEnum("leave_type", [
@@ -136,6 +137,7 @@ export const leaveTypeEnum = pgEnum("leave_type", [
   "izin",
   "sakit",
   "wfh",
+  "wfa",
 ]);
 
 export const departments = pgTable(
@@ -204,7 +206,10 @@ export const employees = pgTable(
     // Satu user = satu karyawan per org (NULL bebas ganda di PG) — target
     // link slip gaji (cubic pr10 payslip:73).
     unique("employees_org_user_unique").on(t.orgId, t.userId),
-    check("employees_base_salary_check", sql`base_salary >= 0`),
+    check(
+      "employees_base_salary_check",
+      sql`base_salary >= 0 AND base_salary <= 9007199254740991`,
+    ),
     foreignKey({
       name: "employees_branch_org_fk",
       columns: [t.branchId, t.orgId],
@@ -270,19 +275,354 @@ export const employeePenalties = pgTable(
 );
 
 export type EmployeePenalty = typeof employeePenalties.$inferSelect;
-export type PenaltySeverity =
-  (typeof penaltySeverityEnum.enumValues)[number];
+export type PenaltySeverity = (typeof penaltySeverityEnum.enumValues)[number];
 
-export const shifts = pgTable("shifts", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  orgId: uuid("org_id")
-    .notNull()
-    .references(() => organizations.id, { onDelete: "cascade" }),
-  name: text("name").notNull(),
-  /** "HH:MM" lokal, mis. "09:00". */
-  startTime: text("start_time").notNull(),
-  endTime: text("end_time").notNull(),
-});
+export const shifts = pgTable(
+  "shifts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    /** "HH:MM" lokal, mis. "09:00". */
+    startTime: text("start_time").notNull(),
+    endTime: text("end_time").notNull(),
+  },
+  (t) => [unique("shifts_id_org_key").on(t.id, t.orgId)],
+);
+
+export const employeeShifts = pgTable(
+  "employee_shifts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    employeeId: uuid("employee_id").notNull(),
+    shiftId: uuid("shift_id").notNull(),
+    branchId: uuid("branch_id"),
+    effectiveDate: date("effective_date").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [
+    index("employee_shifts_org_emp_idx").on(
+      t.orgId,
+      t.employeeId,
+      t.effectiveDate,
+    ),
+    foreignKey({
+      name: "employee_shifts_employee_org_fk",
+      columns: [t.employeeId, t.orgId],
+      foreignColumns: [employees.id, employees.orgId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "employee_shifts_shift_org_fk",
+      columns: [t.shiftId, t.orgId],
+      foreignColumns: [shifts.id, shifts.orgId],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "employee_shifts_branch_org_fk",
+      columns: [t.branchId, t.orgId],
+      foreignColumns: [branches.id, branches.orgId],
+    }).onDelete("restrict"),
+  ],
+);
+
+export const fieldVisits = pgTable(
+  "field_visits",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    employeeId: uuid("employee_id").notNull(),
+    clientName: text("client_name").notNull(),
+    locationLabel: text("location_label").notNull(),
+    latitude: text("latitude"),
+    longitude: text("longitude"),
+    visitedAt: timestamp("visited_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    notes: text("notes"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [
+    index("field_visits_org_visited_idx").on(t.orgId, t.visitedAt),
+    foreignKey({
+      name: "field_visits_employee_org_fk",
+      columns: [t.employeeId, t.orgId],
+      foreignColumns: [employees.id, employees.orgId],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const reimbursementKindEnum = pgEnum("reimbursement_kind", [
+  "reimbursement",
+  "kasbon",
+]);
+
+export const reimbursements = pgTable(
+  "reimbursements",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    employeeId: uuid("employee_id").notNull(),
+    kind: reimbursementKindEnum("kind").notNull().default("reimbursement"),
+    title: text("title").notNull(),
+    amount: bigint("amount", { mode: "number" }).notNull(),
+    expenseDate: date("expense_date").notNull(),
+    notes: text("notes"),
+    approvalId: uuid("approval_id").references(
+      (): AnyPgColumn => approvalRequests.id,
+      { onDelete: "set null" },
+    ),
+    paidAt: timestamp("paid_at", { withTimezone: true }),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [
+    index("reimbursements_org_created_idx").on(t.orgId, t.createdAt),
+    check(
+      "reimbursements_amount_check",
+      sql`amount > 0 AND amount <= 9007199254740991`,
+    ),
+    foreignKey({
+      name: "reimbursements_employee_org_fk",
+      columns: [t.employeeId, t.orgId],
+      foreignColumns: [employees.id, employees.orgId],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const canteenMenus = pgTable(
+  "canteen_menus",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    price: bigint("price", { mode: "number" }).notNull(),
+    isAvailable: boolean("is_available").notNull().default(true),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [
+    unique("canteen_menus_id_org_key").on(t.id, t.orgId),
+    index("canteen_menus_org_idx").on(t.orgId),
+    check(
+      "canteen_menus_price_check",
+      sql`price >= 0 AND price <= 9007199254740991`,
+    ),
+  ],
+);
+
+export const canteenClaims = pgTable(
+  "canteen_claims",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    employeeId: uuid("employee_id").notNull(),
+    menuId: uuid("menu_id"),
+    itemName: text("item_name").notNull(),
+    amount: bigint("amount", { mode: "number" }).notNull(),
+    claimDate: date("claim_date").notNull(),
+    approvalId: uuid("approval_id").references(
+      (): AnyPgColumn => approvalRequests.id,
+      { onDelete: "set null" },
+    ),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [
+    index("canteen_claims_org_date_idx").on(t.orgId, t.claimDate),
+    check(
+      "canteen_claims_amount_check",
+      sql`amount >= 0 AND amount <= 9007199254740991`,
+    ),
+    foreignKey({
+      name: "canteen_claims_employee_org_fk",
+      columns: [t.employeeId, t.orgId],
+      foreignColumns: [employees.id, employees.orgId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "canteen_claims_menu_org_fk",
+      columns: [t.menuId, t.orgId],
+      foreignColumns: [canteenMenus.id, canteenMenus.orgId],
+    }).onDelete("set null"),
+  ],
+);
+
+export const jobPostingStatusEnum = pgEnum("job_posting_status", [
+  "open",
+  "closed",
+]);
+
+export const candidateStageEnum = pgEnum("candidate_stage", [
+  "applied",
+  "screening",
+  "interview",
+  "offer",
+  "hired",
+  "rejected",
+]);
+
+export const jobPostings = pgTable(
+  "job_postings",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    departmentId: uuid("department_id"),
+    branchId: uuid("branch_id"),
+    status: jobPostingStatusEnum("status").notNull().default("open"),
+    description: text("description"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [
+    unique("job_postings_id_org_key").on(t.id, t.orgId),
+    index("job_postings_org_status_idx").on(t.orgId, t.status),
+    foreignKey({
+      name: "job_postings_department_org_fk",
+      columns: [t.departmentId, t.orgId],
+      foreignColumns: [departments.id, departments.orgId],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "job_postings_branch_org_fk",
+      columns: [t.branchId, t.orgId],
+      foreignColumns: [branches.id, branches.orgId],
+    }).onDelete("restrict"),
+  ],
+);
+
+export const jobCandidates = pgTable(
+  "job_candidates",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    jobId: uuid("job_id").notNull(),
+    name: text("name").notNull(),
+    email: text("email").notNull(),
+    phone: text("phone"),
+    stage: candidateStageEnum("stage").notNull().default("applied"),
+    interviewAt: timestamp("interview_at", { withTimezone: true }),
+    notes: text("notes"),
+    employeeId: uuid("employee_id"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [
+    index("job_candidates_org_job_idx").on(t.orgId, t.jobId, t.stage),
+    foreignKey({
+      name: "job_candidates_job_org_fk",
+      columns: [t.jobId, t.orgId],
+      foreignColumns: [jobPostings.id, jobPostings.orgId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "job_candidates_employee_org_fk",
+      columns: [t.employeeId, t.orgId],
+      foreignColumns: [employees.id, employees.orgId],
+    }).onDelete("set null"),
+  ],
+);
+
+export const savingKindEnum = pgEnum("saving_kind", ["deposit", "withdrawal"]);
+
+export const loanStatusEnum = pgEnum("loan_status", [
+  "pending",
+  "active",
+  "paid",
+  "rejected",
+]);
+
+export const employeeSavings = pgTable(
+  "employee_savings",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    employeeId: uuid("employee_id").notNull(),
+    kind: savingKindEnum("kind").notNull(),
+    amount: bigint("amount", { mode: "number" }).notNull(),
+    note: text("note"),
+    recordedAt: timestamp("recorded_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [
+    index("employee_savings_org_emp_idx").on(
+      t.orgId,
+      t.employeeId,
+      t.recordedAt,
+    ),
+    check(
+      "employee_savings_amount_check",
+      sql`amount > 0 AND amount <= 9007199254740991`,
+    ),
+    foreignKey({
+      name: "employee_savings_employee_org_fk",
+      columns: [t.employeeId, t.orgId],
+      foreignColumns: [employees.id, employees.orgId],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const employeeLoans = pgTable(
+  "employee_loans",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    employeeId: uuid("employee_id").notNull(),
+    principalAmount: bigint("principal_amount", { mode: "number" }).notNull(),
+    installmentsTotal: integer("installments_total").notNull(),
+    installmentsPaid: integer("installments_paid").notNull().default(0),
+    monthlyInstallment: bigint("monthly_installment", {
+      mode: "number",
+    }).notNull(),
+    purpose: text("purpose"),
+    approvalId: uuid("approval_id").references(
+      (): AnyPgColumn => approvalRequests.id,
+      { onDelete: "set null" },
+    ),
+    status: loanStatusEnum("status").notNull().default("pending"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [
+    index("employee_loans_org_emp_idx").on(t.orgId, t.employeeId, t.status),
+    check(
+      "employee_loans_amounts_check",
+      sql`principal_amount > 0 AND principal_amount <= 9007199254740991 AND monthly_installment > 0 AND monthly_installment <= 9007199254740991`,
+    ),
+    check(
+      "employee_loans_installments_check",
+      sql`installments_total >= 1 AND installments_total <= 120 AND installments_paid >= 0 AND installments_paid <= installments_total`,
+    ),
+    foreignKey({
+      name: "employee_loans_employee_org_fk",
+      columns: [t.employeeId, t.orgId],
+      foreignColumns: [employees.id, employees.orgId],
+    }).onDelete("cascade"),
+  ],
+);
+
+export type EmployeeShift = typeof employeeShifts.$inferSelect;
+export type FieldVisit = typeof fieldVisits.$inferSelect;
+export type Reimbursement = typeof reimbursements.$inferSelect;
+export type CanteenMenu = typeof canteenMenus.$inferSelect;
+export type CanteenClaim = typeof canteenClaims.$inferSelect;
+export type JobPosting = typeof jobPostings.$inferSelect;
+export type JobCandidate = typeof jobCandidates.$inferSelect;
+export type EmployeeSaving = typeof employeeSavings.$inferSelect;
+export type EmployeeLoan = typeof employeeLoans.$inferSelect;
 
 export const officeWifi = pgTable(
   "office_wifi",
@@ -348,8 +688,9 @@ export const leaveRequests = pgTable(
     reason: text("reason"),
     attachmentUrl: text("attachment_url"),
     /** approval_requests.id — rantai persetujuan (approval store). */
-    // ponytail: FK tanpa .references — integritas dijaga repo layer.
-    approvalId: uuid("approval_id"),
+    approvalId: uuid("approval_id").references(() => approvalRequests.id, {
+      onDelete: "set null",
+    }),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (t) => [
@@ -1503,12 +1844,19 @@ export const whatsappOutbox = pgTable(
     attempts: integer("attempts").notNull().default(0),
     lastError: text("last_error"),
     sentAt: timestamp("sent_at"),
-    // Lease klaim worker (cubic pr10 wa-service:340): reclaim hanya boleh
-    // mengambil baris sending yang lease-nya kedaluwarsa.
+    /** Lease klaim worker (cubic pr10 wa-service:340): reclaim hanya boleh
+     * mengambil baris sending yang lease-nya kedaluwarsa. */
     claimedAt: timestamp("claimed_at"),
+    /** Kunci idempotensi opsional per org (hanya unik bila NOT NULL). */
+    dedupeKey: text("dedupe_key"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
-  (t) => [index("whatsapp_outbox_org_status_idx").on(t.orgId, t.status)],
+  (t) => [
+    index("whatsapp_outbox_org_status_idx").on(t.orgId, t.status),
+    uniqueIndex("whatsapp_outbox_org_dedupe_unique")
+      .on(t.orgId, t.dedupeKey)
+      .where(sql`dedupe_key IS NOT NULL`),
+  ],
 );
 
 /** Jenis pencocokan aturan auto-reply (src/lib/whatsapp/match.ts). */
@@ -1595,11 +1943,38 @@ export const aiMessages = pgTable(
   ],
 );
 
+export const aiMeetingRecaps = pgTable(
+  "ai_meeting_recaps",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    title: text("title").notNull(),
+    transcript: text("transcript").notNull(),
+    summary: text("summary").notNull(),
+    actionItems: jsonb("action_items").$type<string[]>().notNull().default([]),
+    audioDurationSec: integer("audio_duration_sec"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [
+    index("ai_meeting_recaps_org_created_idx").on(t.orgId, t.createdAt),
+    check(
+      "ai_meeting_recaps_duration_check",
+      sql`audio_duration_sec IS NULL OR audio_duration_sec >= 0`,
+    ),
+  ],
+);
+
 export type WhatsappSession = typeof whatsappSessions.$inferSelect;
 export type WhatsappOutboxRow = typeof whatsappOutbox.$inferSelect;
 export type WhatsappAutoReplyRule = typeof whatsappAutoReplyRules.$inferSelect;
 export type AiConversation = typeof aiConversations.$inferSelect;
 export type AiMessage = typeof aiMessages.$inferSelect;
+export type AiMeetingRecap = typeof aiMeetingRecaps.$inferSelect;
 
 // ---------------- Team Chat + Drive (track: chat/drive) ----------------
 
@@ -2014,6 +2389,8 @@ export const reviewAssignments = pgTable(
     // lintas-org tanpa andal cek aplikasi.
     relation: reviewRelationEnum("relation").notNull().default("peer"),
     status: reviewAssignmentStatusEnum("status").notNull().default("pending"),
+    /** Token acak untuk tautan publik (?a=...) agar assignment.id internal tidak terekspos. */
+    publicToken: uuid("public_token").defaultRandom().notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (t) => [
@@ -2029,17 +2406,18 @@ export const reviewAssignments = pgTable(
       name: "review_assignments_reviewer_member_fk",
       columns: [t.orgId, t.reviewerUserId],
       foreignColumns: [orgMemberships.orgId, orgMemberships.userId],
-    }).onDelete("cascade"),
+    }).onDelete("restrict"),
     foreignKey({
       name: "review_assignments_reviewee_member_fk",
       columns: [t.orgId, t.revieweeUserId],
       foreignColumns: [orgMemberships.orgId, orgMemberships.userId],
-    }).onDelete("cascade"),
+    }).onDelete("restrict"),
     unique("review_assignments_triple_unique").on(
       t.periodId,
       t.reviewerUserId,
       t.revieweeUserId,
     ),
+    unique("review_assignments_public_token_unique").on(t.publicToken),
     // Target FK komposit (id, org_id) — dirujuk review_responses.
     unique("review_assignments_id_org_key").on(t.id, t.orgId),
     index("review_assignments_org_period_idx").on(t.orgId, t.periodId),

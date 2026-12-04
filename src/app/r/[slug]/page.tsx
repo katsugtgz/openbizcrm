@@ -8,8 +8,8 @@ export const metadata = { title: "Penilaian" };
 export const instant = false;
 
 /**
- * Halaman publik penilaian lewat slug form aktif + token assignment
- * (?a=<assignmentId>). Tanpa login; field dirender sesuai definisi form.
+ * Halaman publik penilaian lewat slug form aktif + publicToken assignment
+ * (?a=<publicToken>). Tanpa login; field dirender sesuai definisi form.
  */
 export default async function PublicReviewPage({
   params,
@@ -19,11 +19,11 @@ export default async function PublicReviewPage({
   searchParams: Promise<{ a?: string }>;
 }) {
   const { slug } = await params;
-  const { a: assignmentId } = await searchParams;
+  const { a: publicToken } = await searchParams;
   // Tanpa token tak ada DB yang disentuh — jangan bakar budget throttle
   // (cubic pr10 r2: tokenless flood bisa menghabiskan backstop global dan
   // memblokir penilai sah). Throttle hanya untuk request ber-token.
-  if (!assignmentId) {
+  if (!publicToken) {
     return (
       <main className="mx-auto max-w-xl space-y-6 px-4 py-10">
         <p className="text-sm text-muted-foreground">
@@ -64,16 +64,10 @@ export default async function PublicReviewPage({
       </main>
     );
   }
-  // Judul/deskripsi/field hanya dibuka dengan token penilai yang valid
+  // Judul/deskripsi/field hanya dibuka dengan publicToken penilai yang valid
   // untuk form ini — slug polos tanpa token tidak boleh membocorkan
-  // form aktif lintas-org (bughunt app:3).
-  // assignmentId di sini string (early return di atas), form aktif
-  // (cek generik di atas) — tanpa cabang mati (cubic pr10 r4).
-  const tokenOk = await verifyAssignmentToken(
-    assignmentId,
-    form.id,
-    form.orgId,
-  );
+  // form aktif lintas-org (bughunt app:3 / M3).
+  const tokenOk = await verifyAssignmentToken(publicToken, form.id, form.orgId);
   if (!tokenOk) {
     return (
       <main className="mx-auto max-w-xl space-y-6 px-4 py-10">
@@ -95,11 +89,7 @@ export default async function PublicReviewPage({
           </p>
         )}
       </div>
-      <PublicSubmit
-        slug={slug}
-        assignmentId={assignmentId}
-        fields={form.fields}
-      />
+      <PublicSubmit slug={slug} token={publicToken} fields={form.fields} />
     </main>
   );
 }

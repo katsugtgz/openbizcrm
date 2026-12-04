@@ -250,36 +250,60 @@ describe("review 360 integration", () => {
     ).rejects.toThrow(OrgScopeError);
   });
 
-  itDb("submit publik via slug + assignment token", async () => {
-    // Assignment kedua untuk peer2 (peer lain) belum dikirim; pakai token.
-    const extra = await svc.assignReviewers(owner.id, orgA.id, periodId, [
-      { revieweeUserId: peer2.id, reviewerUserId: peer1.id, relation: "peer" },
-    ]);
-    expect(extra).toHaveLength(1);
-    const token = extra[0].id;
+  itDb(
+    "submit publik via slug + assignment publicToken (raw id ditolak)",
+    async () => {
+      const { verifyAssignmentToken } = await import("@/app/r/[slug]/guard");
+      // Assignment kedua untuk peer2 (peer lain) belum dikirim; pakai publicToken.
+      const extra = await svc.assignReviewers(owner.id, orgA.id, periodId, [
+        {
+          revieweeUserId: peer2.id,
+          reviewerUserId: peer1.id,
+          relation: "peer",
+        },
+      ]);
+      expect(extra).toHaveLength(1);
+      const token = extra[0].publicToken;
+      expect(token).not.toBe(extra[0].id);
 
-    // Jawaban invalid ditolak.
-    await expect(
-      svc.submitPublicResponse(slug, token, { skor: 9, komentar: "x" }),
-    ).rejects.toThrow();
+      // Guard: publicToken valid, raw assignment.id ditolak (M3).
+      expect(await verifyAssignmentToken(token, formId, orgA.id)).toBe(true);
+      expect(await verifyAssignmentToken(extra[0].id, formId, orgA.id)).toBe(
+        false,
+      );
 
-    const resp = await svc.submitPublicResponse(slug, token, {
-      skor: 5,
-      komentar: "Publik anonim",
-    });
-    expect(resp.submittedByUserId).toBeNull();
-    // Double submit via tautan sama ditolak.
-    await expect(
-      svc.submitPublicResponse(slug, token, { skor: 4, komentar: "ulang" }),
-    ).rejects.toThrow("sudah pernah dikirim");
-    // Slug asing ditolak.
-    await expect(
-      svc.submitPublicResponse("slug-tak-ada", token, {
-        skor: 4,
-        komentar: "x",
-      }),
-    ).rejects.toThrow(NotFoundError);
-  });
+      // Raw assignment.id tidak boleh bisa dipakai untuk submit publik.
+      await expect(
+        svc.submitPublicResponse(slug, extra[0].id, {
+          skor: 5,
+          komentar: "enumerasi id",
+        }),
+      ).rejects.toThrow(NotFoundError);
+
+      // Jawaban invalid ditolak.
+      await expect(
+        svc.submitPublicResponse(slug, token, { skor: 9, komentar: "x" }),
+      ).rejects.toThrow();
+
+      const resp = await svc.submitPublicResponse(slug, token, {
+        skor: 5,
+        komentar: "Publik anonim",
+      });
+      expect(resp.answers).toEqual({ skor: 5, komentar: "Publik anonim" });
+      expect(resp.submittedByUserId).toBeNull();
+      // Double submit via tautan sama ditolak.
+      await expect(
+        svc.submitPublicResponse(slug, token, { skor: 4, komentar: "ulang" }),
+      ).rejects.toThrow("sudah pernah dikirim");
+      // Slug asing ditolak.
+      await expect(
+        svc.submitPublicResponse("slug-tak-ada", token, {
+          skor: 4,
+          komentar: "x",
+        }),
+      ).rejects.toThrow(NotFoundError);
+    },
+  );
 
   itDb(
     "publik: tautan form A tidak bisa isi assignment periode form B",
@@ -310,7 +334,7 @@ describe("review 360 integration", () => {
 
       // Slug form A (periodId pertama) + assignment milik periode form B.
       await expect(
-        svc.submitPublicResponse(slug, assignmentB[0].id, {
+        svc.submitPublicResponse(slug, assignmentB[0].publicToken, {
           skor: 5,
           komentar: "salah form",
         }),

@@ -7,8 +7,10 @@
  * samar (maskPhone) semuanya diwarisi dari ./service.ts tanpa duplikasi.
  *
  * WIRING: tiga notifikasi HR (slip gaji, presensi terlambat, penalti)
- * dipanggil lewat ./hr-notify.ts setelah commit sukses. Pengumuman belum
- * di-wire — lihat docs/whatsapp-rollout.md.
+ * dipanggil lewat ./hr-notify.ts setelah commit sukses, dan pengumuman
+ * dipanggil best-effort secara chunked (`ANNOUNCE_MAX_RECIPIENTS = 500`,
+ * dedupePrefix `ann:<id>`) dari `createAnnouncement` di
+ * `src/lib/review/service.ts` — lihat docs/whatsapp-rollout.md.
  */
 import type { PenaltySeverity, WhatsappOutboxRow } from "@/db/schema";
 import { recordAudit } from "@/lib/repos/audit-repo";
@@ -110,6 +112,7 @@ export async function notifyPayslipReady(
     employeeName: string;
     periodLabel: string;
     companyName?: string;
+    dedupeKey?: string;
   },
 ): Promise<WhatsappOutboxRow> {
   if (!isValidPhone(input.phone)) {
@@ -121,6 +124,7 @@ export async function notifyPayslipReady(
   return enqueueWhatsappMessage(userId, orgId, {
     phone: normalizePhone(input.phone),
     message: buildPayslipReadyMessage(input),
+    ...(input.dedupeKey ? { dedupeKey: input.dedupeKey } : {}),
   });
 }
 
@@ -137,6 +141,7 @@ export async function notifyLateAttendance(
     /** "YYYY-MM-DD" */
     date: string;
     companyName?: string;
+    dedupeKey?: string;
   },
 ): Promise<WhatsappOutboxRow> {
   if (!isValidPhone(input.phone)) {
@@ -148,6 +153,7 @@ export async function notifyLateAttendance(
   return enqueueWhatsappMessage(userId, orgId, {
     phone: normalizePhone(input.phone),
     message: buildLateAttendanceMessage(input),
+    ...(input.dedupeKey ? { dedupeKey: input.dedupeKey } : {}),
   });
 }
 
@@ -165,6 +171,7 @@ export async function notifyPenaltyIssued(
     points: number;
     reason: string;
     companyName?: string;
+    dedupeKey?: string;
   },
 ): Promise<WhatsappOutboxRow> {
   if (!isValidPhone(input.phone)) {
@@ -176,6 +183,7 @@ export async function notifyPenaltyIssued(
   return enqueueWhatsappMessage(userId, orgId, {
     phone: normalizePhone(input.phone),
     message: buildPenaltyIssuedMessage(input),
+    ...(input.dedupeKey ? { dedupeKey: input.dedupeKey } : {}),
   });
 }
 
@@ -194,7 +202,13 @@ export interface AnnounceResult {
 export async function notifyAnnouncement(
   userId: string,
   orgId: string,
-  input: { phones: string[]; title: string; body: string; companyName?: string },
+  input: {
+    phones: string[];
+    title: string;
+    body: string;
+    companyName?: string;
+    dedupePrefix?: string;
+  },
 ): Promise<AnnounceResult> {
   if (!input.title.trim() || !input.body.trim()) {
     throw new Error("Judul dan isi pengumuman wajib diisi.");
@@ -217,11 +231,21 @@ export async function notifyAnnouncement(
   if (valid.length === 0) {
     throw new Error("Tidak ada nomor tujuan yang valid.");
   }
+  const dedupePrefix = input.dedupePrefix?.trim();
   // FIFO: urutan antre = urutan daftar (worker menguras asc createdAt).
   const enqueued: WhatsappOutboxRow[] = [];
   for (const phone of valid) {
+    const dedupeKey = dedupePrefix
+      ? `${dedupePrefix}:${phone}`.slice(0, 128)
+      : undefined;
     // react-doctor-disable-next-line react-doctor/async-await-in-loop -- FIFO: urutan antre = urutan daftar
-    enqueued.push(await enqueueWhatsappMessage(userId, orgId, { phone, message }));
+    enqueued.push(
+      await enqueueWhatsappMessage(userId, orgId, {
+        phone,
+        message,
+        ...(dedupeKey ? { dedupeKey } : {}),
+      }),
+    );
   }
   await recordAudit({
     orgId,

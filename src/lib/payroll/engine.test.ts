@@ -209,4 +209,29 @@ describe("computePayslip: known-answer utuh", () => {
     expect(() => computePayslip({ ...input, baseSalary: -1 })).toThrow();
     expect(() => computePayslip({ ...input, baseSalary: 1000.5 })).toThrow();
   });
+
+  it("potongan cicilan pinjaman (loanDeduction) opsional, default 0, dan dibatasi agar net >= 0", () => {
+    expect(slip.loanDeduction).toBe(0);
+
+    const withLoan = computePayslip({ ...input, loanDeduction: 1_000_000 });
+    expect(withLoan.loanDeduction).toBe(1_000_000);
+    expect(withLoan.deductions).toBe(slip.deductions + 1_000_000);
+    expect(withLoan.net).toBe(slip.net - 1_000_000);
+    expect(withLoan.gross - withLoan.deductions).toBe(withLoan.net);
+
+    // Bila gaji bersih 0 (izin penuh), potongan pinjaman dipangkas ke 0 agar net tidak negatif.
+    const fullUnpaid = computePayslip({
+      ...input,
+      unpaidLeaveDays: DEFAULT_WORKING_DAYS,
+      weekdayOvertimeHours: 0,
+      includeThr: false,
+      loanDeduction: 500_000,
+    });
+    expect(fullUnpaid.gross).toBe(0);
+    expect(fullUnpaid.loanDeduction).toBe(0);
+    expect(fullUnpaid.net).toBe(0);
+
+    expect(() => computePayslip({ ...input, loanDeduction: -100 })).toThrow();
+    expect(() => computePayslip({ ...input, loanDeduction: 12.5 })).toThrow();
+  });
 });

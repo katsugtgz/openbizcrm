@@ -23,8 +23,11 @@ export interface TerBracket {
   ratesBps: Record<TerStatus, number>;
 }
 
-// Pasal 16 PMK 168/2023 — TER bulanan. Bruto = gaji pokok + tunjangan tetap
-// dikurangi iuran pensiun/jaminan hari tua/JP yang dibayar pegawai sendiri.
+// Pasal 15–16 PMK 168/2023 — TER bulanan (PP 58/2023): tarif efektif
+// diterapkan langsung atas penghasilan bruto bulanan (gaji pokok,
+// tunjangan, lembur, dsb.) TANPA pengurangan biaya jabatan maupun iuran
+// pensiun/JHT/JP yang dibayar pegawai (pengurang tersebut baru dihitung
+// pada rekonsiliasi PPh 21 tahunan Pasal 17 masa pajak Desember).
 export const TER_BULANAN: TerBracket[] = [
   {
     maxBruto: 53_900_000,

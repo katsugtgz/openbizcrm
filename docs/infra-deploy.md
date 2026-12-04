@@ -36,17 +36,76 @@ Checklist setup Neon prod:
 
 ## 2. Split deploy: Pages prod, Vercel demo saja (story 86)
 
-| Aspek              | Cloudflare Pages                               | Vercel Hobby                                                                                                                |
-| ------------------ | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Peran              | **Prod** — satu-satunya target deploy produksi | **Demo saja** — link coba/pratinjau non-komersial                                                                           |
-| Boleh revenue use? | Ya                                             | **Tidak — ToS paket Hobby hanya untuk penggunaan personal non-komersial; pemakaian komersial/revenue wajib paket berbayar** |
-| Database           | Neon Singapore (`DB_DRIVER=neon`)              | Bebas (jangan colok DB prod)                                                                                                |
-| `AUTH_FAKE`        | **Jangan pernah `1` di prod**                  | Boleh `1` untuk demo tanpa WorkOS                                                                                           |
+| Aspek              | Cloudflare Pages                               | Netlify Showcase                                                                  | Vercel Hobby                                                                                                                |
+| ------------------ | ---------------------------------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Peran              | **Prod** — satu-satunya target deploy produksi | **Showcase / Demo** — live preview interaktif dengan login multi-peran            | **Demo saja** — link coba/pratinjau non-komersial                                                                           |
+| Boleh revenue use? | Ya                                             | Sesuai paket Netlify (target ini untuk showcase)                                  | **Tidak — ToS paket Hobby hanya untuk penggunaan personal non-komersial; pemakaian komersial/revenue wajib paket berbayar** |
+| Database           | Neon Singapore (`DB_DRIVER=neon`)              | Neon Singapore (`DB_DRIVER=neon`)                                                 | Bebas (jangan colok DB prod)                                                                                                |
+| `AUTH_FAKE`        | **Jangan pernah `1` di prod**                  | Tetap `0` / tidak diset (`AUTH_FAKE=1` selalu ditolak di `NODE_ENV=production`)   | Boleh `1` hanya untuk non-prod preview                                                                                      |
+| `SHOWCASE_MODE`    | **Jangan pernah `1` di prod**                  | `1` (opsional, hanya aktif bila kredensial WorkOS kosong; terikat allowlist seed) | Opsional `1` untuk demo tanpa WorkOS                                                                                        |
 
 Larangan: tidak ada deploy "sementara" prod ke Vercel Hobby — selain
 melanggar ToS, ia mengikat dependensi deploy ke platform yang salah.
 Bila butuh URL prod kedua, tambah target prod yang ToS-nya mengizinkan
 (revenue use), bukan Vercel Hobby.
+
+## 2A. Netlify Showcase Setup (`netlify.toml`, Next 16.4.6)
+
+Konfigurasi Netlify berada di `netlify.toml` pada root repositori:
+
+```toml
+[build]
+  command = "npx next build"
+  publish = ".next"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+[[plugins]]
+  package = "@netlify/plugin-nextjs"
+```
+
+Catatan runtime dan Next.js `16.4.6`:
+
+- **Build & Runtime Node 22:** `npx next build` selalu berjalan di atas Node 22
+  (bukan runtime Bun) dan tidak bergantung pada ketersediaan binary `bun` di
+  build image Netlify.
+- **Cache Components & Proxy:** `next.config.ts` mengaktifkan
+  `cacheComponents: true` dan `partialPrefetching: true`, sementara
+  `src/proxy.ts` menggantikan `middleware.ts` untuk AuthKit guard (graceful
+  no-op saat WorkOS belum dikonfigurasi). Halaman `/login` mengevaluasi
+  `isDemoLoginActive()` di dalam `<Suspense>` saat request agar nilai
+  `SHOWCASE_MODE=1` di runtime Netlify tidak membeku saat build.
+- **Autentikasi Showcase:** `AUTH_FAKE=1` tetap fail-closed di
+  `NODE_ENV=production`. Untuk showcase publik tanpa WorkOS, set
+  `SHOWCASE_MODE=1` secara eksplisit. Mode showcase otomatis nonaktif bila
+  kredensial WorkOS hadir, dan selalu terikat allowlist `FAKE_USERS`
+  (`seed-owner-1`, `seed-admin-1`, `seed-member-1`).
+
+### Environment Variables Netlify Showcase
+
+| Variabel              | Wajib / Opsional | Keterangan                                                                                             |
+| --------------------- | ---------------- | ------------------------------------------------------------------------------------------------------ |
+| `DATABASE_URL`        | **Wajib**        | Connection string Neon Singapore (`ap-southeast-1`)                                                    |
+| `DB_DRIVER`           | **Wajib**        | Set `neon` untuk driver serverless Neon                                                                |
+| `SHOWCASE_MODE`       | **Wajib (demo)** | Set `1` untuk mengaktifkan kartu login siap-klik di `/login` tanpa WorkOS                              |
+| `NEXT_PUBLIC_APP_URL` | Disarankan       | URL publik site Netlify (dipakai redirect/CSRF origin)                                                 |
+| `ALLOW_SEED`          | Sementara        | Set `1` **hanya** saat menjalankan `bun run db:seed` awal terhadap DB showcase, lalu hapus             |
+| `AI_GATEWAY_URL`      | Opsional         | Gateway AI kompatibel OpenAI (HTTPS). Kosong → `/asisten` & API AI menampilkan panduan setup (`503`)   |
+| `JITSI_DOMAIN`        | Opsional         | Host server Jitsi Meet. Kosong → obrolan video menampilkan status konfigurasi tanpa request gagal      |
+| `WA_WORKER_URL`       | Opsional         | Worker Baileys terpisah (tidak jalan di serverless Netlify). Kosong → panel WA tampilkan status worker |
+| `ABLY_API_KEY`        | Opsional         | Realtime chat Ably. Kosong → no-op aman, pesan tetap tersimpan di Postgres                             |
+| `R2_*`                | Opsional         | Cloudflare R2 untuk modul Cloud Drive                                                                  |
+
+### Graceful Degradation Saat Layanan Eksternal Kosong
+
+- **Tanpa `JITSI_DOMAIN`:** Tombol Video Meeting di `/obrolan` menampilkan panel
+  informasi konfigurasi tanpa me-mount `<iframe>` atau mengirim request jaringan.
+- **Tanpa `AI_GATEWAY_URL`:** Endpoint `/api/ai/*` mengembalikan `503` terstruktur
+  dan UI `/asisten` menampilkan panduan konfigurasi yang jelas.
+- **Tanpa `WA_WORKER_URL` / `WA_AUTH_DIR`:** Pengumuman dan HR notify tetap
+  berhasil commit ke database; halaman `/pengaturan` dan `/whatsapp`
+  menampilkan kesiapan worker secara jujur.
 
 ## 3. Escape hatch Ably → realtime self-host (story 87)
 

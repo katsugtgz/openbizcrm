@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
  * Auth boundary pin: session WorkOS IDs must resolve to internal UUIDs.
@@ -464,6 +464,61 @@ describe("resolveSessionIds integration (seeded DB)", () => {
           WORKOS_COOKIE_PASSWORD: prevPwd,
         });
       }
+    },
+  );
+});
+
+describe("resolveSessionIds ob_active_org cookie (seeded DB)", () => {
+  const itDb = process.env.RUN_DB_TESTS === "1" ? it : it.skip;
+
+  afterEach(() => {
+    vi.doUnmock("next/headers");
+    vi.resetModules();
+  });
+
+  itDb(
+    "honors valid ob_active_org cookie when user is a member and ignores non-member org cookie",
+    async () => {
+      const { db } = await import("@/db");
+      const { organizations } = await import("@/db/schema");
+      const { eq } = await import("drizzle-orm");
+      const [org1] = await db
+        .select()
+        .from(organizations)
+        .where(eq(organizations.slug, "contoh-sejahtera"))
+        .limit(1);
+      const [org2] = await db
+        .select()
+        .from(organizations)
+        .where(eq(organizations.slug, "nusantara-digital"))
+        .limit(1);
+      expect(org1).toBeDefined();
+      expect(org2).toBeDefined();
+
+      vi.doMock("next/headers", () => ({
+        cookies: async () => ({
+          get: (name: string) =>
+            name === "ob_active_org" ? { value: org2.id } : undefined,
+        }),
+      }));
+      vi.resetModules();
+      const { resolveSessionIds } = await import("./ids");
+
+      // Owner is a member of org2 -> resolves to org2.id
+      const ownerResolved = await resolveSessionIds({
+        id: "seed-owner-1",
+        email: "owner@contoh.co.id",
+        sessionId: "fake-session",
+      });
+      expect(ownerResolved?.orgId).toBe(org2.id);
+
+      // Member is NOT a member of org2 -> ignores forged/stale cookie and falls back to org1.id
+      const memberResolved = await resolveSessionIds({
+        id: "seed-member-1",
+        email: "member@contoh.co.id",
+        sessionId: "fake-session",
+      });
+      expect(memberResolved?.orgId).toBe(org1.id);
     },
   );
 });

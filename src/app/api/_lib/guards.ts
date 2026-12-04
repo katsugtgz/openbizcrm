@@ -16,6 +16,8 @@
  */
 import { NotFoundError, OrgScopeError } from "@/lib/org-scope";
 import { PayrollError } from "@/lib/payroll/service";
+import { ValidationError } from "@/lib/safe-redirect-error";
+import { InvalidWhatsappTransitionError } from "@/lib/whatsapp/session-state";
 
 /** Canonical UUID shape as accepted by PG uuid columns (any hex version). */
 const UUID_RE =
@@ -33,6 +35,7 @@ interface Bucket {
 }
 
 const buckets = new Map<string, Bucket>();
+const MAX_RATE_LIMIT_BUCKETS = 10_000;
 
 function purgeExpiredBuckets(now: number): void {
   for (const [key, bucket] of buckets) {
@@ -47,6 +50,10 @@ export function checkRateLimit(
   now: number = Date.now(),
 ): { ok: boolean; retryAfterSec: number } {
   if (buckets.size > 5000) purgeExpiredBuckets(now);
+  if (buckets.size >= MAX_RATE_LIMIT_BUCKETS && !buckets.has(key)) {
+    const oldestKey = buckets.keys().next().value;
+    if (oldestKey !== undefined) buckets.delete(oldestKey);
+  }
   const bucket = buckets.get(key);
   if (!bucket || now >= bucket.resetAt) {
     buckets.set(key, { count: 1, resetAt: now + windowMs });
@@ -146,6 +153,15 @@ export function toDomainErrorResponse(e: unknown): Response | null {
   }
   if (e instanceof NotFoundError) {
     return Response.json({ error: e.message }, { status: 404 });
+  }
+  if (e instanceof ValidationError) {
+    return Response.json({ error: e.message }, { status: 400 });
+  }
+  if (e instanceof InvalidWhatsappTransitionError) {
+    return Response.json({ error: e.message }, { status: 409 });
+  }
+  if (e instanceof Error && e.name === "ConfigError") {
+    return Response.json({ error: e.message }, { status: 503 });
   }
   if (e instanceof PayrollError) {
     if (e.code === "NOT_FOUND") {

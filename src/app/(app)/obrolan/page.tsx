@@ -9,6 +9,7 @@ import {
   listMembers as listConvMembers,
   listMessages,
 } from "@/lib/chat/service";
+import { resolveJitsiClientConfig } from "@/lib/chat/jitsi";
 import { listMembers } from "@/lib/repos/member-repo";
 import { cn } from "@/lib/utils";
 import { EmptyState } from "@/components/empty-state";
@@ -123,6 +124,9 @@ export default async function ObrolanPage({
         messages.map((m) => m.id),
       )
     : new Map<string, { url: string; durationSec: number }>();
+  const jitsi = active
+    ? resolveJitsiClientConfig(ids.orgId, active.id)
+    : undefined;
 
   return (
     <div className="flex flex-col gap-6">
@@ -213,6 +217,7 @@ export default async function ObrolanPage({
             conversationId={active.id}
             title={activeTitle ?? "Obrolan"}
             subtitle={activeSubtitle}
+            jitsi={jitsi}
             messages={messages.map((m) => {
               const ts = formatWIB(m.createdAt);
               return {

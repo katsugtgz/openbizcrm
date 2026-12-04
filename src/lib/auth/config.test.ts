@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  ACTIVE_ORG_COOKIE,
   WORKOS_MIN_COOKIE_PASSWORD_LENGTH,
+  isDemoLoginActive,
+  isShowcaseModeEnabled,
   isWorkosConfigured,
   isWorkosEnvPresent,
   isWorkosSessionEnvReady,
@@ -23,6 +26,7 @@ describe("auth readiness predicates", () => {
 
   function setEnv(env: Record<string, string | undefined>): void {
     delete process.env.AUTH_FAKE;
+    delete process.env.SHOWCASE_MODE;
     delete process.env.WORKOS_API_KEY;
     delete process.env.WORKOS_CLIENT_ID;
     delete process.env.WORKOS_COOKIE_PASSWORD;
@@ -76,7 +80,33 @@ describe("auth readiness predicates", () => {
   it("AUTH_FAKE=1 selects fake outside production only", () => {
     setEnv({ NODE_ENV: "test", AUTH_FAKE: "1" });
     expect(fakeSessionActive()).toBe(true);
+    expect(isDemoLoginActive()).toBe(true);
     setEnv({ NODE_ENV: "production", AUTH_FAKE: "1" });
     expect(fakeSessionActive()).toBe(false);
+    expect(isDemoLoginActive()).toBe(false);
+    expect(isShowcaseModeEnabled()).toBe(false);
+  });
+
+  it("SHOWCASE_MODE=1 activates showcase demo in production only when WorkOS is absent", () => {
+    expect(ACTIVE_ORG_COOKIE).toBe("ob_active_org");
+    setEnv({ NODE_ENV: "production", SHOWCASE_MODE: "1" });
+    expect(isShowcaseModeEnabled()).toBe(true);
+    expect(isDemoLoginActive()).toBe(true);
+    expect(fakeSessionActive()).toBe(true);
+    expect(isWorkosConfigured()).toBe(false);
+
+    // WorkOS credentials present -> showcase mode is disabled immediately.
+    setEnv({
+      NODE_ENV: "production",
+      SHOWCASE_MODE: "1",
+      WORKOS_API_KEY: "sk_live_x",
+      WORKOS_CLIENT_ID: "client_x",
+      WORKOS_COOKIE_PASSWORD: "c".repeat(32),
+      NEXT_PUBLIC_WORKOS_REDIRECT_URI: "https://example.com/callback",
+    });
+    expect(isShowcaseModeEnabled()).toBe(false);
+    expect(isDemoLoginActive()).toBe(false);
+    expect(fakeSessionActive()).toBe(false);
+    expect(isWorkosConfigured()).toBe(true);
   });
 });

@@ -1,7 +1,15 @@
 import "dotenv/config";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { eq } from "drizzle-orm";
-import { orgMemberships, organizations, payrollRuns, users } from "@/db/schema";
+import {
+  employeeLoans,
+  employees,
+  leaveRequests,
+  orgMemberships,
+  organizations,
+  payrollRuns,
+  users,
+} from "@/db/schema";
 
 // DB-touching modules load ONLY when RUN_DB_TESTS=1: static top-level
 // @/db / repo / service imports would initialize the database stack even
@@ -19,12 +27,15 @@ describe("payroll service integration", () => {
   let createEmployee!: (typeof import("@/lib/repos/hrm-repo"))["createEmployee"];
   let createLeaveRequest!: (typeof import("@/lib/repos/hrm-repo"))["createLeaveRequest"];
   let actLeaveApproval!: (typeof import("@/lib/repos/hrm-repo"))["actLeaveApproval"];
+  let requestLoan!: (typeof import("@/lib/hrm/savings-loans-service"))["requestLoan"];
+  let actLoanApproval!: (typeof import("@/lib/hrm/savings-loans-service"))["actLoanApproval"];
   let PayrollError!: PayrollService["PayrollError"];
   let runPayroll!: PayrollService["runPayroll"];
   let previewPayrollTotals!: PayrollService["previewPayrollTotals"];
   let throwIfPayrollRace!: PayrollService["throwIfPayrollRace"];
   let exportBankTransfer!: PayrollService["exportBankTransfer"];
   let getRun!: PayrollService["getRun"];
+  let listPayslips!: PayrollService["listPayslips"];
 
   beforeAll(async () => {
     if (process.env.RUN_DB_TESTS !== "1") return;
@@ -33,6 +44,8 @@ describe("payroll service integration", () => {
     ({ createOrg } = await import("@/lib/repos/org-repo"));
     ({ createEmployee, createLeaveRequest, actLeaveApproval } =
       await import("@/lib/repos/hrm-repo"));
+    ({ requestLoan, actLoanApproval } =
+      await import("@/lib/hrm/savings-loans-service"));
     ({
       PayrollError,
       runPayroll,
@@ -40,6 +53,7 @@ describe("payroll service integration", () => {
       throwIfPayrollRace,
       exportBankTransfer,
       getRun,
+      listPayslips,
     } = await import("./service"));
   });
 
@@ -136,6 +150,21 @@ describe("payroll service integration", () => {
       await expect(
         runPayroll(memberId, orgId, { year: 2027, month: 1 }),
       ).rejects.toThrow();
+
+      // M2 role scoping on listPayslips: admin melihat semua slip, member
+      // tanpa tautan karyawan melihat [], member tertaut hanya melihat
+      // slip miliknya sendiri.
+      const adminSlips = await listPayslips(adminId, orgId, run.id);
+      expect(adminSlips).toHaveLength(2);
+      const unlinkedMemberSlips = await listPayslips(memberId, orgId, run.id);
+      expect(unlinkedMemberSlips).toHaveLength(0);
+      await db
+        .update(employees)
+        .set({ userId: memberId })
+        .where(eq(employees.id, empA));
+      const linkedMemberSlips = await listPayslips(memberId, orgId, run.id);
+      expect(linkedMemberSlips).toHaveLength(1);
+      expect(linkedMemberSlips[0].employeeId).toBe(empA);
 
       // CSV: koma di nama dijagospace, header + 2 baris, berita GAJI 202612.
       const csv = await exportBankTransfer(adminId, orgId, run.id);
@@ -252,6 +281,126 @@ describe("payroll service integration", () => {
       expect(after.totalNet).toBe(net);
       // Masa kerja 6 bulan, bukan 12: THR prorata setengah gaji.
       expect(payslips[0].breakdown.thr).toBe(3_000_000);
+    },
+  );
+
+  itDb(
+    "unpaidLeaveDaysByEmployee: izin tanpa approvalId dilewati aman (H2 leftJoin)",
+    async () => {
+      const admin = await createUser({
+        workosUserId: `pay-h2-admin-${suffix}`,
+        email: `pay-h2-admin-${suffix}@test.id`,
+      });
+      createdUserIds.push(admin.id);
+      const org = await createOrg(
+        { name: "H2 Org", slug: `pay-h2-${suffix}` },
+        admin.id,
+      );
+      createdOrgIds.push(org.id);
+      const emp = await createEmployee(admin.id, org.id, {
+        employeeNo: "H2-1",
+        name: "Orphan Izin",
+        taxStatus: "TK0",
+        baseSalary: 4_200_000,
+        hireDate: "2020-01-01",
+      });
+      // Sisipkan izin tanpa approvalId (orphan/pending) — tidak boleh crash
+      // atau dianggap approved.
+      await db.insert(leaveRequests).values({
+        orgId: org.id,
+        employeeId: emp.id,
+        type: "izin",
+        startDate: "2026-10-05",
+        endDate: "2026-10-07",
+        approvalId: null,
+      });
+      const preview = await previewPayrollTotals(org.id, 2026, 10);
+      expect(preview.employeeCount).toBe(1);
+      expect(preview.totalBruto).toBe(4_200_000);
+    },
+  );
+
+  itDb(
+    "runPayroll + previewPayrollTotals memotong cicilan pinjaman aktif hingga lunas",
+    async () => {
+      const admin = await createUser({
+        workosUserId: `pay-loan-admin-${suffix}`,
+        email: `pay-loan-admin-${suffix}@test.id`,
+      });
+      const member = await createUser({
+        workosUserId: `pay-loan-member-${suffix}`,
+        email: `pay-loan-member-${suffix}@test.id`,
+      });
+      createdUserIds.push(admin.id, member.id);
+
+      const org = await createOrg(
+        { name: "Loan Payroll Org", slug: `pay-loan-${suffix}` },
+        admin.id,
+      );
+      createdOrgIds.push(org.id);
+      await db
+        .insert(orgMemberships)
+        .values({ orgId: org.id, userId: member.id, role: "member" });
+
+      const emp = await createEmployee(admin.id, org.id, {
+        employeeNo: "LOAN-1",
+        name: "Peminjam Aktif",
+        taxStatus: "TK0",
+        baseSalary: 6_000_000,
+        hireDate: "2024-01-01",
+        linkedUserId: member.id,
+      });
+
+      const beforeLoan = await previewPayrollTotals(org.id, 2026, 8);
+      const { loan } = await requestLoan(member.id, org.id, {
+        principalAmount: 2_000_000,
+        installmentsTotal: 2,
+        purpose: "Kebutuhan mendadak",
+        approverId: admin.id,
+      });
+      expect(loan.monthlyInstallment).toBe(1_000_000);
+      await actLoanApproval(admin.id, org.id, loan.id, "approve");
+
+      // Preview dan run Agustus memotong cicilan 1 dari 2.
+      const prevAug = await previewPayrollTotals(org.id, 2026, 8);
+      expect(prevAug.totalNet).toBe(beforeLoan.totalNet - 1_000_000);
+
+      const runAug = await runPayroll(admin.id, org.id, {
+        year: 2026,
+        month: 8,
+      });
+      expect(runAug.payslips[0].breakdown.loanDeduction).toBe(1_000_000);
+      expect(runAug.payslips[0].net).toBe(prevAug.totalNet);
+
+      const [after1] = await db
+        .select()
+        .from(employeeLoans)
+        .where(eq(employeeLoans.id, loan.id));
+      expect(after1.installmentsPaid).toBe(1);
+      expect(after1.status).toBe("active");
+
+      // Run September memotong cicilan 2 dari 2 => status menjadi paid.
+      const runSep = await runPayroll(admin.id, org.id, {
+        year: 2026,
+        month: 9,
+      });
+      expect(runSep.payslips[0].breakdown.loanDeduction).toBe(1_000_000);
+
+      const [after2] = await db
+        .select()
+        .from(employeeLoans)
+        .where(eq(employeeLoans.id, loan.id));
+      expect(after2.installmentsPaid).toBe(2);
+      expect(after2.status).toBe("paid");
+
+      // Run Oktober tidak lagi memotong pinjaman yang sudah lunas.
+      const runOct = await runPayroll(admin.id, org.id, {
+        year: 2026,
+        month: 10,
+      });
+      expect(runOct.payslips[0].breakdown.loanDeduction).toBe(0);
+      expect(runOct.payslips[0].net).toBe(beforeLoan.totalNet);
+      expect(emp.id).toBeTruthy();
     },
   );
 

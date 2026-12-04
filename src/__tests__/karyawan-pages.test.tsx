@@ -287,17 +287,32 @@ describe("karyawan detail page", () => {
   it("reads the employee scoped to the organisation after a member role check", async () => {
     signIn({ role: "member" });
     wire.getEmployee.mockResolvedValue(EMPLOYEE);
-    await renderPage("emp-from-url");
+    await renderPage("00000000-0000-4000-8000-000000000099");
 
     expect(wire.getSession).toHaveBeenCalledTimes(1);
     expect(wire.requireOrgRole).toHaveBeenCalledWith(SELF, ORG, "member");
-    expect(wire.getEmployee).toHaveBeenCalledWith(ORG, "emp-from-url");
+    expect(wire.getEmployee).toHaveBeenCalledWith(
+      ORG,
+      "00000000-0000-4000-8000-000000000099",
+    );
   });
 
   it("gates: an unknown employee id is a 404", async () => {
     signIn({ role: "admin" });
     wire.getEmployee.mockResolvedValue(null);
-    await expect(renderPage("emp-other-org")).rejects.toThrow("NEXT_NOT_FOUND");
+    await expect(
+      renderPage("00000000-0000-4000-8000-000000000088"),
+    ).rejects.toThrow("NEXT_NOT_FOUND");
+    expect(wire.getEmployee).toHaveBeenCalledWith(
+      ORG,
+      "00000000-0000-4000-8000-000000000088",
+    );
+  });
+
+  it("gates: a non-UUID employee id invokes notFound without querying the database", async () => {
+    signIn({ role: "admin" });
+    await expect(renderPage("not-a-uuid")).rejects.toThrow("NEXT_NOT_FOUND");
+    expect(wire.getEmployee).not.toHaveBeenCalled();
   });
 });
 

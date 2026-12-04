@@ -163,6 +163,8 @@ export interface PayslipInput {
   restdayOvertimeHours: number;
   monthsWorked: number;
   includeThr: boolean;
+  /** Potongan cicilan pinjaman karyawan (opsional, default 0). */
+  loanDeduction?: number;
 }
 
 export interface Payslip extends PayslipInput {
@@ -174,7 +176,9 @@ export interface Payslip extends PayslipInput {
   taxMonthly: number;
   taxThr: number;
   bpjs: BpjsBreakdown;
-  /** taxMonthly + taxThr + bpjs.employeeTotal. */
+  /** Potongan cicilan pinjaman yang benar-benar dipotong dari gaji bersih. */
+  loanDeduction?: number;
+  /** taxMonthly + taxThr + bpjs.employeeTotal + loanDeduction. */
   deductions: number;
   /** gross - deductions. */
   net: number;
@@ -197,9 +201,17 @@ export function computePayslip(input: PayslipInput): Payslip {
   const taxMonthly = terTax(proratedBase + overtime, status);
   const taxThr = thrTax(thr, status);
   const bpjs = bpjsEmployeeDeductions(proratedBase);
-  const deductions = taxMonthly + taxThr + bpjs.employeeTotal;
+  const rawLoan = input.loanDeduction ?? 0;
+  assertSafeAmount(rawLoan, "Potongan pinjaman");
+  const statutoryDeductions = taxMonthly + taxThr + bpjs.employeeTotal;
+  const loanDeduction = Math.min(
+    rawLoan,
+    Math.max(0, gross - statutoryDeductions),
+  );
+  const deductions = statutoryDeductions + loanDeduction;
   return {
     ...input,
+    loanDeduction,
     proratedBase,
     overtime,
     thr,

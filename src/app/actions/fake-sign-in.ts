@@ -3,22 +3,21 @@
 import { randomUUID } from "crypto";
 import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
+import { ACTIVE_ORG_COOKIE, isDemoLoginActive } from "@/lib/auth/config";
 import { FAKE_SESSION_COOKIE } from "@/lib/auth/fake";
 import { FAKE_USERS, type FakeUserId } from "@/lib/auth/fake-users";
 
 /**
- * Dev-only sign-in (AUTH_FAKE=1, non-production): mints a per-browser fake
- * session cookie for an allowlisted seeded user, then enters the app. The
- * form carries only `id`; the identity is resolved server-side from
- * FAKE_USERS — posted email/name are ignored so enabling AUTH_FAKE on a
- * reachable host cannot let a caller impersonate an arbitrary identity.
+ * Demo & showcase sign-in (non-production AUTH_FAKE=1 or explicit
+ * SHOWCASE_MODE=1 without WorkOS): mints a per-browser fake session cookie for
+ * an allowlisted seeded user, then enters the app. The form carries only `id`;
+ * the identity is resolved server-side from FAKE_USERS — posted email/name are
+ * ignored so enabling demo/showcase mode cannot let a caller impersonate an
+ * arbitrary identity.
  */
-// False positive by the rule's own definition: a sign-in endpoint is where the
-// credential is established, so there is no prior session to check. It only
-// runs with AUTH_FAKE=1 outside production (first statement below).
 // react-doctor-disable-next-line react-doctor/server-auth-actions
 export async function fakeSignInAction(formData: FormData): Promise<void> {
-  if (process.env.AUTH_FAKE !== "1" || process.env.NODE_ENV === "production") {
+  if (!isDemoLoginActive()) {
     redirect("/login");
   }
 
@@ -27,14 +26,18 @@ export async function fakeSignInAction(formData: FormData): Promise<void> {
   // function, not a seeded user (the cookie reader already rejects it).
   if (!Object.hasOwn(FAKE_USERS, id)) redirect("/login");
 
-  // Per-browser cookie (httpOnly, session-lived): concurrent dev browsers no
-  // longer share one process-global identity. The value carries only the
-  // allowlisted seed id plus a random per-sign-in session id; reads
-  // re-resolve identity from FAKE_USERS (see SessionFake).
+  // Clear any stale active-org cookie from a previous user before setting the
+  // new session cookie so switching demo accounts never leaks org selection.
+  const cookieStore = await cookies();
+  cookieStore.delete?.(ACTIVE_ORG_COOKIE);
+
+  // Per-browser cookie (httpOnly, session-lived): concurrent dev/showcase
+  // browsers no longer share one process-global identity.
   const sessionId = `fake-${randomUUID()}`;
-  (await cookies()).set(FAKE_SESSION_COOKIE, `${id}:${sessionId}`, {
+  cookieStore.set(FAKE_SESSION_COOKIE, `${id}:${sessionId}`, {
     httpOnly: true,
     sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
     path: "/",
   });
   redirect("/dashboard");

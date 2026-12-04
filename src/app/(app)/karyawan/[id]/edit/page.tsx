@@ -6,6 +6,7 @@ import { getEmployee } from "@/lib/repos/hrm-repo";
 import { listMembers } from "@/lib/repos/member-repo";
 import { listLinkedUserIds } from "@/lib/repos/hrm-repo";
 import { requireOrgRole } from "@/lib/org-scope";
+import { isUuid } from "@/app/api/_lib/guards";
 import { updateEmployeeAction } from "../../actions";
 import { EmployeeForm } from "../../employee-form";
 import { Button } from "@/components/ui/button";
@@ -21,6 +22,7 @@ export default async function KaryawanEditPage({
 }) {
   const [{ id }, user] = await Promise.all([params, session.getSession()]);
   if (!user) redirect("/login");
+  if (!isUuid(id)) notFound();
   // WorkOS session IDs -> internal UUIDs (cubic P1 karyawan-edit:24).
   const ids = await resolveSessionIds(user);
   if (!ids) redirect("/dashboard");

@@ -185,6 +185,8 @@ interface Shape {
   constraints?: Record<string, { onDelete: string; onUpdate: string } | null>;
   indexes?: string[];
   types?: string[];
+  /** `"enum_type.value"` entries. */
+  enumValues?: string[];
 }
 
 /** Later shapes override earlier ones, so a state can be written as "after X plus Y". */
@@ -197,6 +199,7 @@ function catalog(...shapes: Shape[]): SchemaCatalog {
   >();
   const indexes = new Set<string>();
   const types = new Set<string>();
+  const enumValues = new Set<string>();
   for (const shape of shapes) {
     shape.tables?.forEach((t) => tables.add(t));
     Object.entries(shape.columns ?? {}).forEach(([k, v]) => columns.set(k, v));
@@ -205,8 +208,9 @@ function catalog(...shapes: Shape[]): SchemaCatalog {
     );
     shape.indexes?.forEach((i) => indexes.add(i));
     shape.types?.forEach((t) => types.add(t));
+    shape.enumValues?.forEach((v) => enumValues.add(v));
   }
-  return { tables, columns, constraints, indexes, types };
+  return { tables, columns, constraints, indexes, types, enumValues };
 }
 
 const SET_NULL = { onDelete: "n", onUpdate: "a" };
@@ -308,8 +312,86 @@ const ARTIFACTS_0035: Shape = {
   },
 };
 
+const RESTRICT = { onDelete: "r", onUpdate: "a" };
+
 /** What 0036 adds: the per-org daily attendance index. */
 const ARTIFACTS_0036: Shape = { indexes: ["attendances_org_date_idx"] };
+
+/** What 0037 adds: M0 schema extensions, enums, HRM tables, WA dedupe, publicToken, FKs. */
+const ARTIFACTS_0037: Shape = {
+  tables: [
+    "ai_meeting_recaps",
+    "canteen_claims",
+    "canteen_menus",
+    "employee_loans",
+    "employee_savings",
+    "employee_shifts",
+    "field_visits",
+    "job_candidates",
+    "job_postings",
+    "reimbursements",
+  ],
+  types: [
+    "candidate_stage",
+    "job_posting_status",
+    "loan_status",
+    "reimbursement_kind",
+    "saving_kind",
+  ],
+  enumValues: ["attendance_status.wfa", "leave_type.wfa"],
+  columns: {
+    "review_assignments.public_token": true,
+    "whatsapp_outbox.dedupe_key": false,
+  },
+  constraints: {
+    ai_meeting_recaps_org_id_organizations_id_fk: CASCADE,
+    ai_meeting_recaps_user_id_users_id_fk: SET_NULL,
+    canteen_claims_org_id_organizations_id_fk: CASCADE,
+    canteen_claims_approval_id_approval_requests_id_fk: SET_NULL,
+    canteen_claims_employee_org_fk: CASCADE,
+    canteen_claims_menu_org_fk: SET_NULL,
+    canteen_menus_org_id_organizations_id_fk: CASCADE,
+    employee_loans_org_id_organizations_id_fk: CASCADE,
+    employee_loans_approval_id_approval_requests_id_fk: SET_NULL,
+    employee_loans_employee_org_fk: CASCADE,
+    employee_savings_org_id_organizations_id_fk: CASCADE,
+    employee_savings_employee_org_fk: CASCADE,
+    shifts_id_org_key: null,
+    employee_shifts_org_id_organizations_id_fk: CASCADE,
+    employee_shifts_employee_org_fk: CASCADE,
+    employee_shifts_shift_org_fk: RESTRICT,
+    employee_shifts_branch_org_fk: RESTRICT,
+    field_visits_org_id_organizations_id_fk: CASCADE,
+    field_visits_employee_org_fk: CASCADE,
+    job_candidates_org_id_organizations_id_fk: CASCADE,
+    job_candidates_job_org_fk: CASCADE,
+    job_candidates_employee_org_fk: SET_NULL,
+    job_postings_org_id_organizations_id_fk: CASCADE,
+    job_postings_department_org_fk: RESTRICT,
+    job_postings_branch_org_fk: RESTRICT,
+    reimbursements_org_id_organizations_id_fk: CASCADE,
+    reimbursements_approval_id_approval_requests_id_fk: SET_NULL,
+    reimbursements_employee_org_fk: CASCADE,
+    leave_requests_approval_id_approval_requests_id_fk: SET_NULL,
+    review_assignments_reviewer_member_fk: RESTRICT,
+    review_assignments_reviewee_member_fk: RESTRICT,
+    review_assignments_public_token_unique: null,
+    employees_base_salary_check: null,
+  },
+  indexes: [
+    "ai_meeting_recaps_org_created_idx",
+    "canteen_claims_org_date_idx",
+    "canteen_menus_org_idx",
+    "employee_loans_org_emp_idx",
+    "employee_savings_org_emp_idx",
+    "employee_shifts_org_emp_idx",
+    "field_visits_org_visited_idx",
+    "job_candidates_org_job_idx",
+    "job_postings_org_status_idx",
+    "reimbursements_org_created_idx",
+    "whatsapp_outbox_org_dedupe_unique",
+  ],
+};
 
 /** History rows as Drizzle writes them for the given migrations. */
 function history(
@@ -356,12 +438,14 @@ const COMPLETE = catalog(
   ARTIFACTS_0034,
   ARTIFACTS_0035,
   ARTIFACTS_0036,
+  ARTIFACTS_0037,
 );
 const PENDING_FROM_0033 = [
   "0033_abnormal_ironclad",
   "0034_powerful_dracula",
   "0035_flashy_scourge",
   "0036_keen_charles_xavier",
+  "0037_yellow_azazel",
 ];
 
 describe("buildRepairPlan", () => {
@@ -643,11 +727,32 @@ describe("buildRepairPlan", () => {
     expect(plan.pending).toEqual([]);
     expect(sqlSteps(plan)).toEqual([]);
     expect(recordSteps(plan).map((step) => step.idx)).toEqual(EVERY);
-    // Drizzle reads the newest created_at, so the last row must be 0036's.
+    // Drizzle reads the newest created_at, so the last row must be 0037's.
     expect(recordSteps(plan).at(-1)).toMatchObject({
-      idx: 36,
-      createdAt: 1796275654150,
+      idx: 37,
+      createdAt: 1796376007515,
     });
+  });
+
+  it("leaves 0037 pending on a db:push database when wfa enum value or approval FK is missing", () => {
+    const partial = catalog(
+      AFTER_0029,
+      ARTIFACTS_0030,
+      ARTIFACTS_0031,
+      ARTIFACTS_0032,
+      ARTIFACTS_0033,
+      ARTIFACTS_0034,
+      ARTIFACTS_0035,
+      ARTIFACTS_0036,
+      { ...ARTIFACTS_0037, enumValues: ["attendance_status.wfa"] },
+    );
+    const plan = buildRepairPlan({
+      migrations: MIGRATIONS_LOADED,
+      rows: [],
+      catalog: partial,
+    });
+    expect(plan.blockers).toEqual([]);
+    expect(plan.pending).toEqual(["0037_yellow_azazel"]);
   });
 
   it("records a db:push database only up to the last migration its schema shows", () => {
@@ -720,9 +825,7 @@ describe("buildRepairPlan", () => {
       ],
     );
     expect(plan.pending[0]).toBe("0016_magical_jimmy_woo");
-    expect(plan.pending).toEqual(
-      MIGRATIONS_LOADED.slice(16).map((m) => m.tag),
-    );
+    expect(plan.pending).toEqual(MIGRATIONS_LOADED.slice(16).map((m) => m.tag));
   });
 
   it("runs 0015 once and records it once when 0014 is recorded but its end state is gone", () => {

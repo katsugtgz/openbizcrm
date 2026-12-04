@@ -1,8 +1,10 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, or } from "drizzle-orm";
 import { db } from "@/db";
-import { orgMemberships, users } from "@/db/schema";
+import { orgMemberships, reviewAssignments, users } from "@/db/schema";
+import { pgErrorParts } from "@/lib/db-errors";
 import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
 import type { Role } from "@/lib/org-scope";
+import { ValidationError } from "@/lib/safe-redirect-error";
 
 export type OrgMembership = typeof orgMemberships.$inferSelect;
 
@@ -85,11 +87,48 @@ export async function removeMember(
   await requireOrgRole(actorId, orgId, "owner");
   await db.transaction(async (tx) => {
     await guardLastOwner(tx, orgId, userId, null);
-    await tx
-      .delete(orgMemberships)
+    // H9: review_assignments references org_memberships with ON DELETE RESTRICT;
+    // block offboarding with a clear ValidationError before DB FK error triggers.
+    const [reviewRef] = await tx
+      .select({ id: reviewAssignments.id })
+      .from(reviewAssignments)
       .where(
-        and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.userId, userId)),
+        and(
+          eq(reviewAssignments.orgId, orgId),
+          or(
+            eq(reviewAssignments.reviewerUserId, userId),
+            eq(reviewAssignments.revieweeUserId, userId),
+          ),
+        ),
+      )
+      .limit(1);
+    if (reviewRef) {
+      throw new ValidationError(
+        "Anggota masih tercatat di penilaian 360 dan tidak dapat dihapus agar riwayat penilaian terjaga.",
       );
+    }
+    try {
+      await tx
+        .delete(orgMemberships)
+        .where(
+          and(
+            eq(orgMemberships.orgId, orgId),
+            eq(orgMemberships.userId, userId),
+          ),
+        );
+    } catch (error) {
+      const { code, constraint } = pgErrorParts(error);
+      if (
+        code === "23503" &&
+        (constraint === "review_assignments_reviewer_member_fk" ||
+          constraint === "review_assignments_reviewee_member_fk")
+      ) {
+        throw new ValidationError(
+          "Anggota masih tercatat di penilaian 360 dan tidak dapat dihapus agar riwayat penilaian terjaga.",
+        );
+      }
+      throw error;
+    }
   });
 }
 

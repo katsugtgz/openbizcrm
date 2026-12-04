@@ -37,7 +37,22 @@ import { db } from "@/db";
 import { organizations, orgMemberships, users } from "@/db/schema";
 import type { SessionUser } from "./types";
 import { getUserByWorkosId } from "@/lib/repos/user-repo";
+import { ACTIVE_ORG_COOKIE } from "./config";
 import { fakeSessionActive } from "./index";
+
+const ACTIVE_ORG_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+async function readActiveOrgCookie(): Promise<string | null> {
+  try {
+    const { cookies } = await import("next/headers");
+    const raw = (await cookies()).get(ACTIVE_ORG_COOKIE)?.value;
+    if (!raw || !ACTIVE_ORG_UUID_RE.test(raw)) return null;
+    return raw;
+  } catch {
+    return null;
+  }
+}
 
 export interface ResolvedIds {
   /** Internal users.id UUID — pass to requireOrgRole / repos. */
@@ -192,6 +207,23 @@ async function resolveSessionIdsOnce(
     const provisioned = await provision(user);
     if (provisioned?.orgId) {
       return { userId: provisioned.userId, orgId: provisioned.orgId };
+    }
+  }
+
+  const activeOrgCookie = await readActiveOrgCookie();
+  if (activeOrgCookie) {
+    const [cookieMembership] = await db
+      .select({ orgId: orgMemberships.orgId })
+      .from(orgMemberships)
+      .where(
+        and(
+          eq(orgMemberships.orgId, activeOrgCookie),
+          eq(orgMemberships.userId, dbUser.id),
+        ),
+      )
+      .limit(1);
+    if (cookieMembership) {
+      return { userId: dbUser.id, orgId: cookieMembership.orgId };
     }
   }
 

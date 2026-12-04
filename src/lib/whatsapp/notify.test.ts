@@ -2,7 +2,11 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("./service", () => ({
   enqueueWhatsappMessage: vi.fn(
-    async (_u: string, _o: string, input: { phone: string; message: string }) => ({
+    async (
+      _u: string,
+      _o: string,
+      input: { phone: string; message: string },
+    ) => ({
       id: `row-${input.phone}`,
       orgId: _o,
       phone: input.phone,
@@ -129,7 +133,10 @@ describe("buildPenaltyIssuedMessage (pure)", () => {
 
 describe("buildAnnouncementMessage (pure)", () => {
   it("judul bold + badan; badan panjang dipotong + elipsis", () => {
-    const m = buildAnnouncementMessage({ title: "Libur", body: "Kantor tutup." });
+    const m = buildAnnouncementMessage({
+      title: "Libur",
+      body: "Kantor tutup.",
+    });
     expect(m).toBe("*Libur*\nKantor tutup.");
     const long = buildAnnouncementMessage({
       title: "Info",
@@ -308,5 +315,36 @@ describe("notifyAnnouncement (mocked service)", () => {
       }),
     ).rejects.toThrow("wajib diisi");
     expect(enqueueWhatsappMessage).not.toHaveBeenCalled();
+  });
+
+  it("meneruskan dedupeKey dan dedupePrefix ke enqueueWhatsappMessage", async () => {
+    await notifyPayslipReady("u", "o", {
+      phone: "0812345678",
+      employeeName: "Sinta",
+      periodLabel: "Jan 2026",
+      dedupeKey: "payslip:2026-1:e1",
+    });
+    expect(enqueueWhatsappMessage).toHaveBeenLastCalledWith("u", "o", {
+      phone: "62812345678",
+      message: expect.stringContaining("Jan 2026"),
+      dedupeKey: "payslip:2026-1:e1",
+    });
+
+    await notifyAnnouncement("u", "o", {
+      phones: ["0811111111", "0822222222"],
+      title: "Libur",
+      body: "Tutup.",
+      dedupePrefix: "ann:ann-1",
+    });
+    expect(enqueueWhatsappMessage).toHaveBeenCalledWith("u", "o", {
+      phone: "62811111111",
+      message: "*Libur*\nTutup.",
+      dedupeKey: "ann:ann-1:62811111111",
+    });
+    expect(enqueueWhatsappMessage).toHaveBeenCalledWith("u", "o", {
+      phone: "62822222222",
+      message: "*Libur*\nTutup.",
+      dedupeKey: "ann:ann-1:62822222222",
+    });
   });
 });

@@ -47,6 +47,11 @@ import {
 import { computePayslip } from "@/lib/payroll/engine";
 import { DEFAULT_STAGE_NAMES } from "@/lib/repos/crm-repo";
 import { seedFinanceAssetsAndBudgets } from "./seed-finance";
+import {
+  buildSeedOrg2PosProducts,
+  seedPosProducts,
+  seedPosProductsAndSales,
+} from "./seed-pos";
 
 const ORG_NAME = "PT Contoh Sejahtera";
 const ORG_SLUG = "contoh-sejahtera";
@@ -1337,10 +1342,7 @@ async function seed() {
       .select()
       .from(invoices)
       .where(
-        and(
-          eq(invoices.orgId, org.id),
-          eq(invoices.invoiceNumber, "INV-001"),
-        ),
+        and(eq(invoices.orgId, org.id), eq(invoices.invoiceNumber, "INV-001")),
       )
       .limit(1);
     if (!invoice) {
@@ -1400,6 +1402,13 @@ async function seed() {
 
     // ----- Finance lanjutan: aset tetap + depresiasi, anggaran, beban -----
     await seedFinanceAssetsAndBudgets(tx, {
+      orgId: org.id,
+      ownerId: owner.id,
+      seedNow,
+    });
+
+    // ----- POS: produk + penjualan + mutasi stok + jurnal -----
+    await seedPosProductsAndSales(tx, {
       orgId: org.id,
       ownerId: owner.id,
       seedNow,
@@ -1538,6 +1547,134 @@ async function seed() {
         console.log("+ drive file SOP Kerja.txt");
       }
     }
+
+    // ----- Organisasi kedua (multi-org showcase): CV Nusantara Digital -----
+    const ORG2_NAME = "CV Nusantara Digital";
+    const ORG2_SLUG = "nusantara-digital";
+    const ORG2_WORKOS_ID = "org_nusantara-digital";
+
+    let [org2] = await tx
+      .select()
+      .from(organizations)
+      .where(eq(organizations.slug, ORG2_SLUG))
+      .limit(1);
+    if (!org2) {
+      [org2] = await tx
+        .insert(organizations)
+        .values({
+          name: ORG2_NAME,
+          slug: ORG2_SLUG,
+          workosOrgId: ORG2_WORKOS_ID,
+        })
+        .onConflictDoNothing()
+        .returning();
+      if (!org2) {
+        [org2] = await tx
+          .select()
+          .from(organizations)
+          .where(eq(organizations.slug, ORG2_SLUG))
+          .limit(1);
+      }
+      console.log(`+ org ${ORG2_SLUG}`);
+    }
+
+    await tx
+      .insert(branches)
+      .values({
+        orgId: org2.id,
+        name: "Kantor Bandung",
+        address: "Jl. Asia Afrika No. 45, Bandung",
+      })
+      .onConflictDoNothing({ target: [branches.orgId, branches.name] });
+    const [org2Branch] = await tx
+      .select()
+      .from(branches)
+      .where(
+        and(eq(branches.orgId, org2.id), eq(branches.name, "Kantor Bandung")),
+      )
+      .limit(1);
+
+    await tx
+      .insert(orgMemberships)
+      .values([
+        { orgId: org2.id, userId: owner.id, role: "admin" },
+        { orgId: org2.id, userId: admin.id, role: "member" },
+      ])
+      .onConflictDoNothing({
+        target: [orgMemberships.orgId, orgMemberships.userId],
+      });
+    console.log("+ org2 memberships (owner=admin, admin=member)");
+
+    for (const a of SEED_COA) {
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- satu transaksi seed, satu koneksi: berurutan by design
+      await tx
+        .insert(accounts)
+        .values({ orgId: org2.id, ...a })
+        .onConflictDoNothing({
+          target: [accounts.orgId, accounts.code],
+        });
+    }
+
+    let [org2Dept] = await tx
+      .select()
+      .from(departments)
+      .where(
+        and(
+          eq(departments.orgId, org2.id),
+          eq(departments.name, "Produk Digital"),
+        ),
+      )
+      .limit(1);
+    if (!org2Dept) {
+      [org2Dept] = await tx
+        .insert(departments)
+        .values({ orgId: org2.id, name: "Produk Digital" })
+        .returning();
+    }
+
+    let [org2Pos] = await tx
+      .select()
+      .from(positions)
+      .where(and(eq(positions.orgId, org2.id), eq(positions.name, "Engineer")))
+      .limit(1);
+    if (!org2Pos) {
+      [org2Pos] = await tx
+        .insert(positions)
+        .values({ orgId: org2.id, name: "Engineer" })
+        .returning();
+    }
+
+    const [existingOrg2Emp] = await tx
+      .select({ id: employees.id })
+      .from(employees)
+      .where(
+        and(eq(employees.orgId, org2.id), eq(employees.employeeNo, "ND-001")),
+      )
+      .limit(1);
+    if (!existingOrg2Emp) {
+      await tx
+        .insert(employees)
+        .values({
+          orgId: org2.id,
+          branchId: org2Branch.id,
+          userId: admin.id,
+          departmentId: org2Dept.id,
+          positionId: org2Pos.id,
+          employeeNo: "ND-001",
+          name: "Sari Admin",
+          taxStatus: "TK0",
+          baseSalary: 9_500_000,
+          bankName: "BCA",
+          bankAccount: "9988776655",
+          phone: "081234567899",
+          waNotifyOptIn: true,
+          hireDate: "2024-06-01",
+        })
+        .onConflictDoNothing();
+      console.log("+ org2 employee ND-001 Sari Admin");
+    }
+
+    await seedPosProducts(tx, org2.id, buildSeedOrg2PosProducts());
   });
 
   console.log("Seed selesai (idempotent).");

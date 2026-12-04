@@ -94,22 +94,22 @@ seeds before running tests.
 
 ### Scripts
 
-| Command                 | Description                               |
-| ----------------------- | ----------------------------------------- |
-| `bun run lint`          | Lint the codebase                         |
-| `bun run format`        | Format source files                       |
-| `bun run format:check`  | Check formatting without writing          |
-| `bun run typecheck`     | Run the TypeScript compiler in check mode |
-| `bun run test`          | Run unit tests                            |
-| `bun run test:coverage` | Run tests with coverage report            |
-| `bun run test:e2e:dry`  | Dry-run end-to-end tests                  |
-| `bun run test:coverage:money` | Money-module coverage gate (≥90%)  |
-| `bun run test:e2e` | Playwright shell smoke (needs Postgres + seed) |
-| `bun run test:e2e:install` | Install Playwright chromium       |
-| `bun run db:generate`   | Generate Drizzle migrations               |
-| `bun run db:push`       | Push schema to the database               |
-| `bun run db:studio`     | Open Drizzle Studio                       |
-| `bun run db:seed`       | Seed the database with sample data        |
+| Command                       | Description                                    |
+| ----------------------------- | ---------------------------------------------- |
+| `bun run lint`                | Lint the codebase                              |
+| `bun run format`              | Format source files                            |
+| `bun run format:check`        | Check formatting without writing               |
+| `bun run typecheck`           | Run the TypeScript compiler in check mode      |
+| `bun run test`                | Run unit tests                                 |
+| `bun run test:coverage`       | Run tests with coverage report                 |
+| `bun run test:e2e:dry`        | Dry-run end-to-end tests                       |
+| `bun run test:coverage:money` | Money-module coverage gate (≥90%)              |
+| `bun run test:e2e`            | Playwright shell smoke (needs Postgres + seed) |
+| `bun run test:e2e:install`    | Install Playwright chromium                    |
+| `bun run db:generate`         | Generate Drizzle migrations                    |
+| `bun run db:push`             | Push schema to the database                    |
+| `bun run db:studio`           | Open Drizzle Studio                            |
+| `bun run db:seed`             | Seed the database with sample data             |
 
 ## Project Structure
 
@@ -138,21 +138,21 @@ Locked phasing (see [docs/phasing.md](./docs/phasing.md), issues
 [#11](https://github.com/katsugtgz/openbizcrm/issues/11) and
 [#17](https://github.com/katsugtgz/openbizcrm/issues/17)):
 
-| Phase | Scope | Status |
-| ----- | ----- | ------ |
-| P0 — Shell | auth, org switcher, nav, PWA manifest, core schema, seed | Done, gated by [#14](https://github.com/katsugtgz/openbizcrm/issues/14) |
-| P1 — Tracks | HRM, CRM+Projects, Finance, Collaboration (one review gate each) | In progress |
-| P2 — Landing + polish | Marketing landing ([#12](https://github.com/katsugtgz/openbizcrm/issues/12)) + PWA hardening | Done |
-| P3 — Heavy/infra | Jitsi Meet, WA scale-up ([#15](https://github.com/katsugtgz/openbizcrm/issues/15)), AI GA | Not started; must not block P1 |
+| Phase                 | Scope                                                                                                                           | Status                                                                  |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| P0 — Shell            | auth, org switcher, nav, PWA manifest, core schema, seed                                                                        | Done, gated by [#14](https://github.com/katsugtgz/openbizcrm/issues/14) |
+| P1 — Tracks           | HRM, CRM+Projects, Finance, Collaboration (one review gate each)                                                                | Done                                                                    |
+| P2 — Landing + polish | Marketing landing ([#12](https://github.com/katsugtgz/openbizcrm/issues/12)) + PWA hardening                                    | Done                                                                    |
+| P3 — Heavy/infra      | Jitsi Meet embed, WA scale-up ([#15](https://github.com/katsugtgz/openbizcrm/issues/15)), AI GA (assistant + meeting recap PDF) | Done (gracefully degrades when external env vars unset)                 |
 
 Deploy split (detail: [docs/infra-deploy.md](./docs/infra-deploy.md)):
 
-| Aspect | Cloudflare Pages | Vercel Hobby |
-| ------ | ---------------- | ------------ |
-| Role | **Prod** | **Demo only** |
-| Revenue use? | Yes | **No — Hobby ToS is non-commercial** |
-| Database | Neon Singapore (`DB_DRIVER=neon`) | Anything but the prod DB |
-| `AUTH_FAKE` | **Never `1`** | `1` allowed for demos |
+| Aspect       | Cloudflare Pages                  | Vercel Hobby                         |
+| ------------ | --------------------------------- | ------------------------------------ |
+| Role         | **Prod**                          | **Demo only**                        |
+| Revenue use? | Yes                               | **No — Hobby ToS is non-commercial** |
+| Database     | Neon Singapore (`DB_DRIVER=neon`) | Anything but the prod DB             |
+| `AUTH_FAKE`  | **Never `1`**                     | `1` allowed for demos                |
 
 More: [review gates](./docs/review-gates.md), [WhatsApp
 rollout](./docs/whatsapp-rollout.md), [module
@@ -169,14 +169,14 @@ spec](./docs/SPEC-shell-and-tracks.md).
 - [x] Landing page (Indonesian marketing page, text-morph hero, disclaimer)
 - [x] Demo seed script (idempotent, env-guarded, all tracks)
 - [x] Review gates per track + seed coverage matrix
-- [x] WhatsApp notify/auto-reply/blast libraries + worker pacing (socket wiring still open)
+- [x] WhatsApp notify/auto-reply/blast libraries + worker pacing
 - [x] Infra decisions (Neon Singapore pin, Pages-vs-Vercel split, Ably escape hatch)
 - [x] Locked phasing P0–P3
 - [x] Penalty points, Ctrl+K palette, chat voice notes
 - [x] Money coverage gate (≥90%) + Playwright shell smoke
-- [ ] WhatsApp Baileys socket wiring (outbox contract + worker seam ready)
-- [ ] Jitsi Meet embed (self-host)
-- [ ] Production WhatsApp session + public AI gateway URL
+- [x] WhatsApp Baileys socket wiring, QR/disconnect UI (`/whatsapp`, `/api/whatsapp/session`), announcement notify, outbox `dedupe_key`, and live-socket tests
+- [x] Jitsi Meet embed in Obrolan (`JITSI_DOMAIN` / graceful unconfigured fallback)
+- [x] AI Assistant + AI Meeting Recap (recording/transcript → summary → PDF) + `AI_GATEWAY_URL` gateway support
 
 ## Contributing
 

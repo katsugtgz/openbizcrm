@@ -70,6 +70,7 @@ export type HrNotifyEvent =
       severity: PenaltySeverity;
       points: number;
       reason: string;
+      penaltyId?: string;
     };
 
 export type WaNotifyResult =
@@ -178,6 +179,7 @@ async function sendOne(
         await notifyLateAttendance(userId, orgId, {
           ...target,
           date: event.date,
+          dedupeKey: `late:${event.date}:${event.employeeId}`,
         }),
       );
     case "payroll_posted":
@@ -185,6 +187,7 @@ async function sendOne(
         await notifyPayslipReady(userId, orgId, {
           ...target,
           periodLabel: `${MONTH_LABELS[event.month - 1]} ${event.year}`,
+          dedupeKey: `payslip:${event.year}-${event.month}:${event.employeeId}`,
         }),
       );
     case "penalty_issued":
@@ -194,6 +197,7 @@ async function sendOne(
           severity: event.severity,
           points: event.points,
           reason: event.reason,
+          dedupeKey: `penalty:${event.penaltyId ?? `${event.employeeId}:${event.points}:${event.reason.trim().slice(0, 32)}`}`,
         }),
       );
   }

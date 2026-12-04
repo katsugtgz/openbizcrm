@@ -35,6 +35,7 @@ describe("hrm repos integration", () => {
   let createLeaveRequest!: HrmRepo["createLeaveRequest"];
   let updateEmployee!: HrmRepo["updateEmployee"];
   let throwIfLinkRace!: HrmRepo["throwIfLinkRace"];
+  let throwIfEmployeeConstraintError!: HrmRepo["throwIfEmployeeConstraintError"];
 
   beforeAll(async () => {
     if (process.env.RUN_DB_TESTS !== "1") return;
@@ -55,6 +56,7 @@ describe("hrm repos integration", () => {
       createLeaveRequest,
       updateEmployee,
       throwIfLinkRace,
+      throwIfEmployeeConstraintError,
     } = await import("@/lib/repos/hrm-repo"));
   });
 
@@ -319,20 +321,116 @@ describe("hrm repos integration", () => {
       /sudah tertaut/,
     );
 
-    // Mapping cabang deterministik: bentuk drizzle asli + passthrough.
+    // Mapping cabang deterministik: bentuk drizzle asli + H5 + passthrough.
     const drizzleRace = Object.assign(new Error("duplicate key"), {
       cause: { code: "23505", constraint: "employees_org_user_unique" },
     });
     expect(() => throwIfLinkRace(drizzleRace)).toThrow(/sudah tertaut/);
-    const otherConstraint = Object.assign(new Error("duplicate key"), {
+    const dupEmpNo = Object.assign(new Error("duplicate key"), {
       cause: { code: "23505", constraint: "employees_org_no_unique" },
     });
-    expect(() => throwIfLinkRace(otherConstraint)).toThrow(otherConstraint);
+    expect(() => throwIfEmployeeConstraintError(dupEmpNo)).toThrow(
+      /Nomor karyawan sudah dipakai/,
+    );
+    await expect(
+      createEmployee(owner.id, org.id, {
+        ...base,
+        employeeNo: "RACE-A",
+        name: "Duplikat No",
+      }),
+    ).rejects.toThrow(/Nomor karyawan sudah dipakai/);
+    const otherConstraint = Object.assign(new Error("duplicate key"), {
+      cause: { code: "23505", constraint: "employees_pkey" },
+    });
+    expect(() => throwIfEmployeeConstraintError(otherConstraint)).toThrow(
+      otherConstraint,
+    );
     const notNull = Object.assign(new Error("null value"), {
       cause: { code: "23502", constraint: "employees_name_check" },
     });
-    expect(() => throwIfLinkRace(notNull)).toThrow(notNull);
+    expect(() => throwIfEmployeeConstraintError(notNull)).toThrow(notNull);
   });
+
+  itDb(
+    "createLeaveRequest: menolak tanggal bertumpang tindih secara atomik, mengizinkan setelah reject (M11)",
+    async () => {
+      const owner = await createUser({
+        workosUserId: `it-hrm-ov-owner-${suffix}`,
+        email: `it-hrm-ov-owner-${suffix}@test.id`,
+      });
+      createdUserIds.push(owner.id);
+      const approver = await createUser({
+        workosUserId: `it-hrm-ov-app-${suffix}`,
+        email: `it-hrm-ov-app-${suffix}@test.id`,
+      });
+      createdUserIds.push(approver.id);
+      const org = await createOrg(
+        { name: "Overlap Org", slug: `it-hrm-ov-${suffix}` },
+        owner.id,
+      );
+      createdOrgIds.push(org.id);
+      await addMember(owner.id, org.id, approver.id, "admin");
+
+      const emp = await createEmployee(owner.id, org.id, {
+        employeeNo: "OV-1",
+        name: "Overlap Emp",
+        taxStatus: "TK0",
+        baseSalary: 5_000_000,
+      });
+
+      const { request: first } = await createLeaveRequest(owner.id, org.id, {
+        employeeId: emp.id,
+        type: "cuti",
+        startDate: "2026-08-10",
+        endDate: "2026-08-12",
+        approverId: approver.id,
+      });
+
+      // Rentang tumpang-tindih saat masih pending harus ditolak.
+      await expect(
+        createLeaveRequest(owner.id, org.id, {
+          employeeId: emp.id,
+          type: "cuti",
+          startDate: "2026-08-11",
+          endDate: "2026-08-13",
+          approverId: approver.id,
+        }),
+      ).rejects.toThrow(/bertumpang tindih/);
+
+      // Setelah ditolak, tanggal yang sama boleh diajukan lagi.
+      await actLeaveApproval(approver.id, org.id, first.id, "reject");
+      const { request: retry } = await createLeaveRequest(owner.id, org.id, {
+        employeeId: emp.id,
+        type: "cuti",
+        startDate: "2026-08-11",
+        endDate: "2026-08-12",
+        approverId: approver.id,
+      });
+      expect(retry.startDate).toBe("2026-08-11");
+
+      // Dua pengajuan paralel pada tanggal tumpang tindih: tepat 1 menang.
+      const concurrent = await Promise.allSettled([
+        createLeaveRequest(owner.id, org.id, {
+          employeeId: emp.id,
+          type: "izin",
+          startDate: "2026-09-01",
+          endDate: "2026-09-02",
+          approverId: approver.id,
+        }),
+        createLeaveRequest(owner.id, org.id, {
+          employeeId: emp.id,
+          type: "izin",
+          startDate: "2026-09-02",
+          endDate: "2026-09-03",
+          approverId: approver.id,
+        }),
+      ]);
+      expect(concurrent.filter((r) => r.status === "fulfilled")).toHaveLength(
+        1,
+      );
+      expect(concurrent.filter((r) => r.status === "rejected")).toHaveLength(1);
+    },
+  );
 
   itDb("unchanged link skips validation after member departure", async () => {
     const owner = await createUser({

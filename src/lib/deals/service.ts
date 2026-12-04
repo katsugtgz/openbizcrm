@@ -3,7 +3,12 @@ import { db } from "@/db";
 import { crmDeals, crmStages } from "@/db/schema";
 import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
-import { normalizeStageName, type CrmDeal } from "@/lib/repos/crm-repo";
+import {
+  assertDealOwnerOrAdmin,
+  normalizeStageName,
+  type CrmDeal,
+} from "@/lib/repos/crm-repo";
+import { ValidationError } from "@/lib/safe-redirect-error";
 
 export type QuotationStatus = "draft" | "sent" | "accepted" | "rejected";
 
@@ -29,9 +34,9 @@ export async function closeDeal(
   dealId: string,
   outcome: "won" | "lost",
 ): Promise<CrmDeal> {
-  await requireOrgRole(userId, orgId, "member");
+  const { role } = await requireOrgRole(userId, orgId, "member");
   if (outcome !== "won" && outcome !== "lost") {
-    throw new Error("Outcome harus 'won' atau 'lost'.");
+    throw new ValidationError("Outcome harus 'won' atau 'lost'.");
   }
   return db.transaction(async (tx) => {
     const [deal] = await tx
@@ -40,6 +45,7 @@ export async function closeDeal(
       .where(and(eq(crmDeals.id, dealId), eq(crmDeals.orgId, orgId)))
       .limit(1);
     if (!deal) throw new NotFoundError("Deal tidak ditemukan.");
+    assertDealOwnerOrAdmin(deal, userId, role);
     // Sudah closed: outcome sama = idempoten; outcome lain = konflik, lempar
     // (UI tidak boleh melaporkan outcome yang tidak pernah diterapkan).
     if (deal.status !== "open") {
@@ -61,8 +67,10 @@ export async function closeDeal(
         if (fresh) return fresh;
         // Basinya: deal berpindah sejak pre-read — lanjut ke close berikutnya.
       } else {
-        throw new Error(
-          `Deal sudah ${deal.status}; tidak bisa ditutup sebagai ${outcome}.`,
+        throw new ValidationError(
+          deal.status === "won"
+            ? "Deal sudah won; tidak bisa ditutup sebagai lost."
+            : "Deal sudah lost; tidak bisa ditutup sebagai won.",
         );
       }
     }
@@ -71,7 +79,7 @@ export async function closeDeal(
     // tidak bisa mundur di bawah kaki kita; sent yang ter-accept konkuren
     // tinggal retry.
     if (outcome === "won" && deal.quotationStatus !== "accepted") {
-      throw new Error(
+      throw new ValidationError(
         "Deal hanya bisa dimenangkan setelah quotation diterima (accepted).",
       );
     }
@@ -94,8 +102,10 @@ export async function closeDeal(
       );
     }
     if (matches.length > 1) {
-      throw new Error(
-        `Ambigu: ${matches.length} stage bernama Close ${outcome === "won" ? "Won" : "Lost"} di pipeline; rapikan nama stage dahulu.`,
+      throw new ValidationError(
+        outcome === "won"
+          ? "Ambigu: lebih dari satu stage bernama Close Won di pipeline; rapikan nama stage dahulu."
+          : "Ambigu: lebih dari satu stage bernama Close Lost di pipeline; rapikan nama stage dahulu.",
       );
     }
     const stage = matches[0];
@@ -137,8 +147,12 @@ export async function closeDeal(
         .where(and(eq(crmDeals.id, dealId), eq(crmDeals.orgId, orgId)))
         .limit(1);
       if (!any) throw new NotFoundError("Deal tidak ditemukan.");
-      throw new Error(
-        `Deal sudah ${any.status}; tidak bisa ditutup sebagai ${outcome}.`,
+      throw new ValidationError(
+        any.status === "won"
+          ? "Deal sudah won; tidak bisa ditutup sebagai lost."
+          : any.status === "lost"
+            ? "Deal sudah lost; tidak bisa ditutup sebagai won."
+            : "Deal berubah status saat ditutup.",
       );
     }
     // Audit ikut tx yang sama: tulis close tanpa jejak audit tidak bisa
@@ -173,7 +187,7 @@ export async function setQuotationStatus(
   dealId: string,
   next: QuotationStatus,
 ): Promise<CrmDeal> {
-  await requireOrgRole(userId, orgId, "member");
+  const { role } = await requireOrgRole(userId, orgId, "member");
   return db.transaction(async (tx) => {
     const [deal] = await tx
       .select()
@@ -181,16 +195,17 @@ export async function setQuotationStatus(
       .where(and(eq(crmDeals.id, dealId), eq(crmDeals.orgId, orgId)))
       .limit(1);
     if (!deal) throw new NotFoundError("Deal tidak ditemukan.");
+    assertDealOwnerOrAdmin(deal, userId, role);
     if (deal.status !== "open") {
-      throw new Error(
-        `Quotation deal yang sudah ${deal.status} tidak bisa diubah.`,
+      throw new ValidationError(
+        deal.status === "won"
+          ? "Quotation deal yang sudah won tidak bisa diubah."
+          : "Quotation deal yang sudah lost tidak bisa diubah.",
       );
     }
     const allowed = QUOTATION_TRANSITIONS[deal.quotationStatus] ?? [];
     if (!allowed.includes(next)) {
-      throw new Error(
-        `Transisi quotation tidak valid: ${deal.quotationStatus} -> ${next}.`,
-      );
+      throw new ValidationError("Transisi quotation tidak valid.");
     }
     const [row] = await tx
       .update(crmDeals)
@@ -215,13 +230,13 @@ export async function setQuotationStatus(
         .where(and(eq(crmDeals.id, dealId), eq(crmDeals.orgId, orgId)))
         .limit(1);
       if (current && current.status !== "open") {
-        throw new Error(
-          `Quotation deal yang sudah ${current.status} tidak bisa diubah.`,
+        throw new ValidationError(
+          current.status === "won"
+            ? "Quotation deal yang sudah won tidak bisa diubah."
+            : "Quotation deal yang sudah lost tidak bisa diubah.",
         );
       }
-      throw new Error(
-        `Transisi quotation tidak valid: ${deal.quotationStatus} -> ${next}.`,
-      );
+      throw new ValidationError("Transisi quotation tidak valid.");
     }
     await recordAudit(
       {

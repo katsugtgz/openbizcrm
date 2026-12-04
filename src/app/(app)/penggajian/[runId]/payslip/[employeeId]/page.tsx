@@ -6,6 +6,7 @@ import { employees, payslips } from "@/db/schema";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { hasRole, requireOrgRole } from "@/lib/org-scope";
+import { isUuid } from "@/app/api/_lib/guards";
 import { PayrollError, getRun } from "@/lib/payroll/service";
 import { formatIDR } from "@/lib/money";
 import { formatTaxStatus } from "@/lib/hrm/tax-status";
@@ -58,6 +59,7 @@ export default async function PayslipPage({
     session.getSession(),
   ]);
   if (!user) redirect("/login");
+  if (!isUuid(runId) || !isUuid(employeeId)) notFound();
   // WorkOS session IDs -> internal UUIDs (cubic P1).
   const ids = await resolveSessionIds(user);
   if (!ids) throw new Error("Tidak ada organisasi aktif.");
@@ -128,6 +130,12 @@ export default async function PayslipPage({
           />
           <Row label="BPJS JHT (2%)" value={formatIDR(b.bpjs.jhtEmployee)} />
           <Row label="BPJS JP (1%)" value={formatIDR(b.bpjs.jpEmployee)} />
+          {(b.loanDeduction ?? 0) > 0 && (
+            <Row
+              label="Cicilan Pinjaman"
+              value={formatIDR(b.loanDeduction ?? 0)}
+            />
+          )}
           <Row label="Total Potongan" value={formatIDR(b.deductions)} bold />
         </section>
 
@@ -141,7 +149,11 @@ export default async function PayslipPage({
 
 async function loadBreakdown(orgId: string, runId: string, employeeId: string) {
   const [row] = await db
-    .select({ breakdown: payslips.breakdown, employeeName: employees.name, ownerUserId: employees.userId })
+    .select({
+      breakdown: payslips.breakdown,
+      employeeName: employees.name,
+      ownerUserId: employees.userId,
+    })
     .from(payslips)
     .innerJoin(employees, eq(employees.id, payslips.employeeId))
     .where(
@@ -153,5 +165,9 @@ async function loadBreakdown(orgId: string, runId: string, employeeId: string) {
     )
     .limit(1);
   if (!row) return null;
-  return { ...row.breakdown, name: row.employeeName, ownerUserId: row.ownerUserId };
+  return {
+    ...row.breakdown,
+    name: row.employeeName,
+    ownerUserId: row.ownerUserId,
+  };
 }

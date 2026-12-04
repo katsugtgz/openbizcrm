@@ -11,10 +11,23 @@ import { PgDialect } from "drizzle-orm/pg-core";
 const fake = vi.hoisted(() => ({
   staff: [] as Array<Record<string, unknown>>,
   slips: [] as Array<Record<string, unknown>>,
+  loans: [] as Array<{
+    loanId: string;
+    employeeId: string;
+    monthlyInstallment: number;
+    installmentsPaid: number;
+    installmentsTotal: number;
+    remainingInstallments: number;
+  }>,
+  loanUpdates: [] as Array<Record<string, unknown>>,
   /** Size of every payslips INSERT statement: one element = one statement. */
   slipInserts: [] as number[],
-  /** Arguments of every innerJoin: [joined table, ON condition]. */
+  /** Arguments of every join (innerJoin / leftJoin): [joined table, ON condition]. */
   joins: [] as unknown[][],
+  /** Captured WHERE conditions from select queries. */
+  wheres: [] as unknown[],
+  /** Role returned by mocked requireOrgRole. */
+  role: "admin" as "owner" | "admin" | "member",
   /**
    * Ceiling of the real drivers, so a roster too large for one statement
    * fails here as it fails against the database. Postgres takes at most
@@ -36,7 +49,14 @@ vi.mock("@/db", () => {
         fake.joins.push(args);
         return c;
       },
-      where: () => c,
+      leftJoin: (...args: unknown[]) => {
+        fake.joins.push(args);
+        return c;
+      },
+      where: (arg: unknown) => {
+        fake.wheres.push(arg);
+        return c;
+      },
       limit: () => c,
       then: (done: (v: unknown[]) => unknown) => done([]),
     };
@@ -47,6 +67,20 @@ vi.mock("@/db", () => {
       select: () => chain(),
       transaction: async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          select: () => ({
+            from: () => ({
+              where: () => ({
+                for: async () => fake.loans,
+              }),
+            }),
+          }),
+          update: () => ({
+            set: (patch: Record<string, unknown>) => ({
+              where: async () => {
+                fake.loanUpdates.push(patch);
+              },
+            }),
+          }),
           insert: () => ({
             // The run arrives as one object; the slips as one multi-row
             // batch (array of rows).
@@ -80,8 +114,9 @@ vi.mock("@/db", () => {
   };
 });
 
-vi.mock("@/lib/org-scope", () => ({
-  requireOrgRole: async () => ({ role: "admin" }),
+vi.mock("@/lib/org-scope", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/org-scope")>()),
+  requireOrgRole: async () => ({ role: fake.role }),
 }));
 vi.mock("@/lib/repos/hrm-repo", () => ({
   listEmployeesForPayroll: async () => fake.staff,
@@ -92,10 +127,14 @@ vi.mock("@/lib/repos/audit-repo", () => ({
 vi.mock("@/lib/whatsapp/hr-notify", () => ({
   sendWaNotifyBatch: vi.fn(async () => []),
 }));
+vi.mock("@/lib/hrm/savings-loans-service", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/hrm/savings-loans-service")>()),
+  listActiveLoanInstallmentsForOrg: async () => fake.loans,
+}));
 
 import { recordAudit } from "@/lib/repos/audit-repo";
 import { sendWaNotifyBatch } from "@/lib/whatsapp/hr-notify";
-import { runPayroll } from "./service";
+import { listPayslips, previewPayrollTotals, runPayroll } from "./service";
 
 const ORG = "11111111-1111-4111-8111-111111111111";
 const USER = "22222222-2222-4222-8222-222222222222";
@@ -114,8 +153,12 @@ function emp(id: string, status = "active") {
 beforeEach(() => {
   vi.clearAllMocks();
   fake.slips = [];
+  fake.loans = [];
+  fake.loanUpdates = [];
   fake.slipInserts = [];
   fake.joins = [];
+  fake.wheres = [];
+  fake.role = "admin";
   fake.staff = [emp("a"), emp("b", "inactive"), emp("c")];
 });
 
@@ -237,5 +280,51 @@ describe("runPayroll — unpaid leave join", () => {
     );
     expect(join?.sql).toContain('"approval_requests"."organization_id" =');
     expect(join?.params).toContain(ORG);
+  });
+});
+
+describe("listPayslips — role scoping (M2)", () => {
+  it("filters by employees.userId for member, but not for admin", async () => {
+    const dialect = new PgDialect();
+    const RUN = "33333333-3333-4333-8333-333333333333";
+
+    fake.role = "member";
+    await listPayslips(USER, ORG, RUN);
+    const memberWhere = dialect.sqlToQuery(fake.wheres[0] as SQL);
+    expect(memberWhere.sql).toContain('"employees"."user_id" =');
+    expect(memberWhere.params).toContain(USER);
+
+    fake.wheres = [];
+    fake.role = "admin";
+    await listPayslips(USER, ORG, RUN);
+    const adminWhere = dialect.sqlToQuery(fake.wheres[0] as SQL);
+    expect(adminWhere.sql).not.toContain('"employees"."user_id" =');
+  });
+});
+
+describe("payroll — active loan installment deduction", () => {
+  it("previewPayrollTotals and runPayroll deduct active loan installments and update progress", async () => {
+    const baseline = await previewPayrollTotals(ORG, 2026, 11);
+    fake.loans = [
+      {
+        loanId: "44444444-4444-4444-8444-444444444444",
+        employeeId: "a",
+        monthlyInstallment: 750_000,
+        installmentsPaid: 1,
+        installmentsTotal: 2,
+        remainingInstallments: 1,
+      },
+    ];
+    const withLoan = await previewPayrollTotals(ORG, 2026, 11);
+    expect(withLoan.totalBruto).toBe(baseline.totalBruto);
+    expect(withLoan.totalNet).toBe(baseline.totalNet - 750_000);
+
+    const { payslips } = await runPayroll(USER, ORG, { year: 2026, month: 11 });
+    const slipA = payslips.find((p) => p.employeeId === "a")!;
+    const slipC = payslips.find((p) => p.employeeId === "c")!;
+    expect(slipA.breakdown.loanDeduction).toBe(750_000);
+    expect(slipC.breakdown.loanDeduction).toBe(0);
+    expect(payslips.reduce((sum, p) => sum + p.net, 0)).toBe(withLoan.totalNet);
+    expect(fake.loanUpdates).toEqual([{ installmentsPaid: 2, status: "paid" }]);
   });
 });

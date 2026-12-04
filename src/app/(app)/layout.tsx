@@ -2,7 +2,11 @@ import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
-import { getOrg } from "@/lib/repos/org-repo";
+import {
+  getOrg,
+  listUserOrgs,
+  type UserOrgSummary,
+} from "@/lib/repos/org-repo";
 import { AppShell } from "@/components/app-shell";
 import { BrandMark } from "@/components/brand-mark";
 import { Toaster } from "@/components/ui/sonner";
@@ -31,11 +35,17 @@ async function AuthenticatedShell({
     user.email.split("@")[0];
 
   let organizationName: string | null = null;
+  let activeOrgId: string | null = null;
+  let organizations: UserOrgSummary[] = [];
   try {
     const ids = await resolveSessionIds(user);
     if (ids) {
-      const org = await getOrg(ids.orgId);
-      organizationName = org?.name ?? null;
+      activeOrgId = ids.orgId;
+      organizations = await listUserOrgs(ids.userId);
+      organizationName =
+        organizations.find((o) => o.id === ids.orgId)?.name ??
+        (await getOrg(ids.orgId))?.name ??
+        null;
     }
   } catch {
     // Non-fatal: fallback ke organizationId / "Organisasi" di AppShell.
@@ -46,9 +56,11 @@ async function AuthenticatedShell({
       user={{
         name: displayName,
         email: user.email,
-        organizationId: user.organizationId ?? null,
+        organizationId: activeOrgId ?? user.organizationId ?? null,
         organizationName,
       }}
+      organizations={organizations}
+      activeOrgId={activeOrgId}
     >
       {children}
       <Toaster position="top-right" richColors />
