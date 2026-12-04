@@ -100,41 +100,57 @@ describe("chat room auto-scroll", () => {
     // Pembaca sudah naik ke atas, lalu kotak daftar membesar sampai isinya
     // pas muat (keyboard menutup, jendela membesar). Tidak ada event scroll
     // dan belum ada pesan baru: hanya pengamat ukuran yang tahu.
-    let resize = () => {};
+    const observed = new Map<Element, () => void>();
     vi.stubGlobal(
       "ResizeObserver",
       class {
+        private readonly callback: () => void;
+        private readonly targets = new Set<Element>();
         constructor(callback: () => void) {
-          resize = callback;
+          this.callback = callback;
         }
-        observe() {}
-        disconnect() {}
+        observe(target: Element) {
+          this.targets.add(target);
+          observed.set(target, this.callback);
+        }
+        unobserve(target: Element) {
+          this.targets.delete(target);
+          observed.delete(target);
+        }
+        disconnect() {
+          for (const target of this.targets) {
+            observed.delete(target);
+          }
+          this.targets.clear();
+        }
       },
     );
     try {
-      const { rerender, box } = openAtBottom();
+      const { rerender, unmount, box } = openAtBottom();
+      const list = screen.getByRole("list", { name: "Pesan" });
+      expect(observed.has(list)).toBe(true);
+
       box.scrollTop = 0;
-      fireEvent.scroll(screen.getByRole("list", { name: "Pesan" }));
-      box.scrollHeight = 200;
-      resize();
+      fireEvent.scroll(list);
+      box.clientHeight = 600;
+      observed.get(list)?.();
 
       // Pesan berikutnya membuat daftar meluber lagi: tetap diikuti.
-      box.scrollHeight = 300;
+      box.scrollHeight = 700;
       rerender(
         <ChatRoom
           conversationId="c1"
-          messages={[
-            message("m1", "Halo"),
-            message("m2", "Pendek"),
-            message("m3", "Lagi"),
-          ]}
+          messages={[message("m1", "Halo"), message("m2", "Lagi")]}
         />,
       );
 
-      // Dasar daftar: isi 300px - jendela 200px. Tanpa pengamat ukuran
+      // Dasar daftar: isi 700px - jendela 600px. Tanpa pengamat ukuran
       // pembaca tetap di atas (scrollTop 0): saat pesan tiba daftar sudah
       // meluber lagi.
       expect(box.scrollTop).toBe(100);
+
+      unmount();
+      expect(observed.has(list)).toBe(false);
     } finally {
       vi.unstubAllGlobals();
     }

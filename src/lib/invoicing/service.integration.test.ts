@@ -490,11 +490,11 @@ describe("invoicing integration", () => {
       await db
         .insert(invoices)
         .values([
-          invoice(1, "draft", 5_000_000, 0),
+          invoice(1, "draft", 5_000_000, 500_000),
           invoice(2, "sent", 10_000_000, 0),
           invoice(3, "overdue", 20_000_000, 5_000_000),
           invoice(4, "paid", 7_000_000, 7_000_000),
-          invoice(5, "cancelled", 3_000_000, 0),
+          invoice(5, "cancelled", 3_000_000, 1_000_000),
         ]);
 
       expect(await svc.getInvoiceStats(o.orgId)).toEqual({
