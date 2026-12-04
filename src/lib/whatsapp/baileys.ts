@@ -21,12 +21,11 @@ import type {
   WASocket,
 } from "baileys";
 import { findAutoReply } from "./auto-reply";
-import { WHATSAPP_TRANSITIONS, type WhatsappStatus } from "./session-state";
 import {
   enqueueWhatsappMessage,
+  phoneToJid,
   requireSession,
   transitionWhatsappSession,
-  updateSessionQr,
 } from "./service";
 import { computeRetryBackoffMs, sleep, type WaSender } from "./worker";
 
@@ -67,18 +66,6 @@ export type BaileysSocketFactory = (
 ) => Promise<BaileysSocketLike>;
 
 /**
- * Normalkan nomor lokal ke JID pengguna: `08...`, `+628...`, `628...` menjadi
- * `628...@s.whatsapp.net` (aturan `0` menjadi `62` sama dengan
- * `normalizePhone` di notify.ts). Null bila bukan 7-16 digit: baris outbox
- * hanya divalidasi tidak-kosong, nomor rusak tidak boleh sampai ke socket.
- */
-export function phoneToJid(phone: string): string | null {
-  let digits = phone.replace(/\D/g, "");
-  if (digits.startsWith("0")) digits = `62${digits.slice(1)}`;
-  return /^\d{7,16}$/.test(digits) ? `${digits}@s.whatsapp.net` : null;
-}
-
-/**
  * Nomor telepon dari JID pengguna, dengan atau tanpa device id
  * (`6281234567890:12@s.whatsapp.net`). Hanya JID `@s.whatsapp.net` yang
  * berupa nomor. Grup, LID, newsletter, dan broadcast mengembalikan null supaya
@@ -89,37 +76,6 @@ export function jidToPhone(jid: string | null | undefined): string | null {
   if (server !== "s.whatsapp.net") return null;
   const digits = user.split(":")[0] ?? "";
   return /^\d+$/.test(digits) ? digits : null;
-}
-
-/**
- * Langkah transisi dari satu status ke status lain, mengikuti graf di
- * `WHATSAPP_TRANSITIONS`. Event socket bisa datang saat status di DB sudah
- * tidak sesuai (mis. `open` langsung dari `disconnected` lewat creds yang
- * tersimpan), jadi worker berjalan lewat jalur yang sah dan tidak pernah
- * meminta lompatan yang ditolak mesin status.
- */
-export function transitionPath(
-  from: WhatsappStatus,
-  to: WhatsappStatus,
-): WhatsappStatus[] {
-  if (from === to) return [];
-  const seen = new Set<WhatsappStatus>([from]);
-  let frontier: WhatsappStatus[][] = [[from]];
-  while (frontier.length > 0) {
-    const next: WhatsappStatus[][] = [];
-    for (const path of frontier) {
-      for (const step of WHATSAPP_TRANSITIONS.get(path[path.length - 1]!) ??
-        []) {
-        if (seen.has(step)) continue;
-        const extended = [...path, step];
-        if (step === to) return extended.slice(1);
-        seen.add(step);
-        next.push(extended);
-      }
-    }
-    frontier = next;
-  }
-  return [];
 }
 
 /** Kode putus dari error gaya Boom (`error.output.statusCode`). */
@@ -297,18 +253,13 @@ class BaileysSessionImpl implements BaileysSession {
       this.open = true;
       this.attempts = 0;
       const phone = jidToPhone(sock.user?.id);
-      this.enqueue(() => this.apply("connected", { phone }));
+      this.enqueue(() => this.onOpen(phone));
     } else if (connection === "close") {
       this.onSocketClosed(sock, lastDisconnect?.error);
     } else if (connection === "connecting") {
       // Hanya `qr` ke `connecting` yang sah. `connecting` pertama dari
-      // `disconnected` dibiarkan: jalur ke `connecting` dari sana lewat `qr`,
-      // dan QR asli menyusul. Tanpa itu status sempat `qr` tanpa payload.
-      this.enqueue(async () => {
-        if ((await requireSession(this.orgId)).status === "qr") {
-          await this.apply("connecting");
-        }
-      });
+      // `disconnected` dibiarkan sampai QR atau `open` datang.
+      this.enqueue(() => this.onConnecting());
     }
   }
 
@@ -318,7 +269,7 @@ class BaileysSessionImpl implements BaileysSession {
     // yang datang sekarang wajib gagal cepat, bukan menunggu socket mati.
     this.sock = null;
     this.open = false;
-    this.enqueue(() => this.apply("disconnected"));
+    this.enqueue(() => this.onClosed());
 
     const code = disconnectStatusCode(error);
     if (code === LOGGED_OUT_STATUS_CODE) {
@@ -365,31 +316,53 @@ class BaileysSessionImpl implements BaileysSession {
       );
   }
 
-  /** Bawa status sesi ke `target` lewat jalur transisi yang sah (`transitionPath`). */
-  private async apply(
-    target: WhatsappStatus,
-    extra?: { qrCode?: string; phone?: string | null },
-  ): Promise<void> {
+  private async saveQr(qrCode: string): Promise<void> {
     const { status } = await requireSession(this.orgId);
-    for (const step of transitionPath(status, target)) {
-      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- transisi status berantai: tiap langkah mensyaratkan status hasil langkah sebelumnya
+    if (status !== "disconnected" && status !== "qr") {
       await transitionWhatsappSession(
         this.opts.userId,
         this.orgId,
-        step,
-        extra,
+        "disconnected",
+      );
+    }
+    await transitionWhatsappSession(this.opts.userId, this.orgId, "qr", {
+      qrCode,
+    });
+  }
+
+  private async onConnecting(): Promise<void> {
+    if ((await requireSession(this.orgId)).status === "qr") {
+      await transitionWhatsappSession(
+        this.opts.userId,
+        this.orgId,
+        "connecting",
       );
     }
   }
 
-  private async saveQr(qrCode: string): Promise<void> {
-    // QR diperbarui tiap ~20 detik selama menunggu scan. `qr` ke `qr` bukan
-    // transisi sah, jadi saat status sudah `qr` hanya payload QR yang ditulis.
-    if ((await requireSession(this.orgId)).status === "qr") {
-      await updateSessionQr(this.orgId, qrCode);
-      return;
+  private async onOpen(phone: string | null): Promise<void> {
+    const { status } = await requireSession(this.orgId);
+    if (status === "connected") return;
+    if (status === "qr") {
+      await transitionWhatsappSession(
+        this.opts.userId,
+        this.orgId,
+        "connecting",
+      );
     }
-    await this.apply("qr", { qrCode });
+    await transitionWhatsappSession(this.opts.userId, this.orgId, "connected", {
+      phone,
+    });
+  }
+
+  private async onClosed(): Promise<void> {
+    if ((await requireSession(this.orgId)).status !== "disconnected") {
+      await transitionWhatsappSession(
+        this.opts.userId,
+        this.orgId,
+        "disconnected",
+      );
+    }
   }
 
   private onMessagesUpsert(

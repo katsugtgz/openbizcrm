@@ -19,6 +19,7 @@
  *    resolve yang gagal melepas klaim (releaseClaimedOutbox) agar baris
  *    tidak yatim di `sending`; reclaim ber-lease (lihat service).
  */
+import { BLAST_DEFAULT_RATE_PER_MINUTE, blastIntervalMs } from "./blast";
 import {
   claimOutbox,
   listQueuedOutbox,
@@ -26,6 +27,11 @@ import {
   releaseClaimedOutbox,
   resolveOutbox,
 } from "./service";
+
+/** Jeda antar-kirim bawaan worker, selaras dengan laju aman blast (20 pesan/menit). */
+export const DEFAULT_MIN_INTERVAL_MS = blastIntervalMs(
+  BLAST_DEFAULT_RATE_PER_MINUTE,
+);
 
 /** Batas tunggu satu pengiriman sebelum dianggap gagal (lalu di-retry). */
 export const SENDER_TIMEOUT_MS = 30_000;
@@ -287,14 +293,16 @@ export function resolveWorkerTransport(
   return "stub";
 }
 
-/** Pacing antar-kirim bawaan worker: WA_MIN_INTERVAL_MS (angka > 0) atau 3000. */
+/** Pacing antar-kirim bawaan worker: WA_MIN_INTERVAL_MS (angka > 0) atau DEFAULT_MIN_INTERVAL_MS. */
 export function resolveMinIntervalMs(
   env: Record<string, string | undefined>,
 ): number {
   const parsed = Number(env.WA_MIN_INTERVAL_MS);
   // Nilai tidak sah (0, negatif, bukan angka) kembali ke bawaan: tanpa
   // pacing = pelanggaran ban-risk (docs/whatsapp-rollout.md).
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 3_000;
+  return Number.isFinite(parsed) && parsed > 0
+    ? parsed
+    : DEFAULT_MIN_INTERVAL_MS;
 }
 
 // ---------------- guarded main ----------------

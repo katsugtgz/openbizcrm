@@ -79,19 +79,28 @@ describe("whatsapp service integration", () => {
     async () => {
       const o = await makeOrg();
 
-      // disconnected -> qr (sah)
+      // disconnected -> qr (sah) + qr -> qr refresh (sah)
       const s1 = await wa.transitionWhatsappSession(o.userId, o.orgId, "qr", {
         qrCode: "QR123",
       });
       expect(s1.status).toBe("qr");
       expect(s1.qrCode).toBe("QR123");
 
+      const s1Refresh = await wa.transitionWhatsappSession(
+        o.userId,
+        o.orgId,
+        "qr",
+        { qrCode: "QR456" },
+      );
+      expect(s1Refresh.status).toBe("qr");
+      expect(s1Refresh.qrCode).toBe("QR456");
+
       // lompatan qr -> connected invalid
       await expect(
         wa.transitionWhatsappSession(o.userId, o.orgId, "connected"),
       ).rejects.toThrow(wa.InvalidWhatsappTransitionError);
 
-      // qr -> connecting -> connected
+      // qr -> connecting -> connected -> disconnected -> connected (saved creds)
       await wa.transitionWhatsappSession(o.userId, o.orgId, "connecting");
       const s3 = await wa.transitionWhatsappSession(
         o.userId,
@@ -101,6 +110,14 @@ describe("whatsapp service integration", () => {
       );
       expect(s3.status).toBe("connected");
       expect(s3.phone).toBe("+628123");
+
+      await wa.transitionWhatsappSession(o.userId, o.orgId, "disconnected");
+      const sReconnect = await wa.transitionWhatsappSession(
+        o.userId,
+        o.orgId,
+        "connected",
+      );
+      expect(sReconnect.status).toBe("connected");
 
       // enqueue saat connected ok
       const m1 = await wa.enqueueWhatsappMessage(o.userId, o.orgId, {
