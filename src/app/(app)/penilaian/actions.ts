@@ -5,20 +5,17 @@ import { redirect } from "next/navigation";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import {
-  addMaterial,
   assignReviewers,
   closeForm,
   closePeriod,
-  completeCourse,
-  createAnnouncement,
-  createCourse,
   createForm,
   createPeriod,
   publishForm,
+  submitPublicResponse,
   submitResponse,
   updateForm,
 } from "@/lib/review/service";
-import { parseFieldsJson as parseFieldsJsonLib } from "@/lib/review/fields";
+import { parseFieldsJson } from "@/lib/review/validate";
 import { checkPublicThrottle } from "@/app/r/[slug]/guard";
 
 export interface ActionResult {
@@ -42,13 +39,6 @@ function fail(error: unknown): ActionResult {
     error: error instanceof Error ? error.message : "Gagal.",
   };
 }
-
-/**
- * Definisi field dikirim sebagai JSON string dari form (dinamis). Seluruh
- * definisi ditolak bila SATU item pun gagal shape check (cubic
- * penilaian/actions.ts:50) — lihat src/lib/review/fields.ts.
- */
-const parseFieldsJson = (raw: string) => parseFieldsJsonLib(raw);
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -252,7 +242,6 @@ export async function submitPublicResponseAction(
     ) {
       return { ok: false, error: "Terlalu banyak percobaan. Coba lagi." };
     }
-    const { submitPublicResponse } = await import("@/lib/review/service");
     const answers = JSON.parse(
       String(formData.get("answers") ?? "{}"),
     ) as Record<string, unknown>;
@@ -262,71 +251,4 @@ export async function submitPublicResponseAction(
   }
   revalidatePath("/penilaian");
   return { ok: true, message: "Terima kasih, penilaian terkirim." };
-}
-
-// ---------------- LMS + pengumuman ----------------
-
-export async function createCourseAction(
-  formData: FormData,
-): Promise<ActionResult> {
-  const { userId, orgId } = await requireSession();
-  const title = String(formData.get("title") ?? "").trim();
-  try {
-    if (!title) throw new Error("Judul kursus wajib diisi.");
-    await createCourse(userId, orgId, {
-      title,
-      description: String(formData.get("description") ?? "").trim() || null,
-    });
-  } catch (error) {
-    return fail(error);
-  }
-  revalidatePath("/pelatihan");
-  return { ok: true };
-}
-
-export async function addMaterialAction(
-  formData: FormData,
-): Promise<ActionResult> {
-  const { userId, orgId } = await requireSession();
-  try {
-    await addMaterial(userId, orgId, {
-      courseId: String(formData.get("courseId") ?? ""),
-      title: String(formData.get("title") ?? "").trim(),
-      content: String(formData.get("content") ?? "").trim(),
-    });
-  } catch (error) {
-    return fail(error);
-  }
-  revalidatePath("/pelatihan");
-  return { ok: true };
-}
-
-export async function completeCourseAction(
-  formData: FormData,
-): Promise<ActionResult> {
-  const { userId, orgId } = await requireSession();
-  try {
-    await completeCourse(userId, orgId, String(formData.get("courseId") ?? ""));
-  } catch (error) {
-    return fail(error);
-  }
-  revalidatePath("/pelatihan");
-  return { ok: true, message: "Kursus ditandai selesai." };
-}
-
-export async function createAnnouncementAction(
-  formData: FormData,
-): Promise<ActionResult> {
-  const { userId, orgId } = await requireSession();
-  const title = String(formData.get("title") ?? "").trim();
-  const body = String(formData.get("body") ?? "").trim();
-  try {
-    if (!title || !body)
-      throw new Error("Judul dan isi pengumuman wajib diisi.");
-    await createAnnouncement(userId, orgId, { title, body });
-  } catch (error) {
-    return fail(error);
-  }
-  revalidatePath("/pengumuman");
-  return { ok: true };
 }

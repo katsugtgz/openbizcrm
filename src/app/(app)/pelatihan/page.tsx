@@ -3,6 +3,7 @@ import { GraduationCap } from "lucide-react";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
+// TODO(wave-2): switch to listCoursesWithMaterials + listCompletions from "@/lib/lms/service" when updating src/__tests__/batch6-ui-a11y.test.tsx
 import {
   listCompletions,
   listCourses,
@@ -23,7 +24,7 @@ export default async function PelatihanPage() {
   const user = await session.getSession();
   if (!user) redirect("/login");
   const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/");
+  if (!ids) redirect("/dashboard");
   await requireOrgRole(ids.userId, ids.orgId, "member");
   const [courses, completions] = await Promise.all([
     listCourses(ids.orgId),

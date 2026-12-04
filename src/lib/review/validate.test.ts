@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { validateAnswers } from "./validate";
+import {
+  FIELD_TYPES,
+  parseFieldsJson,
+  validateAnswers,
+  validateFieldDefs,
+} from "./validate";
 import type { ReviewFormField } from "@/db/schema";
 
 const fields: ReviewFormField[] = [
@@ -99,5 +104,150 @@ describe("validateAnswers", () => {
     const errors = validateAnswers(proto, {});
     expect(Object.hasOwn(errors, "__proto__")).toBe(true);
     expect(errors.__proto__).toBeTruthy();
+  });
+});
+
+describe("FIELD_TYPES", () => {
+  it("memiliki tepat lima tipe field kanonik", () => {
+    expect([...FIELD_TYPES].sort()).toEqual([
+      "checkbox",
+      "number",
+      "select",
+      "text",
+      "textarea",
+    ]);
+  });
+});
+
+describe("validateFieldDefs", () => {
+  it("lolos untuk semua lima tipe field yang valid", () => {
+    expect(validateFieldDefs(fields)).toBeNull();
+  });
+
+  it("menolak non-array atau elemen bukan objek", () => {
+    expect(
+      validateFieldDefs("bukan" as unknown as ReviewFormField[]),
+    ).toBeTruthy();
+    expect(
+      validateFieldDefs([null] as unknown as ReviewFormField[]),
+    ).toBeTruthy();
+  });
+
+  it("menolak key kosong, berkarakter ilegal, atau duplikat", () => {
+    expect(
+      validateFieldDefs([{ key: "", label: "A", type: "text" }]),
+    ).toBeTruthy();
+    expect(
+      validateFieldDefs([{ key: "skor-1", label: "A", type: "text" }]),
+    ).toBeTruthy();
+    expect(
+      validateFieldDefs([{ key: "skor 1", label: "A", type: "text" }]),
+    ).toBeTruthy();
+    expect(
+      validateFieldDefs([
+        { key: "dup", label: "A", type: "text" },
+        { key: "dup", label: "B", type: "text" },
+      ]),
+    ).toBeTruthy();
+  });
+
+  it("menolak label kosong atau tipe tak dikenal", () => {
+    expect(
+      validateFieldDefs([{ key: "a", label: "   ", type: "text" }]),
+    ).toBeTruthy();
+    expect(
+      validateFieldDefs([
+        { key: "a", label: "A", type: "date" as ReviewFormField["type"] },
+      ]),
+    ).toBeTruthy();
+  });
+
+  it("menolak select tanpa opsi valid atau opsi kosong/non-string", () => {
+    expect(
+      validateFieldDefs([{ key: "p", label: "P", type: "select" }]),
+    ).toBeTruthy();
+    expect(
+      validateFieldDefs([
+        { key: "p", label: "P", type: "select", options: [] },
+      ]),
+    ).toBeTruthy();
+    expect(
+      validateFieldDefs([
+        { key: "p", label: "P", type: "select", options: ["  "] },
+      ]),
+    ).toBeTruthy();
+    expect(
+      validateFieldDefs([
+        {
+          key: "p",
+          label: "P",
+          type: "select",
+          options: [123 as unknown as string],
+        },
+      ]),
+    ).toBeTruthy();
+  });
+
+  it("menolak number dengan min/max non-numerik atau min > max", () => {
+    expect(
+      validateFieldDefs([
+        {
+          key: "n",
+          label: "N",
+          type: "number",
+          min: "1" as unknown as number,
+        },
+      ]),
+    ).toBeTruthy();
+    expect(
+      validateFieldDefs([
+        { key: "n", label: "N", type: "number", min: 5, max: 1 },
+      ]),
+    ).toBeTruthy();
+  });
+});
+
+describe("parseFieldsJson", () => {
+  it("mengurai JSON valid menjadi daftar field", () => {
+    const parsed = parseFieldsJson(JSON.stringify(fields));
+    expect(parsed).toEqual(fields);
+  });
+
+  it("menolak JSON rusak, non-array, atau array kosong", () => {
+    expect(parseFieldsJson("{")).toBeNull();
+    expect(parseFieldsJson("{}")).toBeNull();
+    expect(parseFieldsJson("[]")).toBeNull();
+  });
+
+  it("menolak seluruh definisi bila satu item gagal validasi", () => {
+    expect(
+      parseFieldsJson(
+        JSON.stringify([
+          { key: "ok", label: "OK", type: "text" },
+          { key: "bad-key", label: "Bad", type: "text" },
+        ]),
+      ),
+    ).toBeNull();
+    expect(
+      parseFieldsJson(
+        JSON.stringify([
+          { key: "ok", label: "OK", type: "text" },
+          { key: "sel", label: "Pilih", type: "select", options: [] },
+        ]),
+      ),
+    ).toBeNull();
+    expect(
+      parseFieldsJson(
+        JSON.stringify([
+          { key: "a", label: "A", type: "text" },
+          { key: "a", label: "B", type: "text" },
+        ]),
+      ),
+    ).toBeNull();
+    expect(
+      parseFieldsJson(
+        JSON.stringify([{ key: "a", label: " ", type: "text" }]),
+      ),
+    ).toBeNull();
   });
 });

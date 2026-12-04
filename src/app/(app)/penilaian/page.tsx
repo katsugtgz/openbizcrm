@@ -1,9 +1,10 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { Award, CalendarRange, ClipboardList } from "lucide-react";
+import type { ReviewForm, ReviewPeriod } from "@/db/schema";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
-import { requireOrgRole } from "@/lib/org-scope";
+import { hasRole, requireOrgRole } from "@/lib/org-scope";
 import { listMembers } from "@/lib/repos/member-repo";
 import {
   listForms,
@@ -53,15 +54,7 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
-async function FormsSection({
-  orgId,
-  userId,
-}: {
-  orgId: string;
-  userId: string;
-}) {
-  await requireOrgRole(userId, orgId, "member");
-  const forms = await listForms(orgId);
+function FormsSection({ forms }: { forms: ReviewForm[] }) {
   return (
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
@@ -104,20 +97,17 @@ async function FormsSection({
   );
 }
 
-async function PeriodsSection({
-  orgId,
-  userId,
+function PeriodsSection({
+  periods,
+  forms: allForms,
+  members,
+  isAdmin,
 }: {
-  orgId: string;
-  userId: string;
+  periods: ReviewPeriod[];
+  forms: ReviewForm[];
+  members: Awaited<ReturnType<typeof listMembers>>;
+  isAdmin: boolean;
 }) {
-  const membership = await requireOrgRole(userId, orgId, "member");
-  const isAdmin = membership.role === "admin" || membership.role === "owner";
-  const [periods, allForms, members] = await Promise.all([
-    listPeriods(orgId),
-    listForms(orgId),
-    listMembers(userId, orgId),
-  ]);
   const forms = allForms.filter((f) => f.status === "active");
   const memberOptions = members.map((m) => ({
     id: m.user.id,
@@ -220,7 +210,6 @@ async function MyAssignmentsSection({
   orgId: string;
   userId: string;
 }) {
-  await requireOrgRole(userId, orgId, "member");
   const assignments = await listMyAssignments(userId, orgId);
   const pending = assignments.filter((a) => a.status === "pending");
   return (
@@ -277,7 +266,14 @@ export default async function PenilaianPage() {
   const user = await session.getSession();
   if (!user) redirect("/login");
   const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/");
+  if (!ids) redirect("/dashboard");
+  const membership = await requireOrgRole(ids.userId, ids.orgId, "member");
+  const isAdmin = hasRole(membership.role, "admin");
+  const [forms, periods, members] = await Promise.all([
+    listForms(ids.orgId),
+    listPeriods(ids.orgId),
+    isAdmin ? listMembers(ids.userId, ids.orgId) : Promise.resolve([]),
+  ]);
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
@@ -288,15 +284,25 @@ export default async function PenilaianPage() {
       <Suspense fallback={<SectionSkeleton />}>
         <MyAssignmentsSection orgId={ids.orgId} userId={ids.userId} />
       </Suspense>
-      <Suspense fallback={<SectionSkeleton />}>
-        <AggregateSection orgId={ids.orgId} userId={ids.userId} />
-      </Suspense>
-      <Suspense fallback={<SectionSkeleton />}>
-        <PeriodsSection orgId={ids.orgId} userId={ids.userId} />
-      </Suspense>
-      <Suspense fallback={<SectionSkeleton />}>
-        <FormsSection orgId={ids.orgId} userId={ids.userId} />
-      </Suspense>
+      {isAdmin && (
+        <Suspense fallback={<SectionSkeleton />}>
+          <AggregateSection
+            orgId={ids.orgId}
+            userId={ids.userId}
+            role={membership.role}
+            forms={forms}
+            periods={periods}
+            members={members}
+          />
+        </Suspense>
+      )}
+      <PeriodsSection
+        periods={periods}
+        forms={forms}
+        members={members}
+        isAdmin={isAdmin}
+      />
+      <FormsSection forms={forms} />
     </div>
   );
 }

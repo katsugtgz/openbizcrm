@@ -1,5 +1,80 @@
 import type { ReviewFormField } from "@/db/schema";
 
+/** Tipe field form 360 yang didukung UI maupun validator server. */
+export const FIELD_TYPES: ReadonlySet<string> = new Set([
+  "text",
+  "textarea",
+  "number",
+  "select",
+  "checkbox",
+]);
+
+/** Validasi bentuk definisi field form (murni, dipakai create/update/parse). */
+export function validateFieldDefs(fields: ReviewFormField[]): string | null {
+  if (!Array.isArray(fields)) return "Field harus berupa daftar.";
+  const seen = new Set<string>();
+  for (const item of fields) {
+    if (typeof item !== "object" || item === null) {
+      return "Definisi field harus berupa objek.";
+    }
+    const f = item as Partial<ReviewFormField>;
+    if (typeof f.key !== "string" || !/^[a-z0-9_]+$/i.test(f.key)) {
+      return `Key field tidak valid: ${String(f.key)}`;
+    }
+    if (seen.has(f.key)) return `Key field duplikat: ${f.key}`;
+    seen.add(f.key);
+    if (typeof f.label !== "string" || !f.label.trim()) {
+      return `Label field "${f.key}" wajib diisi.`;
+    }
+    if (typeof f.type !== "string" || !FIELD_TYPES.has(f.type)) {
+      return `Tipe field tidak dikenal: ${String(f.type)}`;
+    }
+    if (
+      f.type === "select" &&
+      (!Array.isArray(f.options) ||
+        f.options.length === 0 ||
+        f.options.some((o) => typeof o !== "string" || !o.trim()))
+    ) {
+      return `Field select "${f.key}" wajib punya daftar opsi string.`;
+    }
+    if (f.type === "number") {
+      if (
+        f.min !== undefined &&
+        (typeof f.min !== "number" || !Number.isFinite(f.min))
+      ) {
+        return `Nilai min pada field "${f.key}" harus berupa angka.`;
+      }
+      if (
+        f.max !== undefined &&
+        (typeof f.max !== "number" || !Number.isFinite(f.max))
+      ) {
+        return `Nilai max pada field "${f.key}" harus berupa angka.`;
+      }
+      if (f.min !== undefined && f.max !== undefined && f.min > f.max) {
+        return `Nilai min pada field "${f.key}" tidak boleh melebihi max.`;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Definisi field form 360 masuk sebagai JSON string dari form (dinamis).
+ * Seluruh definisi ditolak bila array kosong atau SATU item pun gagal
+ * validasi — filter diam bisa menyimpan form tanpa pertanyaan atau label
+ * undefined.
+ */
+export function parseFieldsJson(raw: string): ReviewFormField[] | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) return null;
+    if (validateFieldDefs(parsed as ReviewFormField[]) !== null) return null;
+    return parsed as ReviewFormField[];
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Validasi jawaban form penilaian (murni): return errors map key -> pesan.
  * Map kosong = valid. Key tak dikenal di jawaban diabaikan (agregasi pun

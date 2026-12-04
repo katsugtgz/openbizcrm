@@ -3,7 +3,7 @@ import { Megaphone } from "lucide-react";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
-import { listAnnouncements } from "@/lib/review/service";
+import { listAnnouncements } from "@/lib/announcements/service";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
 import {
@@ -28,7 +28,7 @@ export default async function PengumumanPage() {
   const user = await session.getSession();
   if (!user) redirect("/login");
   const ids = await resolveSessionIds(user);
-  if (!ids) redirect("/");
+  if (!ids) redirect("/dashboard");
   await requireOrgRole(ids.userId, ids.orgId, "member");
   const items = await listAnnouncements(ids.orgId);
 

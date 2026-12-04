@@ -91,12 +91,13 @@ export default async function FormulirPage() {
                 </CardHeader>
                 <CardContent className="flex flex-wrap items-center justify-between gap-3">
                   {f.slug && f.status === "active" ? (
-                    <span
-                      className="rounded-md border border-border bg-muted/60 px-2 py-0.5 font-mono text-xs text-muted-foreground"
-                      title="Pratinjau — pengisian butuh tautan ber-token per penilai (?a=assignmentId) yang dibagikan dari halaman Penilaian"
+                    <Link
+                      href={`/r/${f.slug}`}
+                      className="rounded-md border border-border bg-muted/60 px-2 py-0.5 font-mono text-xs text-foreground underline-offset-4 hover:underline"
+                      title="Buka tautan formulir publik (/r/<slug>) — pengisian butuh token penilai (?a=assignmentId)"
                     >
-                      /r/{f.slug} (pratinjau)
-                    </span>
+                      /r/{f.slug}
+                    </Link>
                   ) : (
                     <span className="text-xs text-muted-foreground">
                       Tautan publik muncul setelah publish.
