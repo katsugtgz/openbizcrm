@@ -1,42 +1,16 @@
 "use client";
 
 import React from "react";
-import Image from "next/image";
-import {
-  AlertTriangle,
-  Loader2,
-  Phone,
-  PowerOff,
-  QrCode,
-  RefreshCw,
-  Wifi,
-  WifiOff,
-} from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 import { renderQrSvg } from "@/lib/whatsapp/qr-svg";
 import type { WaSessionApiPayload } from "@/app/api/whatsapp/session/route";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-
-const STATUS_META: Record<
-  WaSessionApiPayload["status"],
-  {
-    label: string;
-    variant: "neutral" | "warning" | "info" | "success";
-  }
-> = {
-  disconnected: { label: "Terputus", variant: "neutral" },
-  qr: { label: "Menunggu Scan QR", variant: "warning" },
-  connecting: { label: "Menghubungkan", variant: "info" },
-  connected: { label: "Terhubung", variant: "success" },
-};
+  WaConnectionDetailsCard,
+  WaQrStatusBox,
+  WaSessionHeader,
+} from "./wa-session-views";
 
 /**
  * Panel manajemen sesi WhatsApp org (Admin/Owner):
@@ -61,6 +35,7 @@ export function WaSessionPanel({
   // overwriting newer POST state (e.g. disconnect -> stale GET returns qr).
   const reqSeqRef = React.useRef(0);
   const pollAbortRef = React.useRef<AbortController | null>(null);
+  const busyActionRef = React.useRef<"request_qr" | "disconnect" | null>(null);
 
   React.useEffect(() => {
     return () => {
@@ -97,45 +72,58 @@ export function WaSessionPanel({
       ? qrState.uri
       : null;
 
-  const refresh = React.useCallback(async (silent = false) => {
+  const pullSession = React.useCallback(async (silent: boolean) => {
     const seq = ++reqSeqRef.current;
     pollAbortRef.current?.abort();
     const ac = new AbortController();
     pollAbortRef.current = ac;
-    if (!silent) setLoading(true);
     try {
       const res = await fetch("/api/whatsapp/session", {
         method: "GET",
         cache: "no-store",
         signal: ac.signal,
       });
-      const json = (await res.json()) as WaSessionApiPayload & {
-        error?: string;
-      };
       if (seq !== reqSeqRef.current) return;
       if (!res.ok) {
-        if (!silent) toast.error(json.error ?? "Gagal memuat status sesi WA.");
+        const errJson = (await res.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        if (!silent) {
+          toast.error(errJson.error ?? "Gagal memuat status sesi WA.");
+        }
         return;
       }
+      const json = (await res.json()) as WaSessionApiPayload;
+      if (seq !== reqSeqRef.current) return;
       setState(json);
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
       if (seq !== reqSeqRef.current) return;
       if (!silent) toast.error("Gagal menghubungi server.");
-    } finally {
-      if (!silent && seq === reqSeqRef.current) setLoading(false);
     }
   }, []);
+
+  const handleManualRefresh = React.useCallback(async () => {
+    if (busyActionRef.current) return;
+    setLoading(true);
+    try {
+      await pullSession(false);
+    } finally {
+      setLoading(false);
+    }
+  }, [pullSession]);
 
   React.useEffect(() => {
     if (state.status !== "qr" && state.status !== "connecting") return;
     const id = setInterval(() => {
-      if (!document.hidden && busyAction === null) void refresh(true);
+      if (!document.hidden && busyAction === null) void pullSession(true);
     }, 5000);
     return () => clearInterval(id);
-  }, [state.status, busyAction, refresh]);
+  }, [state.status, busyAction, pullSession]);
 
   async function runAction(action: "request_qr" | "disconnect") {
+    if (busyActionRef.current) return;
+    busyActionRef.current = action;
     const seq = ++reqSeqRef.current;
     pollAbortRef.current?.abort();
     setBusyAction(action);
@@ -145,14 +133,16 @@ export function WaSessionPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action }),
       });
-      const json = (await res.json()) as WaSessionApiPayload & {
-        error?: string;
-      };
       if (seq !== reqSeqRef.current) return;
       if (!res.ok) {
-        toast.error(json.error ?? "Aksi sesi WhatsApp gagal.");
+        const errJson = (await res.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        toast.error(errJson.error ?? "Aksi sesi WhatsApp gagal.");
         return;
       }
+      const json = (await res.json()) as WaSessionApiPayload;
+      if (seq !== reqSeqRef.current) return;
       setState(json);
       toast.success(
         action === "disconnect"
@@ -164,75 +154,20 @@ export function WaSessionPanel({
         toast.error("Gagal menghubungi server.");
       }
     } finally {
-      if (seq === reqSeqRef.current) setBusyAction(null);
+      busyActionRef.current = null;
+      setBusyAction(null);
     }
   }
 
-  const meta = STATUS_META[state.status];
-
   return (
     <Card>
-      <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <CardTitle className="text-base">
-              Sesi WhatsApp Organisasi
-            </CardTitle>
-            <Badge variant={meta.variant} dot>
-              {meta.label}
-            </Badge>
-          </div>
-          <CardDescription>
-            Kelola koneksi worker Baileys untuk notifikasi slip gaji, presensi,
-            penalti, dan pengumuman tim.
-          </CardDescription>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void refresh(false)}
-            disabled={loading || busyAction !== null}
-          >
-            <RefreshCw
-              className={`size-3.5 ${loading ? "animate-spin" : ""}`}
-              aria-hidden="true"
-            />
-            <span>Muat Ulang Status</span>
-          </Button>
-          {state.status === "disconnected" ? (
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => void runAction("request_qr")}
-              disabled={busyAction !== null}
-            >
-              {busyAction === "request_qr" ? (
-                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <QrCode className="size-3.5" aria-hidden="true" />
-              )}
-              <span>Mulai Pairing QR</span>
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              variant="destructive"
-              size="sm"
-              onClick={() => void runAction("disconnect")}
-              disabled={busyAction !== null}
-            >
-              {busyAction === "disconnect" ? (
-                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <PowerOff className="size-3.5" aria-hidden="true" />
-              )}
-              <span>Putuskan Sesi</span>
-            </Button>
-          )}
-        </div>
-      </CardHeader>
+      <WaSessionHeader
+        status={state.status}
+        loading={loading}
+        busyAction={busyAction}
+        onRefresh={() => void handleManualRefresh()}
+        onRunAction={(action) => void runAction(action)}
+      />
 
       <CardContent className="space-y-4">
         {!state.workerConfigured && (
@@ -251,111 +186,12 @@ export function WaSessionPanel({
         )}
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <div className="space-y-2 rounded-xl border border-border bg-muted/35 p-3.5 text-sm">
-            <p className="text-xs font-medium text-muted-foreground uppercase">
-              Detail Koneksi
-            </p>
-            <div className="flex items-center gap-2 text-foreground">
-              {state.status === "connected" ? (
-                <Wifi
-                  className="size-4 text-status-success-fg"
-                  aria-hidden="true"
-                />
-              ) : (
-                <WifiOff
-                  className="size-4 text-muted-foreground"
-                  aria-hidden="true"
-                />
-              )}
-              <span>Status: {meta.label}</span>
-            </div>
-            <div className="flex items-center gap-2 text-muted-foreground">
-              <Phone className="size-4" aria-hidden="true" />
-              <span>
-                Nomor terhubung:{" "}
-                <strong className="font-medium text-foreground">
-                  {state.phone ?? "Belum ada"}
-                </strong>
-              </span>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Diperbarui:{" "}
-              {new Date(state.updatedAt).toLocaleString("id-ID", {
-                timeZone: "Asia/Jakarta",
-              })}{" "}
-              WIB
-            </p>
-          </div>
-
-          <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-muted/20 p-4 text-center">
-            {state.status === "qr" && qrDataUri ? (
-              <div className="flex flex-col items-center gap-2">
-                <Image
-                  src={qrDataUri}
-                  alt="Kode QR Pairing WhatsApp"
-                  width={192}
-                  height={192}
-                  unoptimized
-                  className="size-48 rounded-lg border border-border bg-white p-2"
-                />
-                <p className="text-xs text-muted-foreground">
-                  Buka WhatsApp &gt; Perangkat Tertaut &gt; Tautkan Perangkat,
-                  lalu pindai kode QR di atas.
-                </p>
-              </div>
-            ) : state.status === "qr" ? (
-              <div className="space-y-1.5 py-6 text-xs text-muted-foreground">
-                <QrCode
-                  className="mx-auto size-8 opacity-50"
-                  aria-hidden="true"
-                />
-                <p className="font-medium text-foreground">
-                  Menunggu payload QR dari worker…
-                </p>
-                <p>
-                  Pastikan proses <code>bun run wa:worker</code> berjalan untuk
-                  organisasi ini. Halaman memuat ulang status otomatis tiap 5
-                  detik.
-                </p>
-              </div>
-            ) : state.status === "connected" ? (
-              <div className="space-y-1 py-6 text-xs text-muted-foreground">
-                <Wifi
-                  className="mx-auto size-8 text-status-success-fg"
-                  aria-hidden="true"
-                />
-                <p className="font-medium text-foreground">
-                  WhatsApp siap mengirim notifikasi
-                </p>
-                <p>
-                  Notifikasi pengumuman dan HR akan masuk antrean outbox secara
-                  otomatis.
-                </p>
-              </div>
-            ) : state.status === "connecting" ? (
-              <div className="space-y-1.5 py-6 text-xs text-muted-foreground">
-                <Loader2
-                  className="mx-auto size-7 animate-spin"
-                  aria-hidden="true"
-                />
-                <p className="font-medium text-foreground">
-                  Sedang menyambungkan sesi WhatsApp…
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-1 py-6 text-xs text-muted-foreground">
-                <QrCode
-                  className="mx-auto size-8 opacity-40"
-                  aria-hidden="true"
-                />
-                <p className="font-medium text-foreground">Sesi belum aktif</p>
-                <p>
-                  Klik &ldquo;Mulai Pairing QR&rdquo; saat worker aktif untuk
-                  menautkan nomor WhatsApp organisasi.
-                </p>
-              </div>
-            )}
-          </div>
+          <WaConnectionDetailsCard
+            status={state.status}
+            phone={state.phone}
+            updatedAt={state.updatedAt}
+          />
+          <WaQrStatusBox status={state.status} qrDataUri={qrDataUri} />
         </div>
       </CardContent>
     </Card>

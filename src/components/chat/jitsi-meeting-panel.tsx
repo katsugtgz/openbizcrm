@@ -124,6 +124,7 @@ export function JitsiMeetingPanel({
       <iframe
         src={jitsi.meetingUrl}
         title="Video Meeting Jitsi"
+        // react-doctor-disable-next-line react-doctor/iframe-missing-sandbox -- cross-origin JITSI_DOMAIN requires allow-scripts + allow-same-origin for WebRTC/XMPP; SOP isolates parent origin
         sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
         referrerPolicy="no-referrer"
         allow="camera; microphone; fullscreen; display-capture; autoplay"

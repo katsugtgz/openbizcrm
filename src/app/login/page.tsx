@@ -65,6 +65,7 @@ const SEED_USERS = [
 function WorkosSignIn() {
   return (
     <Button asChild size="lg" className="w-full rounded-xl">
+      {/* react-doctor-disable-next-line react-doctor/nextjs-no-a-element -- Route Handler sets PKCE cookie and 307-redirects cross-origin to WorkOS; <Link> triggers RSC fetch/CORS failure */}
       <a href="/api/auth/sign-in">
         Masuk dengan WorkOS
         <ArrowRight className="size-4" aria-hidden="true" />

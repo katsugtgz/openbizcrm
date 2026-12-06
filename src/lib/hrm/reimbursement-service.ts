@@ -431,6 +431,10 @@ export async function markReimbursementPaid(
       );
     }
 
+    if (row.paidAt !== null) {
+      throw new ValidationError("Klaim ini sudah ditandai dibayar.");
+    }
+
     const { state } = await getApprovalRequestByRowIdForUpdate(
       tx,
       orgId,
@@ -438,9 +442,6 @@ export async function markReimbursementPaid(
     );
     const cs = currentState(state);
 
-    if (row.paidAt !== null) {
-      throw new ValidationError("Klaim ini sudah ditandai dibayar.");
-    }
     if (!canDisburseClaim(cs.status, row.paidAt)) {
       throw new ValidationError(
         "Hanya pengajuan yang sudah disetujui yang dapat dibayar.",

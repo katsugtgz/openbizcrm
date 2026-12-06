@@ -37,6 +37,194 @@ import {
 export const metadata = { title: "Shift Kerja" };
 export const instant = false;
 
+type OrgShiftItem = Awaited<ReturnType<typeof listOrgShifts>>[number];
+type ShiftAssignmentItem = Awaited<
+  ReturnType<typeof listShiftAssignments>
+>[number];
+
+function ShiftStatCards({
+  shiftsCount,
+  assignments,
+  isAdmin,
+}: {
+  shiftsCount: number;
+  assignments: ShiftAssignmentItem[];
+  isAdmin: boolean;
+}) {
+  const latest = assignments[0];
+  return (
+    <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <StatCard
+        label="Definisi Shift"
+        value={shiftsCount}
+        sublabel="Pola jam kerja organisasi"
+        icon={Clock}
+        tone="brand"
+      />
+      <StatCard
+        label={isAdmin ? "Total Penugasan Shift" : "Jadwal Shift Anda"}
+        value={assignments.length}
+        sublabel={
+          isAdmin
+            ? "Riwayat & jadwal aktif karyawan"
+            : "Penugasan shift untuk akun Anda"
+        }
+        icon={CalendarClock}
+        tone="teal"
+      />
+      <StatCard
+        label="Shift Terbaru"
+        value={
+          latest
+            ? `${latest.shiftName} (${latest.startTime}–${latest.endTime})`
+            : "—"
+        }
+        sublabel={
+          latest ? `Efektif ${latest.effectiveDate}` : "Belum ada penugasan"
+        }
+        icon={Users}
+        tone="neutral"
+      />
+    </div>
+  );
+}
+
+function ShiftDefinitionsCard({
+  shifts,
+  isAdmin,
+}: {
+  shifts: OrgShiftItem[];
+  isAdmin: boolean;
+}) {
+  return (
+    <Card className="lg:col-span-1">
+      <CardHeader>
+        <CardTitle className="text-base">Daftar Shift</CardTitle>
+        <CardDescription>
+          Jadwal baku masuk & pulang kerja organisasi.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {shifts.length === 0 ? (
+          <EmptyState
+            icon={Clock}
+            title="Belum ada shift"
+            description={
+              isAdmin
+                ? "Tambahkan definisi shift kerja pertama melalui tombol di atas."
+                : "Admin belum mengonfigurasi shift kerja."
+            }
+          />
+        ) : (
+          <div className="space-y-2.5">
+            {shifts.map((s) => (
+              <div
+                key={s.id}
+                className="flex items-center justify-between rounded-xl border border-border bg-muted/25 px-3.5 py-2.5"
+              >
+                <span className="font-medium text-foreground">{s.name}</span>
+                <Badge variant="info" className="font-mono tabular-nums">
+                  {s.startTime} – {s.endTime}
+                </Badge>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function ShiftAssignmentsCard({
+  assignments,
+  shiftOptions,
+  branchOptions,
+  isAdmin,
+}: {
+  assignments: ShiftAssignmentItem[];
+  shiftOptions: Array<{ id: string; label: string }>;
+  branchOptions: Array<{ id: string; label: string }>;
+  isAdmin: boolean;
+}) {
+  return (
+    <Card className="lg:col-span-2">
+      <CardHeader>
+        <CardTitle className="text-base">
+          {isAdmin ? "Jadwal Shift Karyawan" : "Riwayat Shift Saya"}
+        </CardTitle>
+        <CardDescription>
+          {isAdmin
+            ? "Daftar penugasan shift per karyawan dan tanggal efektif."
+            : "Jadwal shift yang ditetapkan HR untuk Anda."}
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {assignments.length === 0 ? (
+          <EmptyState
+            icon={CalendarClock}
+            title="Belum ada penugasan shift"
+            description={
+              isAdmin
+                ? "Gunakan formulir di bawah untuk menetapkan shift ke karyawan."
+                : "Belum ada penugasan shift untuk akun Anda."
+            }
+          />
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                {isAdmin && <TableHead>Karyawan</TableHead>}
+                <TableHead>Shift</TableHead>
+                <TableHead>Jam Kerja</TableHead>
+                <TableHead className="hidden sm:table-cell">Cabang</TableHead>
+                <TableHead>Efektif</TableHead>
+                {isAdmin && <TableHead className="text-right">Aksi</TableHead>}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {assignments.map((a) => (
+                <TableRow key={a.id}>
+                  {isAdmin && (
+                    <TableCell className="font-medium">
+                      {a.employeeName}
+                      <span className="ml-2 text-xs text-muted-foreground tabular-nums">
+                        {a.employeeNo}
+                      </span>
+                    </TableCell>
+                  )}
+                  <TableCell>{a.shiftName}</TableCell>
+                  <TableCell className="font-mono text-xs tabular-nums">
+                    {a.startTime} – {a.endTime}
+                  </TableCell>
+                  <TableCell className="hidden sm:table-cell">
+                    {a.branchName ?? "—"}
+                  </TableCell>
+                  <TableCell className="tabular-nums">
+                    {a.effectiveDate}
+                  </TableCell>
+                  {isAdmin && (
+                    <TableCell className="text-right">
+                      <ShiftAssignmentRowActions
+                        assignmentId={a.id}
+                        employeeName={a.employeeName}
+                        currentShiftId={a.shiftId}
+                        currentBranchId={a.branchId}
+                        currentEffectiveDate={a.effectiveDate}
+                        shifts={shiftOptions}
+                        branches={branchOptions}
+                      />
+                    </TableCell>
+                  )}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 async function ShiftSection({
   userId,
   orgId,
@@ -61,160 +249,20 @@ async function ShiftSection({
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <StatCard
-          label="Definisi Shift"
-          value={shifts.length}
-          sublabel="Pola jam kerja organisasi"
-          icon={Clock}
-          tone="brand"
-        />
-        <StatCard
-          label={isAdmin ? "Total Penugasan Shift" : "Jadwal Shift Anda"}
-          value={assignments.length}
-          sublabel={
-            isAdmin
-              ? "Riwayat & jadwal aktif karyawan"
-              : "Penugasan shift untuk akun Anda"
-          }
-          icon={CalendarClock}
-          tone="teal"
-        />
-        <StatCard
-          label="Shift Terbaru"
-          value={
-            assignments[0]
-              ? `${assignments[0].shiftName} (${assignments[0].startTime}–${assignments[0].endTime})`
-              : "—"
-          }
-          sublabel={
-            assignments[0]
-              ? `Efektif ${assignments[0].effectiveDate}`
-              : "Belum ada penugasan"
-          }
-          icon={Users}
-          tone="neutral"
-        />
-      </div>
+      <ShiftStatCards
+        shiftsCount={shifts.length}
+        assignments={assignments}
+        isAdmin={isAdmin}
+      />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <Card className="lg:col-span-1">
-          <CardHeader>
-            <CardTitle className="text-base">Daftar Shift</CardTitle>
-            <CardDescription>
-              Jadwal baku masuk & pulang kerja organisasi.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            {shifts.length === 0 ? (
-              <EmptyState
-                icon={Clock}
-                title="Belum ada shift"
-                description={
-                  isAdmin
-                    ? "Tambahkan definisi shift kerja pertama melalui tombol di atas."
-                    : "Admin belum mengonfigurasi shift kerja."
-                }
-              />
-            ) : (
-              <div className="space-y-2.5">
-                {shifts.map((s) => (
-                  <div
-                    key={s.id}
-                    className="flex items-center justify-between rounded-xl border border-border bg-muted/25 px-3.5 py-2.5"
-                  >
-                    <span className="font-medium text-foreground">
-                      {s.name}
-                    </span>
-                    <Badge variant="info" className="font-mono tabular-nums">
-                      {s.startTime} – {s.endTime}
-                    </Badge>
-                  </div>
-                ))}
-              </div>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card className="lg:col-span-2">
-          <CardHeader>
-            <CardTitle className="text-base">
-              {isAdmin ? "Jadwal Shift Karyawan" : "Riwayat Shift Saya"}
-            </CardTitle>
-            <CardDescription>
-              {isAdmin
-                ? "Daftar penugasan shift per karyawan dan tanggal efektif."
-                : "Jadwal shift yang ditetapkan HR untuk Anda."}
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            {assignments.length === 0 ? (
-              <EmptyState
-                icon={CalendarClock}
-                title="Belum ada penugasan shift"
-                description={
-                  isAdmin
-                    ? "Gunakan formulir di bawah untuk menetapkan shift ke karyawan."
-                    : "Belum ada penugasan shift untuk akun Anda."
-                }
-              />
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    {isAdmin && <TableHead>Karyawan</TableHead>}
-                    <TableHead>Shift</TableHead>
-                    <TableHead>Jam Kerja</TableHead>
-                    <TableHead className="hidden sm:table-cell">
-                      Cabang
-                    </TableHead>
-                    <TableHead>Efektif</TableHead>
-                    {isAdmin && (
-                      <TableHead className="text-right">Aksi</TableHead>
-                    )}
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {assignments.map((a) => (
-                    <TableRow key={a.id}>
-                      {isAdmin && (
-                        <TableCell className="font-medium">
-                          {a.employeeName}
-                          <span className="ml-2 text-xs text-muted-foreground tabular-nums">
-                            {a.employeeNo}
-                          </span>
-                        </TableCell>
-                      )}
-                      <TableCell>{a.shiftName}</TableCell>
-                      <TableCell className="font-mono text-xs tabular-nums">
-                        {a.startTime} – {a.endTime}
-                      </TableCell>
-                      <TableCell className="hidden sm:table-cell">
-                        {a.branchName ?? "—"}
-                      </TableCell>
-                      <TableCell className="tabular-nums">
-                        {a.effectiveDate}
-                      </TableCell>
-                      {isAdmin && (
-                        <TableCell className="text-right">
-                          <ShiftAssignmentRowActions
-                            assignmentId={a.id}
-                            employeeName={a.employeeName}
-                            currentShiftId={a.shiftId}
-                            currentBranchId={a.branchId}
-                            currentEffectiveDate={a.effectiveDate}
-                            shifts={shiftOptions}
-                            branches={branchOptions}
-                          />
-                        </TableCell>
-                      )}
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
-          </CardContent>
-        </Card>
+        <ShiftDefinitionsCard shifts={shifts} isAdmin={isAdmin} />
+        <ShiftAssignmentsCard
+          assignments={assignments}
+          shiftOptions={shiftOptions}
+          branchOptions={branchOptions}
+          isAdmin={isAdmin}
+        />
       </div>
 
       {isAdmin && (

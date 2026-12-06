@@ -127,6 +127,27 @@ export function OrgProfileSection({
 }) {
   const router = useRouter();
   const [pending, startTransition] = React.useTransition();
+  const [draftName, setDraftName] = React.useState<string | null>(null);
+  const [draftSlug, setDraftSlug] = React.useState<string | null>(null);
+
+  function submitProfile(fd: FormData) {
+    if (pending) return;
+    startTransition(async () => {
+      const res = await updateOrgProfileAction(fd);
+      if (!res.ok) {
+        toast.error(res.error);
+        return;
+      }
+      setDraftName(String(fd.get("name") ?? "").trim());
+      setDraftSlug(
+        String(fd.get("slug") ?? "")
+          .trim()
+          .toLowerCase(),
+      );
+      toast.success(res.message);
+      router.refresh();
+    });
+  }
 
   return (
     <Card>
@@ -146,29 +167,15 @@ export function OrgProfileSection({
       </CardHeader>
       <CardContent>
         {canEdit ? (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const fd = new FormData(e.currentTarget);
-              startTransition(async () => {
-                const res = await updateOrgProfileAction(fd);
-                if (!res.ok) {
-                  toast.error(res.error);
-                  return;
-                }
-                toast.success(res.message);
-                router.refresh();
-              });
-            }}
-            className="flex flex-col gap-4"
-          >
+          <form action={submitProfile} className="flex flex-col gap-4">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-2">
                 <Label htmlFor="org-name">Nama Organisasi</Label>
                 <Input
                   id="org-name"
                   name="name"
-                  defaultValue={org.name}
+                  value={draftName ?? org.name}
+                  onChange={(e) => setDraftName(e.target.value)}
                   required
                   minLength={2}
                   maxLength={120}
@@ -179,7 +186,8 @@ export function OrgProfileSection({
                 <Input
                   id="org-slug"
                   name="slug"
-                  defaultValue={org.slug}
+                  value={draftSlug ?? org.slug}
+                  onChange={(e) => setDraftSlug(e.target.value)}
                   required
                   pattern="[a-z0-9]+(?:-[a-z0-9]+)*"
                 />
@@ -229,7 +237,23 @@ export function BranchesSection({
 }) {
   const router = useRouter();
   const [pending, startTransition] = React.useTransition();
-  const formRef = React.useRef<HTMLFormElement>(null);
+  const [branchName, setBranchName] = React.useState("");
+  const [branchAddress, setBranchAddress] = React.useState("");
+
+  function submitBranch(fd: FormData) {
+    if (pending) return;
+    startTransition(async () => {
+      const res = await createBranchAction(fd);
+      if (!res.ok) {
+        toast.error(res.error);
+        return;
+      }
+      setBranchName("");
+      setBranchAddress("");
+      toast.success(res.message);
+      router.refresh();
+    });
+  }
 
   return (
     <Card>
@@ -271,21 +295,7 @@ export function BranchesSection({
 
         {canEdit && (
           <form
-            ref={formRef}
-            onSubmit={(e) => {
-              e.preventDefault();
-              const fd = new FormData(e.currentTarget);
-              startTransition(async () => {
-                const res = await createBranchAction(fd);
-                if (!res.ok) {
-                  toast.error(res.error);
-                  return;
-                }
-                formRef.current?.reset();
-                toast.success(res.message);
-                router.refresh();
-              });
-            }}
+            action={submitBranch}
             className="grid grid-cols-1 gap-3 border-t border-border pt-4 sm:grid-cols-[1fr_1.4fr_auto] sm:items-end"
           >
             <div className="flex flex-col gap-1.5">
@@ -293,6 +303,8 @@ export function BranchesSection({
               <Input
                 id="branch-name"
                 name="name"
+                value={branchName}
+                onChange={(e) => setBranchName(e.target.value)}
                 placeholder="Mis. Cabang Bandung"
                 required
                 minLength={2}
@@ -303,6 +315,8 @@ export function BranchesSection({
               <Input
                 id="branch-address"
                 name="address"
+                value={branchAddress}
+                onChange={(e) => setBranchAddress(e.target.value)}
                 placeholder="Jl. Asia Afrika No. 45"
               />
             </div>
@@ -351,6 +365,174 @@ function MemberRoleSelect({
   );
 }
 
+function IncomingInvitationsBanner({
+  invitations,
+  pending,
+  onRespond,
+}: {
+  invitations: PengaturanIncomingInvitation[];
+  pending: boolean;
+  onRespond: (invitationId: string, accept: boolean) => void;
+}) {
+  if (invitations.length === 0) return null;
+  return (
+    <div className="space-y-2 rounded-xl border border-status-info-border/75 bg-status-info-bg/40 p-3.5">
+      <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+        <Mail className="size-3.5 text-brand-text" aria-hidden="true" />
+        Undangan Organisasi untuk Anda
+      </div>
+      <div className="space-y-2">
+        {invitations.map((inv) => (
+          <div
+            key={inv.id}
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs"
+          >
+            <span>
+              Anda diundang bergabung ke{" "}
+              <strong className="font-semibold text-foreground">
+                {inv.orgName}
+              </strong>{" "}
+              sebagai{" "}
+              <Badge variant={ROLE_VARIANT[inv.role] ?? "neutral"}>
+                {ROLE_LABEL[inv.role] ?? inv.role}
+              </Badge>
+            </span>
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                disabled={pending}
+                onClick={() => onRespond(inv.id, true)}
+              >
+                Terima
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={pending}
+                onClick={() => onRespond(inv.id, false)}
+              >
+                Tolak
+              </Button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function SentInvitationsList({
+  invitations,
+  pending,
+  onRevoke,
+}: {
+  invitations: PengaturanSentInvitation[];
+  pending: boolean;
+  onRevoke: (invitationId: string) => void;
+}) {
+  if (invitations.length === 0) return null;
+  return (
+    <div className="space-y-2 border-t border-border pt-4">
+      <p className="text-xs font-medium text-muted-foreground">
+        Undangan Menunggu Persetujuan ({invitations.length})
+      </p>
+      <div className="space-y-1.5">
+        {invitations.map((inv) => (
+          <div
+            key={inv.id}
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 text-xs"
+          >
+            <div className="flex items-center gap-2">
+              <span className="font-medium text-foreground">{inv.email}</span>
+              <Badge variant={ROLE_VARIANT[inv.role] ?? "neutral"}>
+                {ROLE_LABEL[inv.role] ?? inv.role}
+              </Badge>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={pending}
+              onClick={() => onRevoke(inv.id)}
+            >
+              Batalkan
+            </Button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function InviteMemberForm({
+  isOwner,
+  onInvited,
+}: {
+  isOwner: boolean;
+  onInvited: () => void;
+}) {
+  const [pending, startTransition] = React.useTransition();
+  const [email, setEmail] = React.useState("");
+  const [role, setRole] = React.useState<"member" | "admin" | "owner">(
+    "member",
+  );
+
+  function submitInvite(fd: FormData) {
+    if (pending) return;
+    startTransition(async () => {
+      const res = await addMemberByEmailAction(fd);
+      if (!res.ok) {
+        toast.error(res.error);
+        return;
+      }
+      setEmail("");
+      setRole("member");
+      toast.success(res.message);
+      onInvited();
+    });
+  }
+
+  return (
+    <form
+      action={submitInvite}
+      className="grid grid-cols-1 gap-3 border-t border-border pt-4 sm:grid-cols-[1.5fr_1fr_auto] sm:items-end"
+    >
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor="member-email">Email Undangan Anggota</Label>
+        <Input
+          id="member-email"
+          name="email"
+          type="email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          placeholder="pengguna@contoh.co.id"
+          required
+        />
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor="member-role">Peran</Label>
+        <NativeSelect
+          id="member-role"
+          name="role"
+          value={role}
+          onChange={(e) =>
+            setRole(e.target.value as "member" | "admin" | "owner")
+          }
+        >
+          <option value="member">Member</option>
+          <option value="admin">Admin</option>
+          {isOwner && <option value="owner">Owner</option>}
+        </NativeSelect>
+      </div>
+      <Button type="submit" disabled={pending}>
+        {pending ? "Mengirim…" : "Kirim Undangan"}
+      </Button>
+    </form>
+  );
+}
+
 export function MembersSection({
   members,
   sentInvitations = [],
@@ -368,7 +550,6 @@ export function MembersSection({
 }) {
   const router = useRouter();
   const [pending, startTransition] = React.useTransition();
-  const addFormRef = React.useRef<HTMLFormElement>(null);
 
   async function handleRoleUpdate(
     targetUserId: string,
@@ -443,52 +624,11 @@ export function MembersSection({
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-5">
-        {incomingInvitations.length > 0 && (
-          <div className="space-y-2 rounded-xl border border-status-info-border/75 bg-status-info-bg/40 p-3.5">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-              <Mail className="size-3.5 text-brand-text" aria-hidden="true" />
-              Undangan Organisasi untuk Anda
-            </div>
-            <div className="space-y-2">
-              {incomingInvitations.map((inv) => (
-                <div
-                  key={inv.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs"
-                >
-                  <span>
-                    Anda diundang bergabung ke{" "}
-                    <strong className="font-semibold text-foreground">
-                      {inv.orgName}
-                    </strong>{" "}
-                    sebagai{" "}
-                    <Badge variant={ROLE_VARIANT[inv.role] ?? "neutral"}>
-                      {ROLE_LABEL[inv.role] ?? inv.role}
-                    </Badge>
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={pending}
-                      onClick={() => handleIncomingInvite(inv.id, true)}
-                    >
-                      Terima
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={pending}
-                      onClick={() => handleIncomingInvite(inv.id, false)}
-                    >
-                      Tolak
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+        <IncomingInvitationsBanner
+          invitations={incomingInvitations}
+          pending={pending}
+          onRespond={handleIncomingInvite}
+        />
 
         <Table>
           <TableHeader>
@@ -550,81 +690,19 @@ export function MembersSection({
           </TableBody>
         </Table>
 
-        {canAddMember && sentInvitations.length > 0 && (
-          <div className="space-y-2 border-t border-border pt-4">
-            <p className="text-xs font-medium text-muted-foreground">
-              Undangan Menunggu Persetujuan ({sentInvitations.length})
-            </p>
-            <div className="space-y-1.5">
-              {sentInvitations.map((inv) => (
-                <div
-                  key={inv.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 text-xs"
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium text-foreground">
-                      {inv.email}
-                    </span>
-                    <Badge variant={ROLE_VARIANT[inv.role] ?? "neutral"}>
-                      {ROLE_LABEL[inv.role] ?? inv.role}
-                    </Badge>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={pending}
-                    onClick={() => handleRevokeInvite(inv.id)}
-                  >
-                    Batalkan
-                  </Button>
-                </div>
-              ))}
-            </div>
-          </div>
+        {canAddMember && (
+          <SentInvitationsList
+            invitations={sentInvitations}
+            pending={pending}
+            onRevoke={handleRevokeInvite}
+          />
         )}
 
         {canAddMember && (
-          <form
-            ref={addFormRef}
-            onSubmit={(e) => {
-              e.preventDefault();
-              const fd = new FormData(e.currentTarget);
-              startTransition(async () => {
-                const res = await addMemberByEmailAction(fd);
-                if (!res.ok) {
-                  toast.error(res.error);
-                  return;
-                }
-                addFormRef.current?.reset();
-                toast.success(res.message);
-                router.refresh();
-              });
-            }}
-            className="grid grid-cols-1 gap-3 border-t border-border pt-4 sm:grid-cols-[1.5fr_1fr_auto] sm:items-end"
-          >
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="member-email">Email Undangan Anggota</Label>
-              <Input
-                id="member-email"
-                name="email"
-                type="email"
-                placeholder="pengguna@contoh.co.id"
-                required
-              />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="member-role">Peran</Label>
-              <NativeSelect id="member-role" name="role" defaultValue="member">
-                <option value="member">Member</option>
-                <option value="admin">Admin</option>
-                {isOwner && <option value="owner">Owner</option>}
-              </NativeSelect>
-            </div>
-            <Button type="submit" disabled={pending}>
-              {pending ? "Mengirim…" : "Kirim Undangan"}
-            </Button>
-          </form>
+          <InviteMemberForm
+            isOwner={isOwner}
+            onInvited={() => router.refresh()}
+          />
         )}
       </CardContent>
     </Card>

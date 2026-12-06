@@ -30,37 +30,94 @@ import {
 
 export const metadata = { title: "Pengaturan" };
 
+type WhatsappSessionRow = Awaited<ReturnType<typeof requireWhatsappSession>>;
+type IncomingInviteRow = Awaited<
+  ReturnType<typeof listMyPendingInvitations>
+>[number];
+
+function mapIncomingInvitations(myInvites: IncomingInviteRow[]) {
+  return myInvites.map((inv) => ({
+    id: inv.id,
+    orgId: inv.orgId,
+    orgName: inv.orgName,
+    role: inv.role,
+    expiresAt: inv.expiresAt.toISOString(),
+  }));
+}
+
+function buildInitialWaSession(
+  orgId: string,
+  waRow: WhatsappSessionRow | null,
+): WaSessionApiPayload | null {
+  if (!waRow) return null;
+  const hasRecentHeartbeat = isWorkerHeartbeatFresh(waRow.workerHeartbeatAt);
+  const configuredOrgs = (
+    process.env.WORKER_ORG_IDS ??
+    process.env.WORKER_ORG_ID ??
+    ""
+  )
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const orgMatchesLocalWorker =
+    configuredOrgs.length === 0 || configuredOrgs.includes(orgId);
+  const workerConfigured =
+    hasRecentHeartbeat ||
+    Boolean(
+      process.env.WA_AUTH_DIR?.trim() &&
+      process.env.WORKER_USER_ID?.trim() &&
+      orgMatchesLocalWorker,
+    );
+  const workerHint = hasRecentHeartbeat
+    ? "Worker WhatsApp aktif dan terhubung ke database. Klik Mulai Pairing QR lalu pindai QR dari aplikasi WhatsApp."
+    : workerConfigured
+      ? "Worker WhatsApp terkonfigurasi. Klik Mulai Pairing QR lalu pindai QR dari aplikasi WhatsApp."
+      : "Worker WhatsApp belum terdeteksi aktif untuk organisasi ini. Jalankan worker `bun run wa:worker` di host persisten untuk memunculkan QR pairing.";
+
+  return {
+    status: waRow.status,
+    qrCode: waRow.qrCode,
+    phone: waRow.phone,
+    updatedAt:
+      waRow.updatedAt instanceof Date
+        ? waRow.updatedAt.toISOString()
+        : new Date(waRow.updatedAt).toISOString(),
+    workerConfigured,
+    workerHint,
+  };
+}
+
+// M1 + H4: A signed-in user removed from their only org (or not yet in one)
+// can still view and accept pending organization invitations without hitting
+// a /pengaturan <-> /login redirect loop.
+async function NoOrgInvitationsView({
+  workosUserId,
+}: {
+  workosUserId: string;
+}) {
+  const dbUser = await getUserByWorkosId(workosUserId);
+  const myInvites = dbUser ? await listMyPendingInvitations(dbUser.id) : [];
+  return (
+    <div className="flex flex-col gap-6">
+      <MembersSection
+        key="no-org-invites"
+        members={[]}
+        sentInvitations={[]}
+        incomingInvitations={mapIncomingInvitations(myInvites)}
+        currentUserId={dbUser?.id ?? ""}
+        canAddMember={false}
+        isOwner={false}
+      />
+    </div>
+  );
+}
+
 async function PengaturanContent() {
   const user = await session.getSession();
   if (!user) redirect("/login");
 
   const ids = await resolveSessionIds(user);
-  if (!ids) {
-    // M1 + H4: A signed-in user removed from their only org (or not yet in one)
-    // can still view and accept pending organization invitations without hitting
-    // a /pengaturan <-> /login redirect loop.
-    const dbUser = await getUserByWorkosId(user.id);
-    const myInvites = dbUser ? await listMyPendingInvitations(dbUser.id) : [];
-    return (
-      <div className="flex flex-col gap-6">
-        <MembersSection
-          key="no-org-invites"
-          members={[]}
-          sentInvitations={[]}
-          incomingInvitations={myInvites.map((inv) => ({
-            id: inv.id,
-            orgId: inv.orgId,
-            orgName: inv.orgName,
-            role: inv.role,
-            expiresAt: inv.expiresAt.toISOString(),
-          }))}
-          currentUserId={dbUser?.id ?? ""}
-          canAddMember={false}
-          isOwner={false}
-        />
-      </div>
-    );
-  }
+  if (!ids) return <NoOrgInvitationsView workosUserId={user.id} />;
 
   const { role } = await requireOrgRole(ids.userId, ids.orgId, "member");
   const isAdmin = hasRole(role, "admin");
@@ -78,45 +135,9 @@ async function PengaturanContent() {
 
   if (!org) redirect("/dashboard");
 
-  const hasRecentHeartbeat = isWorkerHeartbeatFresh(waRow?.workerHeartbeatAt);
-  const configuredOrgs = (
-    process.env.WORKER_ORG_IDS ??
-    process.env.WORKER_ORG_ID ??
-    ""
-  )
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const orgMatchesLocalWorker =
-    configuredOrgs.length === 0 || configuredOrgs.includes(ids.orgId);
-  const workerConfigured = isAdmin
-    ? hasRecentHeartbeat ||
-      Boolean(
-        process.env.WA_AUTH_DIR?.trim() &&
-        process.env.WORKER_USER_ID?.trim() &&
-        orgMatchesLocalWorker,
-      )
-    : false;
-  const workerHint = hasRecentHeartbeat
-    ? "Worker WhatsApp aktif dan terhubung ke database. Klik Mulai Pairing QR lalu pindai QR dari aplikasi WhatsApp."
-    : workerConfigured
-      ? "Worker WhatsApp terkonfigurasi. Klik Mulai Pairing QR lalu pindai QR dari aplikasi WhatsApp."
-      : "Worker WhatsApp belum terdeteksi aktif untuk organisasi ini. Jalankan worker `bun run wa:worker` di host persisten untuk memunculkan QR pairing.";
-
-  const initialWaSession: WaSessionApiPayload | null =
-    isAdmin && waRow
-      ? {
-          status: waRow.status,
-          qrCode: waRow.qrCode,
-          phone: waRow.phone,
-          updatedAt:
-            waRow.updatedAt instanceof Date
-              ? waRow.updatedAt.toISOString()
-              : new Date(waRow.updatedAt).toISOString(),
-          workerConfigured,
-          workerHint,
-        }
-      : null;
+  const initialWaSession = isAdmin
+    ? buildInitialWaSession(ids.orgId, waRow)
+    : null;
 
   return (
     <div className="flex flex-col gap-6">
@@ -157,13 +178,7 @@ async function PengaturanContent() {
           role: inv.role,
           expiresAt: inv.expiresAt.toISOString(),
         }))}
-        incomingInvitations={myInvites.map((inv) => ({
-          id: inv.id,
-          orgId: inv.orgId,
-          orgName: inv.orgName,
-          role: inv.role,
-          expiresAt: inv.expiresAt.toISOString(),
-        }))}
+        incomingInvitations={mapIncomingInvitations(myInvites)}
         currentUserId={ids.userId}
         canAddMember={isAdmin}
         isOwner={isOwner}

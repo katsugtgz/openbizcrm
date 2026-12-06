@@ -632,6 +632,12 @@ export async function enqueueWhatsappBatch(
     }
     const missingKeys = [...seenKeys].filter((k) => !byKey.has(k));
     if (missingKeys.length > 0) {
+      const normalizedByKey = new Map<string, (typeof normalized)[number]>();
+      for (const n of normalized) {
+        if (n.dedupeKey !== null && !normalizedByKey.has(n.dedupeKey)) {
+          normalizedByKey.set(n.dedupeKey, n);
+        }
+      }
       const existing = await tx
         .select()
         .from(whatsappOutbox)
@@ -645,7 +651,8 @@ export async function enqueueWhatsappBatch(
         if (!r.dedupeKey) continue;
         // L10: Allow retrying terminally failed deduped entries in batch mode too.
         if (r.status === "failed" && r.attempts >= MAX_OUTBOX_ATTEMPTS) {
-          const item = normalized.find((n) => n.dedupeKey === r.dedupeKey);
+          const item = normalizedByKey.get(r.dedupeKey);
+          // react-doctor-disable-next-line react-doctor/async-await-in-loop -- pembaruan baris gagal terminal di satu transaksi DB yang sama: berurutan by design
           const [requeued] = await tx
             .update(whatsappOutbox)
             .set({

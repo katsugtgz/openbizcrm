@@ -259,6 +259,7 @@ export async function seedPosProductsAndSales(
 ): Promise<void> {
   const productBySku = await seedPosProducts(tx, orgId, buildSeedPosProducts());
 
+  // react-doctor-disable-next-line react-doctor/server-sequential-independent-await -- dua baca di koneksi transaksi seed yang sama: paralel tanpa gain
   const accountRows = await tx
     .select({ id: accounts.id, code: accounts.code })
     .from(accounts)

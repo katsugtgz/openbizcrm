@@ -7,6 +7,8 @@ import { ACTIVE_ORG_COOKIE } from "@/lib/auth/config";
 
 /** Signs out through the session seam, clearing active org selection first. */
 export async function signOutAction(): Promise<void> {
+  const user = await session.getSession();
+  if (!user) redirect("/");
   try {
     (await cookies()).delete(ACTIVE_ORG_COOKIE);
   } catch {

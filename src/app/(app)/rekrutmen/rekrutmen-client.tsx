@@ -298,6 +298,79 @@ const NEXT_STAGE_META: Partial<
   interview: { target: "offer", label: "Beri Penawaran" },
 };
 
+function ScheduleInterviewDialog({
+  candidateId,
+  candidateName,
+  label,
+  open,
+  pending,
+  onOpenChange,
+  onSchedule,
+}: {
+  candidateId: string;
+  candidateName: string;
+  label: string;
+  open: boolean;
+  pending: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSchedule: (interviewAt: string, onSuccess: () => void) => void;
+}) {
+  const [interviewAt, setInterviewAt] = useState("");
+
+  function submitSchedule(fd: FormData) {
+    if (pending) return;
+    onSchedule(String(fd.get("interviewAt") ?? ""), () => setInterviewAt(""));
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) setInterviewAt("");
+        onOpenChange(nextOpen);
+      }}
+    >
+      <DialogTrigger asChild>
+        <Button type="button" size="sm" variant="outline" disabled={pending}>
+          {label}
+        </Button>
+      </DialogTrigger>
+      <DialogContent>
+        <form action={submitSchedule} className="space-y-4">
+          <DialogHeader>
+            <DialogTitle>Jadwalkan Wawancara</DialogTitle>
+            <DialogDescription>
+              Tentukan jadwal wawancara untuk {candidateName}.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5">
+            <Label htmlFor={`int-${candidateId}`}>Waktu Wawancara (WIB)</Label>
+            <Input
+              id={`int-${candidateId}`}
+              name="interviewAt"
+              type="datetime-local"
+              value={interviewAt}
+              onChange={(e) => setInterviewAt(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => onOpenChange(false)}
+            >
+              Batal
+            </Button>
+            <Button type="submit" disabled={pending}>
+              {pending ? "Menyimpan…" : "Simpan Jadwal"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function CandidatePipelineActions({
   candidateId,
   candidateName,
@@ -312,7 +385,11 @@ export function CandidatePipelineActions({
   const [interviewOpen, setInterviewOpen] = useState(false);
   const [onboardOpen, setOnboardOpen] = useState(false);
 
-  function moveStage(nextStage: CandidateStage, interviewAt?: string) {
+  function moveStage(
+    nextStage: CandidateStage,
+    interviewAt?: string,
+    onDone?: () => void,
+  ) {
     const fd = new FormData();
     fd.set("candidateId", candidateId);
     fd.set("nextStage", nextStage);
@@ -324,6 +401,7 @@ export function CandidatePipelineActions({
         return;
       }
       setInterviewOpen(false);
+      onDone?.();
       toast.success(`Tahap kandidat diperbarui ke ${nextStage}.`);
       router.refresh();
     });
@@ -356,57 +434,15 @@ export function CandidatePipelineActions({
   return (
     <div className="inline-flex flex-wrap justify-end gap-2">
       {next && next.target === "interview" && (
-        <Dialog open={interviewOpen} onOpenChange={setInterviewOpen}>
-          <DialogTrigger asChild>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={pending}
-            >
-              {next.label}
-            </Button>
-          </DialogTrigger>
-          <DialogContent>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const fd = new FormData(e.currentTarget);
-                moveStage("interview", String(fd.get("interviewAt") ?? ""));
-              }}
-              className="space-y-4"
-            >
-              <DialogHeader>
-                <DialogTitle>Jadwalkan Wawancara</DialogTitle>
-                <DialogDescription>
-                  Tentukan jadwal wawancara untuk {candidateName}.
-                </DialogDescription>
-              </DialogHeader>
-              <div className="space-y-1.5">
-                <Label htmlFor={`int-${candidateId}`}>
-                  Waktu Wawancara (WIB)
-                </Label>
-                <Input
-                  id={`int-${candidateId}`}
-                  name="interviewAt"
-                  type="datetime-local"
-                />
-              </div>
-              <DialogFooter>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setInterviewOpen(false)}
-                >
-                  Batal
-                </Button>
-                <Button type="submit" disabled={pending}>
-                  {pending ? "Menyimpan…" : "Simpan Jadwal"}
-                </Button>
-              </DialogFooter>
-            </form>
-          </DialogContent>
-        </Dialog>
+        <ScheduleInterviewDialog
+          candidateId={candidateId}
+          candidateName={candidateName}
+          label={next.label}
+          open={interviewOpen}
+          pending={pending}
+          onOpenChange={setInterviewOpen}
+          onSchedule={(value, reset) => moveStage("interview", value, reset)}
+        />
       )}
 
       {next && next.target !== "interview" && (

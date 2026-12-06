@@ -322,7 +322,6 @@ function OrgSwitcher({
   activeOrgId?: string | null;
 }) {
   const router = useRouter();
-  const pathname = usePathname();
   const [open, setOpen] = React.useState(false);
   const [pending, startTransition] = useTransition();
   const currentId = activeOrgId ?? user.organizationId ?? null;
@@ -404,7 +403,11 @@ function OrgSwitcher({
                   // or query params (e.g. /obrolan?c=<id>, /cloud?folder=<id>)
                   // hold Org A entity IDs that 404 or leak across orgs — bounce
                   // cleanly to the parent module index without Org A query params.
-                  const segments = (pathname ?? "").split("/").filter(Boolean);
+                  const currentPath =
+                    typeof window !== "undefined"
+                      ? window.location.pathname
+                      : "";
+                  const segments = currentPath.split("/").filter(Boolean);
                   const hasQuery =
                     typeof window !== "undefined" &&
                     window.location.search.length > 0;

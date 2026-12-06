@@ -76,6 +76,7 @@ async function ReimbursementSection({
   const paidTotal = rows
     .filter((r) => r.displayStatus === "paid")
     .reduce((s, r) => s + r.amount, 0);
+  const todayISO = jakartaDateISO(new Date());
 
   return (
     <div className="flex flex-col gap-6">
@@ -116,7 +117,7 @@ async function ReimbursementSection({
               userId: e.userId,
             }))}
             isAdmin={isAdmin}
-            todayISO={jakartaDateISO(new Date())}
+            todayISO={todayISO}
           />
         </CardHeader>
         <CardContent>

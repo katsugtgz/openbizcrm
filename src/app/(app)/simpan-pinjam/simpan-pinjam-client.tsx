@@ -147,6 +147,150 @@ export function SavingTransactionDialog({
   );
 }
 
+// L19: Guard safe integer bounds before calling formatIDR so oversized
+// client input never throws MoneyError during render.
+function computePreviewInstallment(principal: number, tenor: number): number {
+  const validPrincipal =
+    Number.isSafeInteger(principal) &&
+    principal > 0 &&
+    principal <= Number.MAX_SAFE_INTEGER;
+  const validTenor = Number.isInteger(tenor) && tenor >= 1 && tenor <= 120;
+  if (!validPrincipal || !validTenor || principal < tenor) return 0;
+  const raw = Math.ceil(principal / tenor);
+  return Number.isSafeInteger(raw) && raw > 0 ? raw : 0;
+}
+
+// M25: Exclude the subject employee's userId from approver options.
+function filterApproversForEmployee(
+  approvers: OptionItem[],
+  employees: OptionItem[],
+  selectedEmployeeId: string,
+): OptionItem[] {
+  const targetUserId = selectedEmployeeId
+    ? (employees.find((e) => e.id === selectedEmployeeId)?.userId ?? null)
+    : null;
+  return approvers.filter((a) => a.id !== targetUserId);
+}
+
+function LoanRequestFields({
+  employees,
+  isAdmin,
+  selectedEmployeeId,
+  onSelectEmployee,
+  principal,
+  onPrincipalChange,
+  tenor,
+  onTenorChange,
+  previewInstallment,
+  filteredApprovers,
+  effectiveApproverId,
+  onSelectApprover,
+}: {
+  employees: OptionItem[];
+  isAdmin: boolean;
+  selectedEmployeeId: string;
+  onSelectEmployee: (id: string) => void;
+  principal: number;
+  onPrincipalChange: (val: number) => void;
+  tenor: number;
+  onTenorChange: (val: number) => void;
+  previewInstallment: number;
+  filteredApprovers: OptionItem[];
+  effectiveApproverId: string;
+  onSelectApprover: (id: string) => void;
+}) {
+  return (
+    <>
+      {isAdmin && employees.length > 0 && (
+        <div className="space-y-1.5">
+          <Label htmlFor="loan-emp">
+            Karyawan (opsional — kosongkan untuk diri sendiri)
+          </Label>
+          <NativeSelect
+            id="loan-emp"
+            name="employeeId"
+            value={selectedEmployeeId}
+            onChange={(e) => onSelectEmployee(e.target.value)}
+          >
+            <option value="">Akun saya sendiri</option>
+            {employees.map((e) => (
+              <option key={e.id} value={e.id}>
+                {e.label}
+              </option>
+            ))}
+          </NativeSelect>
+        </div>
+      )}
+      <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-1.5">
+          <Label htmlFor="loan-principal">Pokok Pinjaman (Rp)</Label>
+          <Input
+            id="loan-principal"
+            name="principalAmount"
+            type="number"
+            min={1}
+            max={Number.MAX_SAFE_INTEGER}
+            step={1}
+            value={principal}
+            onChange={(e) => onPrincipalChange(Number(e.target.value) || 0)}
+            required
+          />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="loan-tenor">Tenor (bulan)</Label>
+          <Input
+            id="loan-tenor"
+            name="installmentsTotal"
+            type="number"
+            min={1}
+            max={120}
+            step={1}
+            value={tenor}
+            onChange={(e) => onTenorChange(Number(e.target.value) || 1)}
+            required
+          />
+        </div>
+      </div>
+      <div className="rounded-xl border border-border bg-muted/35 px-3.5 py-2.5 text-xs">
+        <span className="text-muted-foreground">Estimasi cicilan/bulan: </span>
+        <span className="font-semibold text-foreground tabular-nums">
+          {previewInstallment > 0 ? formatIDR(previewInstallment) : "—"}
+        </span>
+      </div>
+      <div className="space-y-1.5">
+        <Label htmlFor="loan-approver">Penyetuju</Label>
+        <NativeSelect
+          id="loan-approver"
+          name="approverId"
+          required
+          value={effectiveApproverId}
+          onChange={(e) => onSelectApprover(e.target.value)}
+        >
+          {filteredApprovers.length === 0 ? (
+            <option value="">Tidak ada approver</option>
+          ) : (
+            filteredApprovers.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.label}
+              </option>
+            ))
+          )}
+        </NativeSelect>
+      </div>
+      <div className="space-y-1.5">
+        <Label htmlFor="loan-purpose">Keperluan Pinjaman</Label>
+        <Textarea
+          id="loan-purpose"
+          name="purpose"
+          rows={2}
+          maxLength={500}
+          placeholder="cth. Keperluan pendidikan atau renovasi"
+        />
+      </div>
+    </>
+  );
+}
+
 export function RequestLoanDialog({
   approvers,
   employees,
@@ -162,29 +306,16 @@ export function RequestLoanDialog({
   const [principal, setPrincipal] = useState(3_000_000);
   const [tenor, setTenor] = useState(6);
   const [selectedEmployeeId, setSelectedEmployeeId] = useState("");
-  const targetUserId = selectedEmployeeId
-    ? (employees.find((e) => e.id === selectedEmployeeId)?.userId ?? null)
-    : null;
-  // M25: Exclude the subject employee's userId from approver options.
-  const filteredApprovers = approvers.filter((a) => a.id !== targetUserId);
+  const filteredApprovers = filterApproversForEmployee(
+    approvers,
+    employees,
+    selectedEmployeeId,
+  );
   const [approverId, setApproverId] = useState(filteredApprovers[0]?.id ?? "");
   const effectiveApproverId = filteredApprovers.some((a) => a.id === approverId)
     ? approverId
     : (filteredApprovers[0]?.id ?? "");
-
-  // L19: Guard safe integer bounds before calling formatIDR so oversized
-  // client input never throws MoneyError during render.
-  const validPrincipal =
-    Number.isSafeInteger(principal) &&
-    principal > 0 &&
-    principal <= Number.MAX_SAFE_INTEGER;
-  const validTenor = Number.isInteger(tenor) && tenor >= 1 && tenor <= 120;
-  const rawPreview =
-    validPrincipal && validTenor && principal >= tenor
-      ? Math.ceil(principal / tenor)
-      : 0;
-  const previewInstallment =
-    Number.isSafeInteger(rawPreview) && rawPreview > 0 ? rawPreview : 0;
+  const previewInstallment = computePreviewInstallment(principal, tenor);
 
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -221,94 +352,20 @@ export function RequestLoanDialog({
               tenor (1–120 bulan).
             </DialogDescription>
           </DialogHeader>
-          {isAdmin && employees.length > 0 && (
-            <div className="space-y-1.5">
-              <Label htmlFor="loan-emp">
-                Karyawan (opsional — kosongkan untuk diri sendiri)
-              </Label>
-              <NativeSelect
-                id="loan-emp"
-                name="employeeId"
-                value={selectedEmployeeId}
-                onChange={(e) => setSelectedEmployeeId(e.target.value)}
-              >
-                <option value="">Akun saya sendiri</option>
-                {employees.map((e) => (
-                  <option key={e.id} value={e.id}>
-                    {e.label}
-                  </option>
-                ))}
-              </NativeSelect>
-            </div>
-          )}
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="loan-principal">Pokok Pinjaman (Rp)</Label>
-              <Input
-                id="loan-principal"
-                name="principalAmount"
-                type="number"
-                min={1}
-                max={Number.MAX_SAFE_INTEGER}
-                step={1}
-                value={principal}
-                onChange={(e) => setPrincipal(Number(e.target.value) || 0)}
-                required
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="loan-tenor">Tenor (bulan)</Label>
-              <Input
-                id="loan-tenor"
-                name="installmentsTotal"
-                type="number"
-                min={1}
-                max={120}
-                step={1}
-                value={tenor}
-                onChange={(e) => setTenor(Number(e.target.value) || 1)}
-                required
-              />
-            </div>
-          </div>
-          <div className="rounded-xl border border-border bg-muted/35 px-3.5 py-2.5 text-xs">
-            <span className="text-muted-foreground">
-              Estimasi cicilan/bulan:{" "}
-            </span>
-            <span className="font-semibold text-foreground tabular-nums">
-              {previewInstallment > 0 ? formatIDR(previewInstallment) : "—"}
-            </span>
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="loan-approver">Penyetuju</Label>
-            <NativeSelect
-              id="loan-approver"
-              name="approverId"
-              required
-              value={effectiveApproverId}
-              onChange={(e) => setApproverId(e.target.value)}
-            >
-              {filteredApprovers.length === 0 ? (
-                <option value="">Tidak ada approver</option>
-              ) : (
-                filteredApprovers.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.label}
-                  </option>
-                ))
-              )}
-            </NativeSelect>
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="loan-purpose">Keperluan Pinjaman</Label>
-            <Textarea
-              id="loan-purpose"
-              name="purpose"
-              rows={2}
-              maxLength={500}
-              placeholder="cth. Keperluan pendidikan atau renovasi"
-            />
-          </div>
+          <LoanRequestFields
+            employees={employees}
+            isAdmin={isAdmin}
+            selectedEmployeeId={selectedEmployeeId}
+            onSelectEmployee={setSelectedEmployeeId}
+            principal={principal}
+            onPrincipalChange={setPrincipal}
+            tenor={tenor}
+            onTenorChange={setTenor}
+            previewInstallment={previewInstallment}
+            filteredApprovers={filteredApprovers}
+            effectiveApproverId={effectiveApproverId}
+            onSelectApprover={setApproverId}
+          />
           <DialogFooter>
             <Button
               type="button"

@@ -34,6 +34,7 @@ export async function closeDeal(
   dealId: string,
   outcome: "won" | "lost",
 ): Promise<CrmDeal> {
+  // react-doctor-disable-next-line react-doctor/async-defer-await -- requireOrgRole adalah gerbang otorisasi tenant: wajib lewat sebelum validasi apa pun
   const { role } = await requireOrgRole(userId, orgId, "member");
   if (outcome !== "won" && outcome !== "lost") {
     throw new ValidationError("Outcome harus 'won' atau 'lost'.");
