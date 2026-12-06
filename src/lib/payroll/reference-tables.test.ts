@@ -1,6 +1,9 @@
 import { describe, it, expect } from "vitest";
 import {
   TER_BULANAN,
+  TER_BULANAN_A,
+  TER_BULANAN_B,
+  TER_BULANAN_C,
   TER_HARIAN,
   terRateBps,
   BPJS_KESEHATAN,
@@ -43,19 +46,45 @@ describe("TER tables", () => {
     expect(() => terRateBps(TER_BULANAN, 1000.5, "TK/0")).toThrow();
   });
 
-  it("TK/0 di bulanan bracket pertama = 0 bps", () => {
-    expect(terRateBps(TER_BULANAN, 5_000_000, "TK/0")).toBe(0);
+  it("TK/0 di bulanan <= 5,4jt = 0 bps; > 5,4jt = 25 bps (PP 58/2023 Kategori A)", () => {
+    expect(terRateBps(TER_BULANAN, 5_400_000, "TK/0")).toBe(0);
+    expect(terRateBps(TER_BULANAN, 5_400_001, "TK/0")).toBe(25);
+    expect(terRateBps(TER_BULANAN, 5_400_001, "TK/1")).toBe(25);
+    expect(terRateBps(TER_BULANAN, 5_400_001, "K/0")).toBe(25);
+    // Kategori B (<= 6,2jt) & C (<= 6,6jt) masih 0 bps
+    expect(terRateBps(TER_BULANAN, 6_200_000, "TK/2")).toBe(0);
+    expect(terRateBps(TER_BULANAN, 6_200_001, "TK/2")).toBe(25);
+    expect(terRateBps(TER_BULANAN, 6_600_000, "K/3")).toBe(0);
+    expect(terRateBps(TER_BULANAN, 6_600_001, "K/3")).toBe(25);
   });
 
-  it("bracket bulanan terakhir (bruto besar) memakai tarif bracket atas", () => {
+  it("bracket bulanan terakhir (bruto besar > 1,419M) memakai tarif puncak 34% (3400 bps)", () => {
     const last = TER_BULANAN.at(-1)!.ratesBps;
-    expect(terRateBps(TER_BULANAN, 9_000_000_000, "TK/0")).toBe(last["TK/0"]);
-    expect(terRateBps(TER_BULANAN, 9_000_000_000, "K/I/3")).toBe(last["K/I/3"]);
+    expect(terRateBps(TER_BULANAN, 9_000_000_000, "TK/0")).toBe(3400);
+    expect(terRateBps(TER_BULANAN, 9_000_000_000, "K/I/3")).toBe(3400);
+    expect(last["TK/0"]).toBe(3400);
+    expect(TER_BULANAN_A).toHaveLength(44);
+    expect(TER_BULANAN_B).toHaveLength(40);
+    expect(TER_BULANAN_C).toHaveLength(41);
   });
 
-  it("K/I/3 tarif di atas K/3 di semua bracket", () => {
+  it("H19: tarif TER monoton tak-naik dari Kategori A ke B dan A ke C, serta naik monoton terhadap bruto", () => {
+    for (const tiers of [TER_BULANAN_A, TER_BULANAN_B, TER_BULANAN_C]) {
+      for (let i = 1; i < tiers.length; i += 1) {
+        expect(tiers[i]!.rateBps).toBeGreaterThanOrEqual(tiers[i - 1]!.rateBps);
+      }
+    }
     for (const b of TER_BULANAN) {
-      expect(b.ratesBps["K/I/3"]).toBeGreaterThan(b.ratesBps["K/3"]);
+      // Kategori A (TK/0, TK/1, K/0) >= Kategori B (TK/2, TK/3, K/1, K/2) di setiap lapisan
+      expect(b.ratesBps["TK/0"]).toBe(b.ratesBps["TK/1"]);
+      expect(b.ratesBps["TK/1"]).toBe(b.ratesBps["K/0"]);
+      expect(b.ratesBps["TK/0"]).toBeGreaterThanOrEqual(b.ratesBps["TK/2"]);
+      expect(b.ratesBps["TK/2"]).toBe(b.ratesBps["TK/3"]);
+      expect(b.ratesBps["TK/2"]).toBe(b.ratesBps["K/1"]);
+      expect(b.ratesBps["K/1"]).toBe(b.ratesBps["K/2"]);
+      // Kategori A >= Kategori C (K/3, K/I/*) di setiap lapisan
+      expect(b.ratesBps["TK/0"]).toBeGreaterThanOrEqual(b.ratesBps["K/3"]);
+      expect(b.ratesBps["K/3"]).toBe(b.ratesBps["K/I/3"]);
     }
   });
 });

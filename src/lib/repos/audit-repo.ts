@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { auditLogs, orgMemberships } from "@/db/schema";
 import { OrgScopeError, requireOrgRole } from "@/lib/org-scope";
@@ -34,6 +34,7 @@ export async function recordAudit(
       and(
         eq(orgMemberships.orgId, input.orgId),
         eq(orgMemberships.userId, input.userId),
+        isNull(orgMemberships.revokedAt),
       ),
     )
     .limit(1);
@@ -94,7 +95,11 @@ export async function recordAuditBatch(
     .select({ id: orgMemberships.id })
     .from(orgMemberships)
     .where(
-      and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.userId, userId)),
+      and(
+        eq(orgMemberships.orgId, orgId),
+        eq(orgMemberships.userId, userId),
+        isNull(orgMemberships.revokedAt),
+      ),
     )
     .limit(1);
   if (!membership) {

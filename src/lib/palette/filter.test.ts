@@ -70,4 +70,31 @@ describe("filterPalette", () => {
     expect(out[0]).toMatchObject({ group: "Navigasi", title: "Proyek" });
     expect(out[1]).toMatchObject({ group: "Proyek", title: "proyek alpha" });
   });
+
+  it("includes /pengaturan, /asisten, /whatsapp, and all 7 HRM routes in NAV_COMMANDS", () => {
+    const hrefs = new Set(NAV_COMMANDS.map((i) => i.href));
+    for (const route of [
+      "/pengaturan",
+      "/asisten",
+      "/whatsapp",
+      "/shift",
+      "/wfh",
+      "/kunjungan",
+      "/reimbursement",
+      "/kantin",
+      "/rekrutmen",
+      "/simpan-pinjam",
+    ]) {
+      expect(hrefs.has(route), `missing ${route}`).toBe(true);
+    }
+    expect(
+      filterPalette(NAV_COMMANDS, [], "asisten").map((i) => i.href),
+    ).toContain("/asisten");
+    expect(
+      filterPalette(NAV_COMMANDS, [], "whatsapp").map((i) => i.href),
+    ).toContain("/whatsapp");
+    expect(
+      filterPalette(NAV_COMMANDS, [], "pengaturan").map((i) => i.href),
+    ).toContain("/pengaturan");
+  });
 });

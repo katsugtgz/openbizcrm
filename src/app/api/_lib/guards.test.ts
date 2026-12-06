@@ -11,6 +11,8 @@ import {
 } from "./guards";
 import { NotFoundError, OrgScopeError } from "@/lib/org-scope";
 import { PayrollError } from "@/lib/payroll/service";
+import { ValidationError } from "@/lib/safe-redirect-error";
+import { InvalidWhatsappTransitionError } from "@/lib/whatsapp/session-state";
 
 describe("isUuid", () => {
   it("menerima UUID kanonis", () => {
@@ -126,5 +128,21 @@ describe("toDomainErrorResponse", () => {
 
   it("error tak dikenal => null", () => {
     expect(toDomainErrorResponse(new Error("boom"))).toBeNull();
+  });
+
+  it("ValidationError => 400, ConfigError => 503, InvalidWhatsappTransitionError => 409", async () => {
+    const vRes = toDomainErrorResponse(new ValidationError("Input salah."));
+    expect(vRes?.status).toBe(400);
+    expect(await vRes?.json()).toEqual({ error: "Input salah." });
+
+    const cErr = new Error("Belum diset.");
+    cErr.name = "ConfigError";
+    const cRes = toDomainErrorResponse(cErr);
+    expect(cRes?.status).toBe(503);
+
+    const waRes = toDomainErrorResponse(
+      new InvalidWhatsappTransitionError("disconnected", "connected"),
+    );
+    expect(waRes?.status).toBe(409);
   });
 });

@@ -4,7 +4,12 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { chatMessages, chatVoiceNotes, type DriveFile } from "@/db/schema";
+import {
+  chatMessages,
+  chatVoiceNotes,
+  driveFiles,
+  type DriveFile,
+} from "@/db/schema";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import {
@@ -13,6 +18,7 @@ import {
   listMembers,
   listMessages,
   openDirect,
+  requireConversation,
   requireMember,
   sendMessage,
 } from "@/lib/chat/service";
@@ -23,8 +29,10 @@ import {
   confirmUpload,
   presignUpload,
 } from "@/lib/drive/service";
+import { isUuid } from "@/app/api/_lib/guards";
 import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
+import { safeActionError, ValidationError } from "@/lib/safe-redirect-error";
 import {
   VoiceValidationError,
   assertVoiceMime,
@@ -55,14 +63,14 @@ async function requireSession() {
   const user = await session.getSession();
   if (!user) redirect("/login");
   const ids = await resolveSessionIds(user);
-  if (!ids) throw new Error("Tidak ada organisasi aktif.");
+  if (!ids) throw new ValidationError("Tidak ada organisasi aktif.");
   return { user, ...ids };
 }
 
 function fail(error: unknown): ActionResult {
   return {
     ok: false,
-    error: error instanceof Error ? error.message : "Gagal.",
+    error: safeActionError(error, "Gagal."),
   };
 }
 
@@ -73,6 +81,9 @@ export async function openDirectAction(
   const otherUserId = String(formData.get("otherUserId") ?? "").trim();
   let conversationId: string;
   try {
+    if (!isUuid(otherUserId)) {
+      throw new ValidationError("Pengguna tujuan tidak valid.");
+    }
     conversationId = (await openDirect(userId, orgId, otherUserId))
       .conversationId;
   } catch (error) {
@@ -89,11 +100,24 @@ export async function createGroupAction(
   const name = String(formData.get("name") ?? "").trim();
   let memberUserIds: string[] = [];
   try {
-    memberUserIds = JSON.parse(
+    const parsed: unknown = JSON.parse(
       String(formData.get("memberUserIds") ?? "[]"),
-    ) as string[];
-  } catch {
-    return { ok: false, error: "Daftar anggota tidak valid." };
+    );
+    if (
+      !Array.isArray(parsed) ||
+      parsed.some((id) => typeof id !== "string" || !isUuid(id))
+    ) {
+      throw new ValidationError("Daftar anggota tidak valid.");
+    }
+    memberUserIds = parsed;
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof ValidationError
+          ? error.message
+          : "Daftar anggota tidak valid.",
+    };
   }
   let conversationId: string;
   try {
@@ -115,6 +139,9 @@ export async function sendMessageAction(
   const clientMsgId =
     String(formData.get("clientMsgId") ?? "").trim() || undefined;
   try {
+    if (!isUuid(conversationId)) {
+      throw new ValidationError("Percakapan tidak valid.");
+    }
     await sendMessage(userId, orgId, conversationId, body, { clientMsgId });
   } catch (error) {
     return fail(error);
@@ -174,13 +201,34 @@ export async function sendVoiceNoteAction(
   );
   const clientMsgId = String(formData.get("clientMsgId") ?? "").trim();
   try {
-    if (!conversationId) throw new VoiceValidationError("Percakapan tak valid.");
-    if (!fileId) throw new VoiceValidationError("Berkas audio tak valid.");
+    if (!isUuid(conversationId)) {
+      throw new VoiceValidationError("Percakapan tak valid.");
+    }
+    if (!isUuid(fileId)) {
+      throw new VoiceValidationError("Berkas audio tak valid.");
+    }
     if (!clientMsgId || clientMsgId.length > 64) {
       throw new VoiceValidationError("Kunci idempotensi tidak valid.");
     }
     await requireOrgRole(userId, orgId, "member");
+    // H10: Verify conversation belongs to active orgId BEFORE confirming upload
+    // so an org switch before Send never commits Org A audio into Org B Drive root.
+    await requireConversation(orgId, conversationId);
     await requireMember(conversationId, userId);
+
+    // M14: Verify file exists in active org AND is owned by userId BEFORE
+    // side-effectful confirmUpload (prevents UUID state oracle & cross-user confirm/delete).
+    const [pendingFile] = await db
+      .select({
+        id: driveFiles.id,
+        uploadedBy: driveFiles.uploadedBy,
+      })
+      .from(driveFiles)
+      .where(and(eq(driveFiles.id, fileId), eq(driveFiles.orgId, orgId)))
+      .limit(1);
+    if (!pendingFile || pendingFile.uploadedBy !== userId) {
+      throw new VoiceValidationError("Berkas audio tidak valid.");
+    }
 
     // Verifikasi objek + flip confirmed (gagal = DriveError/ConfigError).
     let file: DriveFile;
@@ -295,24 +343,33 @@ export async function sendVoiceNoteAction(
 }
 
 function failVoice(error: unknown): ActionResult {
+  if (error instanceof VoiceValidationError) {
+    return { ok: false, error: error.message };
+  }
   if (
-    error instanceof VoiceValidationError ||
     error instanceof ChatError ||
     error instanceof DriveError ||
     error instanceof ConfigError
   ) {
-    return { ok: false, error: error.message };
+    return {
+      ok: false,
+      error: safeActionError(error, "Terjadi kesalahan. Coba lagi."),
+    };
   }
-  console.error("[obrolan] voice note gagal:", error);
-  return { ok: false, error: "Terjadi kesalahan. Coba lagi." };
+  return {
+    ok: false,
+    error: safeActionError(error, "Terjadi kesalahan. Coba lagi."),
+  };
 }
 
 export async function listMessagesAction(conversationId: string) {
   const { userId, orgId } = await requireSession();
+  if (!isUuid(conversationId)) return [];
   return listMessages(userId, orgId, conversationId);
 }
 
 export async function listMembersAction(conversationId: string) {
   const { userId, orgId } = await requireSession();
+  if (!isUuid(conversationId)) return [];
   return listMembers(userId, orgId, conversationId);
 }

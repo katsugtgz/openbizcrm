@@ -10,6 +10,7 @@ import {
   PayrollError,
 } from "@/lib/payroll/service";
 import { requireOrgRole } from "@/lib/org-scope";
+import { safeActionError } from "@/lib/safe-redirect-error";
 
 async function requireSession() {
   const user = await session.getSession();
@@ -27,13 +28,22 @@ export async function runPayrollAction(
   const year = Number(formData.get("year"));
   const month = Number(formData.get("month"));
   try {
+    if (
+      !Number.isInteger(month) ||
+      month < 1 ||
+      month > 12 ||
+      !Number.isInteger(year) ||
+      year < 2000 ||
+      year > 2100
+    ) {
+      throw new PayrollError(
+        "INVALID_MONTH",
+        "Bulan 1-12 dan tahun valid dibutuhkan.",
+      );
+    }
     await runPayroll(userId, orgId, { year, month });
   } catch (error) {
-    const message =
-      error instanceof PayrollError || error instanceof Error
-        ? error.message
-        : "Terjadi kesalahan.";
-    return { ok: false, error: message };
+    return { ok: false, error: safeActionError(error, "Terjadi kesalahan.") };
   }
   revalidatePath("/penggajian");
   const okMsg = encodeURIComponent(
@@ -67,7 +77,9 @@ export async function previewPayrollAction(formData: FormData): Promise<
       month < 1 ||
       month > 12 ||
       !Number.isInteger(month) ||
-      !Number.isInteger(year)
+      !Number.isInteger(year) ||
+      year < 2000 ||
+      year > 2100
     ) {
       throw new PayrollError(
         "INVALID_MONTH",
@@ -89,8 +101,6 @@ export async function previewPayrollAction(formData: FormData): Promise<
       preview: { ...totals, month, year },
     };
   } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Terjadi kesalahan.";
-    return { ok: false, error: message };
+    return { ok: false, error: safeActionError(error, "Terjadi kesalahan.") };
   }
 }

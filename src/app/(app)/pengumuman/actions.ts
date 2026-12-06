@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { createAnnouncement } from "@/lib/review/service";
+import { safeActionError, ValidationError } from "@/lib/safe-redirect-error";
 
 export interface ActionResult {
   ok: boolean;
@@ -27,12 +28,12 @@ export async function createAnnouncementAction(
   const body = String(formData.get("body") ?? "").trim();
   try {
     if (!title || !body)
-      throw new Error("Judul dan isi pengumuman wajib diisi.");
+      throw new ValidationError("Judul dan isi pengumuman wajib diisi.");
     await createAnnouncement(userId, orgId, { title, body });
   } catch (error) {
     return {
       ok: false,
-      error: error instanceof Error ? error.message : "Gagal.",
+      error: safeActionError(error, "Gagal."),
     };
   }
   revalidatePath("/pengumuman");

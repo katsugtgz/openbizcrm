@@ -60,7 +60,8 @@ async function FormsSection({
   orgId: string;
   userId: string;
 }) {
-  await requireOrgRole(userId, orgId, "member");
+  const membership = await requireOrgRole(userId, orgId, "member");
+  const isAdmin = membership.role === "admin" || membership.role === "owner";
   const forms = await listForms(orgId);
   return (
     <Card>
@@ -69,7 +70,7 @@ async function FormsSection({
           <CardTitle>Form Penilaian</CardTitle>
           <CardDescription>Definisi pertanyaan review 360.</CardDescription>
         </div>
-        <NewFormDialog />
+        {isAdmin && <NewFormDialog />}
       </CardHeader>
       <CardContent className="space-y-3">
         {forms.length === 0 && (
@@ -93,9 +94,11 @@ async function FormsSection({
             </div>
             <div className="flex items-center gap-2">
               <StatusBadge status={f.status} />
-              <ReviewFormActions
-                form={{ id: f.id, status: f.status, slug: f.slug }}
-              />
+              {isAdmin && (
+                <ReviewFormActions
+                  form={{ id: f.id, status: f.status, slug: f.slug }}
+                />
+              )}
             </div>
           </div>
         ))}
@@ -132,7 +135,7 @@ async function PeriodsSection({
             Buka periode, tetapkan penilai, tutup untuk melihat agregat.
           </CardDescription>
         </div>
-        {forms.length > 0 && (
+        {isAdmin && forms.length > 0 && (
           <NewPeriodDialog
             forms={forms.map((f) => ({ id: f.id, title: f.title }))}
           />
@@ -155,20 +158,18 @@ async function PeriodsSection({
               <p className="truncate text-sm font-medium">{p.title}</p>
               <div className="flex items-center gap-2">
                 <StatusBadge status={p.status} />
-                {p.status === "open" && (
+                {isAdmin && p.status === "open" && (
                   <>
-                    {isAdmin && (
-                      <AssignReviewersDialog
-                        periodId={p.id}
-                        members={memberOptions}
-                      />
-                    )}
+                    <AssignReviewersDialog
+                      periodId={p.id}
+                      members={memberOptions}
+                    />
                     <PeriodActions period={{ id: p.id }} />
                   </>
                 )}
               </div>
             </div>
-            {p.status === "closed" && p.results ? (
+            {isAdmin && p.status === "closed" && p.results ? (
               <ResultsList
                 results={
                   p.results as Record<
@@ -278,6 +279,8 @@ export default async function PenilaianPage() {
   if (!user) redirect("/login");
   const ids = await resolveSessionIds(user);
   if (!ids) redirect("/");
+  const { role } = await requireOrgRole(ids.userId, ids.orgId, "member");
+  const isAdmin = role === "admin" || role === "owner";
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
@@ -288,9 +291,11 @@ export default async function PenilaianPage() {
       <Suspense fallback={<SectionSkeleton />}>
         <MyAssignmentsSection orgId={ids.orgId} userId={ids.userId} />
       </Suspense>
-      <Suspense fallback={<SectionSkeleton />}>
-        <AggregateSection orgId={ids.orgId} userId={ids.userId} />
-      </Suspense>
+      {isAdmin && (
+        <Suspense fallback={<SectionSkeleton />}>
+          <AggregateSection orgId={ids.orgId} userId={ids.userId} />
+        </Suspense>
+      )}
       <Suspense fallback={<SectionSkeleton />}>
         <PeriodsSection orgId={ids.orgId} userId={ids.userId} />
       </Suspense>

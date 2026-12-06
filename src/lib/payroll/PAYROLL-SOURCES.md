@@ -1,23 +1,27 @@
-# Payroll Reference Sources — status per 2026-10-19
+# Payroll Reference Sources — diperbarui sesuai PP 58/2023 & PMK 168/2023
 
-Semua angka di `reference-tables.ts` masih perlu verifikasi silang 2 sumber independen. Tugas menyediakan angka-angka ini sebagai input; search engine (2 percobaan) mengembalikan hasil kosong sehingga verifikasi ulang online **belum berhasil**. Angka yang tidak bisa diverifikasi diberi catatan di bawah, bukan ditebak.
+Semua tabel PPh 21 TER dan BPJS di `reference-tables.ts` diselaraskan dengan lampiran regulasi resmi Indonesia (H19).
 
-## PPh 21 TER — PMK 168/2023 (berlaku 1 Jan 2024)
+## PPh 21 TER — PP 58/2023 jo. PMK 168/2023 (berlaku 1 Jan 2024)
 
-- Sumber primer: peraturan.go.id / jdih.kemenkeu.go.id — lampiran PMK 168/2023 (Tabel TER bulanan Pasal 16, TER harian Pasal 17). **Belum diakses** (network tidak tersedia saat pembuatan tabel).
-- Tabel bulanan & harian di `reference-tables.ts` memakai struktur bracket + tarif per status TK/0..K/I/3. Angka bracket dan tarif = nilai dari brief tugas; **verifikasi silang PENDING**. Bila lampiran resmi berbeda, perbaiki `TER_BULANAN` / `TER_HARIAN` — struktur kode tidak berubah.
-- Catatan: PP 58/2023 (PPh 21 NPPD untuk unit usaha tertentu) tidak mengubah tabel TER; hanya memperluas pendekatan pembulatan.
+- **TER Bulanan (`TER_BULANAN_A`, `TER_BULANAN_B`, `TER_BULANAN_C`, `TER_BULANAN`)**:
+  - **Kategori A** (44 lapisan, 0% s.d. 34%, batas 0% ≤ Rp5.400.000): `TK/0`, `TK/1`, `K/0`.
+  - **Kategori B** (40 lapisan, 0% s.d. 34%, batas 0% ≤ Rp6.200.000): `TK/2`, `TK/3`, `K/1`, `K/2`.
+  - **Kategori C** (41 lapisan, 0% s.d. 34%, batas 0% ≤ Rp6.600.000): `K/3` (serta `K/I/0..K/I/3` yang memiliki PTKP gabungan ≥ K/3).
+  - Dasar pengenaan bulanan mencakup gaji prorasi + lembur + iuran BPJS Kesehatan pemberi kerja (4%) + THR/bonus pada bulan diterima (PMK 168/2023 Pasal 15).
+  - Catatan: rekonsiliasi akhir tahun (masa pajak Desember menggunakan tarif progresif Pasal 17 UU PPh) dicatat sebagai pengembangan lanjutan; engine saat ini menerapkan TER bulanan konsisten untuk pemotongan periodik.
+- **TER Harian (`TER_HARIAN`)**: PP 58/2023 Pasal 2(2) untuk Pegawai Tidak Tetap (≤ Rp450.000 = 0%; > Rp450.000 s.d. Rp2.500.000 = 0,5%). Tidak lagi dipakai untuk THR Pegawai Tetap.
 
 ## BPJS Kesehatan — 4% + 1% (PNS/TNI/Polri 2% + 1%)
 
-- Sumber: bpjs-kesehatan.go.id, PP 86/2015 jo. PP 37/2021. Angka 4/1 dan 2/1 umum diketahui; batas upah kelas Rp12.000.000 umum dipakai sejak 2020. Verifikasi silang PENDING.
+- Sumber: PP 86/2015 jo. PP 37/2021. Batas upah kelas 1 = Rp12.000.000. Iuran 4% pemberi kerja termasuk objek penghasilan bruto PPh 21.
 
 ## BPJS Ketenagakerjaan (PP 86/2013 jo. PP 45/2015, PP 46/2015)
 
-- JHT 3,7% + 2%: standar sejak 2015. Verifikasi PENDING.
-- JP 2% + 1%: sesuai tugas; batas upah Rp10.042.300 (PP 45/2015) — **telah diganti oleh PP terbaru** (tugas menyebut "cap per PP 35/2015 amended — fetch current cap"). Angka di kode = nilai lama; **cek ulang WAJIB** sebelum dipakai produksi. Jika cap terbaru tidak ditemukan, set `null` + komentar.
-- JKK: tugas menyebut 3 kelas 0,24–1,74%. Regulasi yang umum dirujuk (Permenaker 05/MEN/1996, diperbarui Kepmenakertrans 298/2004) memuat 5 kelas (0,24 / 0,54 / 0,96 / 1,26 / 1,74). Kode memuat 5 kelas lengkap; bila kebijakan perusahaan hanya 3 kelas, ambil subset. Verifikasi PENDING.
-- JKM 0,3%: standar. Verifikasi PENDING.
+- **JHT** (PP 46/2015): 3,7% pemberi kerja + 2% pegawai, **tanpa batas atas upah**.
+- **JP** (PP 45/2015): 2% pemberi kerja + 1% pegawai, dibatasi `BPJS_TK.wageCapJp` = Rp10.547.400 (efektif Maret 2025).
+- **JKK**: 5 kelas risiko (0,24 / 0,54 / 0,96 / 1,26 / 1,74%), ditanggung pemberi kerja, tanpa batas upah.
+- **JKM**: 0,3%, ditanggung pemberi kerja, tanpa batas upah.
 
 ## Lembur — UU 13/2003 Pasal 78(2) + PP 35/2021 (+ SE-3/MEN/1997 untuk pola 5 hari)
 

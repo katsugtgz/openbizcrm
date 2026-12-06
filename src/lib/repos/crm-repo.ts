@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   crmActivities,
@@ -11,10 +11,17 @@ import {
   orgMemberships,
   projects,
 } from "@/db/schema";
-import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
+import {
+  hasRole,
+  NotFoundError,
+  OrgScopeError,
+  requireOrgRole,
+  type Role,
+} from "@/lib/org-scope";
 import { pgErrorParts } from "@/lib/db-errors";
 import { assertSafeAmount } from "@/lib/money";
 import { recordAudit } from "@/lib/repos/audit-repo";
+import { ValidationError } from "@/lib/safe-redirect-error";
 
 export type CrmCompany = typeof crmCompanies.$inferSelect;
 export type CrmContact = typeof crmContacts.$inferSelect;
@@ -56,17 +63,43 @@ export async function requireOrgMember(
     .select({ id: orgMemberships.id })
     .from(orgMemberships)
     .where(
-      and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.userId, userId)),
+      and(
+        eq(orgMemberships.orgId, orgId),
+        eq(orgMemberships.userId, userId),
+        isNull(orgMemberships.revokedAt),
+      ),
     )
     .limit(1);
   if (!m) throw new NotFoundError(`${label} bukan anggota organisasi ini.`);
+}
+
+/**
+ * Guard kepemilikan deal (H12): deal yang sudah punya owner hanya boleh
+ * diubah/dipindah/ditutup/dihapus oleh owner-nya atau admin/owner org.
+ * Deal historis dengan ownerUserId = null tetap dapat ditangani member org.
+ */
+export function assertDealOwnerOrAdmin(
+  deal: Pick<CrmDeal, "ownerUserId">,
+  userId: string,
+  role: Role,
+): void {
+  if (
+    deal.ownerUserId !== null &&
+    deal.ownerUserId !== userId &&
+    !hasRole(role, "admin")
+  ) {
+    throw new OrgScopeError(
+      "INSUFFICIENT_ROLE",
+      "Hanya pemilik deal atau admin yang dapat mengubah deal ini.",
+    );
+  }
 }
 
 /** Email kontak: bentuk user@domain.tld tanpa spasi. */
 export function assertContactEmail(email: string | null): void {
   if (email === null) return;
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    throw new Error("Email kontak tidak valid.");
+    throw new ValidationError("Email kontak tidak valid.");
   }
 }
 
@@ -79,7 +112,7 @@ export function assertContactPhone(phone: string | null): void {
     digits.length < 7 ||
     digits.length > 15
   ) {
-    throw new Error("Nomor telepon kontak tidak valid.");
+    throw new ValidationError("Nomor telepon kontak tidak valid.");
   }
 }
 
@@ -112,6 +145,20 @@ export async function getCompany(
   return row ?? null;
 }
 
+function throwIfCompanyConstraintError(error: unknown): never {
+  const { code, constraint } = pgErrorParts(error);
+  if (
+    code === "23505" &&
+    (constraint === "crm_companies_org_name_unique" ||
+      constraint === "crm_companies_org_lower_name_unique")
+  ) {
+    throw new ValidationError(
+      "Nama perusahaan sudah terdaftar di organisasi ini.",
+    );
+  }
+  throw error;
+}
+
 export async function createCompany(
   userId: string,
   orgId: string,
@@ -126,15 +173,21 @@ export async function createCompany(
   // eksplisit wajib anggota org ini.
   const ownerUserId = input.ownerUserId ?? userId;
   await requireOrgMember(orgId, ownerUserId, "Pemilik perusahaan");
-  const [row] = await db
-    .insert(crmCompanies)
-    .values({
-      orgId,
-      name: input.name,
-      industry: input.industry ?? null,
-      ownerUserId,
-    })
-    .returning();
+  let row: CrmCompany;
+  try {
+    const [created] = await db
+      .insert(crmCompanies)
+      .values({
+        orgId,
+        name: input.name,
+        industry: input.industry ?? null,
+        ownerUserId,
+      })
+      .returning();
+    row = created;
+  } catch (error) {
+    throwIfCompanyConstraintError(error);
+  }
   await recordAudit({
     orgId,
     userId,
@@ -160,11 +213,21 @@ export async function updateCompany(
   if (input.ownerUserId) {
     await requireOrgMember(orgId, input.ownerUserId, "Pemilik perusahaan");
   }
-  const [row] = await db
-    .update(crmCompanies)
-    .set(input)
-    .where(and(eq(crmCompanies.id, id), eq(crmCompanies.orgId, orgId)))
-    .returning();
+  let row: CrmCompany | undefined;
+  try {
+    const [updated] = await db
+      .update(crmCompanies)
+      .set(input)
+      .where(and(eq(crmCompanies.id, id), eq(crmCompanies.orgId, orgId)))
+      .returning();
+    row = updated;
+  } catch (error) {
+    throwIfCompanyConstraintError(error);
+  }
+  // L25: Guard concurrent delete between requireOrgCompany and UPDATE.
+  if (!row) {
+    throw new NotFoundError("Perusahaan tidak ditemukan.");
+  }
   await recordAudit({
     orgId,
     userId,
@@ -197,7 +260,9 @@ export async function deleteCompany(
     .where(and(eq(crmDeals.companyId, id), eq(crmDeals.orgId, orgId)))
     .limit(1);
   if (deal) {
-    throw new Error("Perusahaan masih memiliki deal; hapus deal-nya dahulu.");
+    throw new ValidationError(
+      "Perusahaan masih memiliki deal; hapus deal-nya dahulu.",
+    );
   }
   const [inv] = await db
     .select({ id: invoices.id })
@@ -205,7 +270,9 @@ export async function deleteCompany(
     .where(and(eq(invoices.companyId, id), eq(invoices.orgId, orgId)))
     .limit(1);
   if (inv) {
-    throw new Error("Perusahaan masih memiliki invoice; tidak bisa dihapus.");
+    throw new ValidationError(
+      "Perusahaan masih memiliki invoice; tidak bisa dihapus.",
+    );
   }
   // Null project links in-tx (projects FK is restrict — cubic pr10
   // schema:795), then delete. A deal/invoice inserted between the
@@ -233,12 +300,12 @@ export async function deleteCompany(
       (constraint === "crm_deals_company_org_fk" ||
         constraint === "invoices_company_org_fk")
     ) {
-      throw new Error(
+      throw new ValidationError(
         "Perusahaan masih memiliki deal atau invoice; tidak bisa dihapus.",
       );
     }
     if (code === "23503" && constraint === "projects_company_org_fk") {
-      throw new Error(
+      throw new ValidationError(
         "Perusahaan masih ditautkan ke proyek; lepaskan tautannya dahulu.",
       );
     }
@@ -338,7 +405,9 @@ export async function createContact(
       code === "23505" &&
       constraint === "crm_contacts_org_lower_email_unique"
     ) {
-      throw new Error("Email kontak sudah dipakai di organisasi ini.");
+      throw new ValidationError(
+        "Email kontak sudah dipakai di organisasi ini.",
+      );
     }
     throw error;
   }
@@ -379,7 +448,9 @@ export async function updateContact(
       code === "23505" &&
       constraint === "crm_contacts_org_lower_email_unique"
     ) {
-      throw new Error("Email kontak sudah dipakai di organisasi ini.");
+      throw new ValidationError(
+        "Email kontak sudah dipakai di organisasi ini.",
+      );
     }
     throw error;
   }
@@ -679,6 +750,7 @@ export async function createDeal(
       stageId: input.stageId,
       companyId: input.companyId,
       contactId: input.contactId ?? null,
+      ownerUserId: userId,
       title: input.title,
       value: input.value,
       // status/closedAt mengikuti stage awal — deal yang dibuat langsung di
@@ -718,14 +790,17 @@ export async function moveDeal(
   dealId: string,
   stageId: string,
 ): Promise<CrmDeal> {
-  await requireOrgRole(userId, orgId, "member");
+  const { role } = await requireOrgRole(userId, orgId, "member");
   const deal = await requireDeal(orgId, dealId);
+  assertDealOwnerOrAdmin(deal, userId, role);
   // Guard optimis: deal closed adalah terminal (closeDeal tidak bisa
   // dibatalkan) — move tidak boleh membuka ulang / retarget deal closed
   // (cubic P1 deals/service:90, race moveDeal vs closeDeal).
   if (deal.status !== "open") {
-    throw new Error(
-      `Deal sudah ${deal.status}; tidak bisa dipindah atau dibuka ulang.`,
+    throw new ValidationError(
+      deal.status === "won"
+        ? "Deal sudah won; tidak bisa dipindah atau dibuka ulang."
+        : "Deal sudah lost; tidak bisa dipindah atau dibuka ulang.",
     );
   }
   const [stage] = await db
@@ -742,8 +817,8 @@ export async function moveDeal(
   // sales wajar, mis. inbound yang langsung minta quotation).
   const status = stageOutcome(stage.name);
   if (status !== "open") {
-    throw new Error(
-      `Tidak bisa pindah ke ${stage.name}: tutup deal lewat tombol Close Won/Lost.`,
+    throw new ValidationError(
+      "Tidak bisa pindah ke tahap akhir: tutup deal lewat tombol Close Won/Lost.",
     );
   }
   const [row] = await db
@@ -773,8 +848,10 @@ export async function moveDeal(
       .where(and(eq(crmDeals.id, dealId), eq(crmDeals.orgId, orgId)))
       .limit(1);
     if (!current) throw new NotFoundError("Deal tidak ditemukan.");
-    throw new Error(
-      `Permintaan pindah basi: deal sudah ${current.status}; muat ulang papan.`,
+    throw new ValidationError(
+      current.status === "won"
+        ? "Permintaan pindah basi: deal sudah won; muat ulang papan."
+        : "Permintaan pindah basi: deal sudah lost; muat ulang papan.",
     );
   }
   await recordAudit({
@@ -808,10 +885,15 @@ export async function updateDeal(
     contactId: string | null;
   }>,
 ): Promise<CrmDeal> {
-  await requireOrgRole(userId, orgId, "member");
+  const { role } = await requireOrgRole(userId, orgId, "member");
   const deal = await requireDeal(orgId, id);
+  assertDealOwnerOrAdmin(deal, userId, role);
   if (deal.status !== "open") {
-    throw new Error(`Deal sudah ${deal.status}; tidak bisa diubah.`);
+    throw new ValidationError(
+      deal.status === "won"
+        ? "Deal sudah won; tidak bisa diubah."
+        : "Deal sudah lost; tidak bisa diubah.",
+    );
   }
   if (input.value !== undefined) assertSafeAmount(input.value, "Nilai deal");
   if (input.contactId) {
@@ -842,7 +924,9 @@ export async function updateDeal(
     )
     .returning();
   if (!row) {
-    throw new Error("Deal berubah status saat disimpan; tidak bisa diubah.");
+    throw new ValidationError(
+      "Deal berubah status saat disimpan; tidak bisa diubah.",
+    );
   }
   await recordAudit({
     orgId,
@@ -864,11 +948,14 @@ export async function deleteDeal(
   orgId: string,
   id: string,
 ): Promise<void> {
-  await requireOrgRole(userId, orgId, "member");
+  const { role } = await requireOrgRole(userId, orgId, "member");
   const deal = await requireDeal(orgId, id);
+  assertDealOwnerOrAdmin(deal, userId, role);
   if (deal.status !== "open") {
-    throw new Error(
-      `Deal sudah ${deal.status}; histori closed tidak bisa dihapus.`,
+    throw new ValidationError(
+      deal.status === "won"
+        ? "Deal sudah won; histori closed tidak bisa dihapus."
+        : "Deal sudah lost; histori closed tidak bisa dihapus.",
     );
   }
   // Expected-state predicate (cubic pr10 crm-repo:717): closeDeal
@@ -884,7 +971,7 @@ export async function deleteDeal(
     )
     .returning();
   if (deleted.length === 0) {
-    throw new Error(
+    throw new ValidationError(
       "Deal berubah status saat dihapus; histori closed tidak bisa dihapus.",
     );
   }
@@ -903,15 +990,19 @@ export async function deleteDeal(
 export async function listActivities(
   orgId: string,
   dealId: string,
+  limit = CRM_LIST_DEFAULT_LIMIT,
 ): Promise<CrmActivity[]> {
   await requireDeal(orgId, dealId);
+  // M45: Enforce bounded LIMIT on deal activity list.
+  const capped = Math.min(Math.max(Math.trunc(limit) || 1, 1), 1000);
   return db
     .select()
     .from(crmActivities)
     .where(
       and(eq(crmActivities.orgId, orgId), eq(crmActivities.dealId, dealId)),
     )
-    .orderBy(desc(crmActivities.createdAt));
+    .orderBy(desc(crmActivities.createdAt))
+    .limit(capped);
 }
 
 export async function createActivity(
@@ -926,7 +1017,7 @@ export async function createActivity(
   await requireOrgRole(userId, orgId, "member");
   await requireDeal(orgId, input.dealId);
   if (!["call", "task", "meeting", "note"].includes(input.type)) {
-    throw new Error("Jenis aktivitas tidak valid.");
+    throw new ValidationError("Jenis aktivitas tidak valid.");
   }
   const [row] = await db
     .insert(crmActivities)

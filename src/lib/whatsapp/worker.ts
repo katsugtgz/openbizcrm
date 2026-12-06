@@ -23,7 +23,9 @@ import {
   claimOutbox,
   listQueuedOutbox,
   reclaimStuckOutbox,
+  recordWorkerHeartbeat,
   releaseClaimedOutbox,
+  requireSession,
   resolveOutbox,
 } from "./service";
 
@@ -150,9 +152,11 @@ export async function drainOutbox(
     }
     if (opts.signal?.aborted) break;
     let claimedRowId: string | null = null;
+    const claimToken = crypto.randomUUID();
     try {
-      // Klaim atomik: hanya satu worker yang boleh mengirim baris ini.
-      const claimed = await claimOutbox(orgId, row.id);
+      // Klaim atomik + fencing token (M21): hanya pemegang klaim aktif yang
+      // boleh me-resolve atau melepaskan baris ini.
+      const claimed = await claimOutbox(orgId, row.id, claimToken);
       if (!claimed) continue; // diambil worker lain / sudah terminal
       claimedRowId = row.id;
       const sendAborter = new AbortController();
@@ -170,7 +174,12 @@ export async function drainOutbox(
           error: e instanceof Error ? e.message : String(e),
         };
       }
-      await resolveOutbox(userId, orgId, { id: row.id, ...result });
+      await resolveOutbox(
+        userId,
+        orgId,
+        { id: row.id, ...result },
+        { claimToken },
+      );
       processed += 1;
     } catch (e) {
       // Satu baris busuk (DB blip saat claim/resolve) tidak boleh
@@ -180,10 +189,10 @@ export async function drainOutbox(
         error: e,
       });
       if (claimedRowId) {
-        // Resolve gagal setelah klaim: lepas kembali ke queued (upaya
-        // terbaik) agar baris tidak yatim di `sending` sampai restart.
+        // Resolve gagal setelah klaim: lepas kembali ke queued (atau terminal
+        // failed bila jatah habis, H11) hanya bila claimToken masih cocok (M21).
         try {
-          await releaseClaimedOutbox(orgId, claimedRowId);
+          await releaseClaimedOutbox(orgId, claimedRowId, claimToken);
         } catch {
           // DB masih down — reclaim lease saat start berikut memulihkan.
         }
@@ -209,6 +218,13 @@ export async function runWorker(
     sender?: WaSender;
     /** Sender per org (socket Baileys satu per org). */
     senderForOrg?: (orgId: string) => WaSender;
+    /** Sesi Baileys per org untuk sinkronisasi kontrol disconnect/request_qr (H12). */
+    sessionForOrg?: (orgId: string) =>
+      | {
+          pause: () => Promise<void>;
+          resume: () => Promise<void>;
+        }
+      | undefined;
     senderTimeoutMs?: number;
     minIntervalMs?: number;
     maxMessagesPerDrain?: number;
@@ -235,6 +251,20 @@ export async function runWorker(
     for (const id of orgIds) {
       if (opts.signal?.aborted) break;
       try {
+        // H12 + L11: Rekam heartbeat worker dan sinkronkan desiredStatus admin
+        // (disconnect -> tutup socket & skip drain; connected -> resume pairing/socket).
+        let skipDrain = false;
+        if (typeof recordWorkerHeartbeat === "function") {
+          const ctrl = await recordWorkerHeartbeat(id).catch(() => null);
+          const sess = opts.sessionForOrg?.(id);
+          if (ctrl?.desiredStatus === "disconnected") {
+            skipDrain = true;
+            if (sess) await sess.pause();
+          } else if (ctrl?.desiredStatus === "connected" && sess) {
+            await sess.resume();
+          }
+        }
+        if (skipDrain) continue;
         await drainOutbox(userId, id, opts.senderForOrg?.(id) ?? opts.sender, {
           senderTimeoutMs: opts.senderTimeoutMs,
           minIntervalMs: opts.minIntervalMs,
@@ -362,8 +392,20 @@ async function main(): Promise<void> {
     await import("./baileys");
   const sessions = new Map<string, import("./baileys").BaileysSession>();
   for (const orgId of orgIds) {
+    // H12: Respect admin disconnect across worker restarts — never auto-open
+    // a socket before checking desiredStatus in DB.
     // react-doctor-disable-next-line react-doctor/async-await-in-loop -- sambungan socket WhatsApp satu per satu: login paralel berisiko dibatasi WhatsApp
-    sessions.set(orgId, await createBaileysSession({ orgId, userId, authDir }));
+    const existing = await requireSession(orgId).catch(() => null);
+    // react-doctor-disable-next-line react-doctor/async-await-in-loop -- sambungan socket WhatsApp satu per satu: login paralel berisiko dibatasi WhatsApp
+    sessions.set(
+      orgId,
+      await createBaileysSession({
+        orgId,
+        userId,
+        authDir,
+        startPaused: existing?.desiredStatus === "disconnected",
+      }),
+    );
   }
   const minIntervalMs = resolveMinIntervalMs(process.env);
   console.log(
@@ -374,6 +416,7 @@ async function main(): Promise<void> {
     signal: shutdown.signal,
     minIntervalMs,
     senderForOrg: (orgId) => createBaileysSender(sessions.get(orgId)!),
+    sessionForOrg: (orgId) => sessions.get(orgId),
   });
   await Promise.all(
     [...sessions.values()].map((s) =>

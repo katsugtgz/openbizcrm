@@ -4,10 +4,11 @@
  * employee reads go through repos/hrm. Unpaid-leave days come from approved
  * `izin` leave requests (izin tanpa saldo memotong gaji; cuti/sakit tidak).
  */
-import { and, eq, gte, lte } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lte } from "drizzle-orm";
 import { db } from "@/db";
 import {
   approvalRequests,
+  employeeLoans,
   employees,
   leaveRequests,
   payrollRuns,
@@ -16,9 +17,15 @@ import {
 } from "@/db/schema";
 import { listEmployeesForPayroll } from "@/lib/repos/hrm-repo";
 import { pgErrorParts } from "@/lib/db-errors";
-import { requireOrgRole } from "@/lib/org-scope";
+import { requireOrgRole, hasRole } from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
 import { currentState } from "@/lib/approval";
+import {
+  computeNextLoanInstallment,
+  listActiveLoanInstallmentsForOrg,
+  nextLoanStateAfterInstallment,
+  type ActiveLoanInstallmentSummary,
+} from "@/lib/hrm/savings-loans-service";
 import {
   sendWaNotifyBatch,
   type HrNotifyEvent,
@@ -64,7 +71,7 @@ async function unpaidLeaveDaysByEmployee(
       state: approvalRequests.state,
     })
     .from(leaveRequests)
-    .innerJoin(
+    .leftJoin(
       approvalRequests,
       and(
         eq(approvalRequests.id, leaveRequests.approvalId),
@@ -81,6 +88,12 @@ async function unpaidLeaveDaysByEmployee(
   const result = new Map<string, number>();
   for (const r of rows) {
     if (r.type !== "izin") continue;
+    if (!r.state) {
+      console.warn("[payroll] izin tanpa status approval dilewati:", {
+        employeeId: r.employeeId,
+      });
+      continue;
+    }
     const cs = currentState(r.state);
     if (cs?.status !== "approved") continue;
     // Overlap [start,end] ∩ bulan, HARI KERJA SAJA Senin–Jumat (cubic
@@ -120,6 +133,7 @@ function buildPayslipInput(
   unpaidDaysRaw: number,
   year: number,
   month: number,
+  loanDeduction = 0,
 ): PayslipInput {
   // Bulan 22–23 weekday yang semuanya izin melebihi denominator 21:
   // clamp ke batas prorasi (gaji 0 — sebulan penuh absen) supaya satu
@@ -138,27 +152,89 @@ function buildPayslipInput(
     restdayOvertimeHours: 0, // saat kolom otomatis tersedia; input manual menyusul.
     monthsWorked: monthsWorkedAt(emp.hireDate, year, month),
     includeThr: month === 12,
+    loanDeduction,
   };
+}
+
+function groupLoansByEmployee(
+  loans: readonly ActiveLoanInstallmentSummary[],
+): Map<string, ActiveLoanInstallmentSummary[]> {
+  const map = new Map<string, ActiveLoanInstallmentSummary[]>();
+  for (const loan of loans) {
+    const list = map.get(loan.employeeId);
+    if (list) list.push(loan);
+    else map.set(loan.employeeId, [loan]);
+  }
+  return map;
+}
+
+function computeEmployeeSlipWithLoans(
+  emp: PayrollStaffRow,
+  unpaidDaysRaw: number,
+  year: number,
+  month: number,
+  empLoans: readonly ActiveLoanInstallmentSummary[],
+): {
+  breakdown: PayslipBreakdown;
+  deductedLoans: ActiveLoanInstallmentSummary[];
+} {
+  const baseSlip = computePayslip(
+    buildPayslipInput(emp, unpaidDaysRaw, year, month, 0),
+  );
+  if (empLoans.length === 0 || baseSlip.net <= 0) {
+    return { breakdown: baseSlip, deductedLoans: [] };
+  }
+  let remainingNet = baseSlip.net;
+  let loanDeduction = 0;
+  const deductedLoans: ActiveLoanInstallmentSummary[] = [];
+  for (const loan of empLoans) {
+    if (loan.remainingInstallments <= 0) continue;
+    if (
+      loan.monthlyInstallment <= 0 ||
+      loan.monthlyInstallment > remainingNet
+    ) {
+      continue;
+    }
+    loanDeduction += loan.monthlyInstallment;
+    remainingNet -= loan.monthlyInstallment;
+    deductedLoans.push(loan);
+  }
+  const breakdown =
+    loanDeduction > 0
+      ? computePayslip(
+          buildPayslipInput(emp, unpaidDaysRaw, year, month, loanDeduction),
+        )
+      : baseSlip;
+  return { breakdown, deductedLoans };
 }
 
 /**
  * Preview totals WITHOUT writing a run: roster and calculation inputs
- * exactly matching runPayroll (real unpaid days, real tenure) — only
- * the aggregates are returned. Auth stays with the caller (admin-only).
+ * exactly matching runPayroll (real unpaid days, real tenure, active
+ * loan installments) — only the aggregates are returned. Auth stays with
+ * the caller (admin-only).
  */
 export async function previewPayrollTotals(
   orgId: string,
   year: number,
   month: number,
 ): Promise<{ employeeCount: number; totalBruto: number; totalNet: number }> {
-  const staff = await listEmployeesForPayroll(orgId);
+  const [staff, unpaid, activeLoans] = await Promise.all([
+    listEmployeesForPayroll(orgId),
+    unpaidLeaveDaysByEmployee(orgId, year, month),
+    listActiveLoanInstallmentsForOrg(orgId),
+  ]);
   const active = staff.filter((e) => e.status === "active");
-  const unpaid = await unpaidLeaveDaysByEmployee(orgId, year, month);
+  const loansByEmp = groupLoansByEmployee(activeLoans);
   let totalBruto = 0;
   let totalNet = 0;
   for (const emp of active) {
-    const b = computePayslip(
-      buildPayslipInput(emp, unpaid.get(emp.id) ?? 0, year, month),
+    const { breakdown: b } = computeEmployeeSlipWithLoans(
+      emp,
+      unpaid.get(emp.id) ?? 0,
+      year,
+      month,
+      loansByEmp.get(emp.id) ?? [],
     );
     totalBruto += b.gross;
     totalNet += b.net;
@@ -174,6 +250,8 @@ function monthsWorkedAt(
 ): number {
   if (!hireDate) return 12;
   const hire = new Date(`${hireDate}T00:00:00Z`);
+  // M47 defense-in-depth: guard against legacy non-ISO hireDate values in DB.
+  if (Number.isNaN(hire.getTime())) return 12;
   const runEnd = new Date(Date.UTC(year, month, 0)); // akhir bulan run
   const months =
     (runEnd.getUTCFullYear() - hire.getUTCFullYear()) * 12 +
@@ -274,10 +352,11 @@ export async function runPayroll(
   }
 
   const unpaid = await unpaidLeaveDaysByEmployee(orgId, year, month);
+  const selectedEmpIds = selected.map((e) => e.id);
 
-  // Atomic: insert run + every slip + audit in one transaction. A crash
-  // mid-transaction rolls everything back, so a retry is not blocked by
-  // DUPLICATE_PERIOD from a partial run.
+  // Atomic: insert run + lock active loans inside tx (M43) + every slip +
+  // loan installment updates + audit in one transaction. A crash mid-transaction
+  // rolls everything back, so a retry is not blocked by DUPLICATE_PERIOD.
   const result = await db.transaction(async (tx) => {
     let run!: PayrollRun;
     try {
@@ -291,15 +370,73 @@ export async function runPayroll(
     // TS: run pasti terisi (insert gagal selalu melempar).
     const payrollRun: PayrollRun = run;
 
+    // M43: Snapshot & lock all active loans for selected employees INSIDE tx
+    // ordered deterministically by id ASC so concurrent approvals are not missed
+    // and concurrent lock acquisitions cannot AB-BA deadlock.
+    const locked = await tx
+      .select({
+        loanId: employeeLoans.id,
+        employeeId: employeeLoans.employeeId,
+        principalAmount: employeeLoans.principalAmount,
+        monthlyInstallment: employeeLoans.monthlyInstallment,
+        installmentsPaid: employeeLoans.installmentsPaid,
+        installmentsTotal: employeeLoans.installmentsTotal,
+      })
+      .from(employeeLoans)
+      .where(
+        and(
+          eq(employeeLoans.orgId, orgId),
+          eq(employeeLoans.status, "active"),
+          inArray(employeeLoans.employeeId, selectedEmpIds),
+        ),
+      )
+      .orderBy(asc(employeeLoans.id))
+      .for("update");
+
+    const loansForRun: ActiveLoanInstallmentSummary[] = locked
+      .map((r) => {
+        const clampedDue =
+          r.principalAmount !== undefined
+            ? computeNextLoanInstallment(
+                r.principalAmount,
+                r.monthlyInstallment,
+                r.installmentsPaid,
+                r.installmentsTotal,
+              )
+            : r.monthlyInstallment;
+        return {
+          loanId: r.loanId,
+          employeeId: r.employeeId,
+          principalAmount: r.principalAmount,
+          baseMonthlyInstallment: r.monthlyInstallment,
+          monthlyInstallment: clampedDue,
+          installmentsPaid: r.installmentsPaid,
+          installmentsTotal: r.installmentsTotal,
+          remainingInstallments: Math.max(
+            0,
+            r.installmentsTotal - r.installmentsPaid,
+          ),
+        };
+      })
+      .filter((l) => l.monthlyInstallment > 0);
+    const loansByEmp = groupLoansByEmployee(loansForRun);
+
     // Compute every slip in memory first, then insert multiple rows per
     // SLIPS_PER_INSERT slips instead of one INSERT ... RETURNING per employee
     // (N round trips) inside the tx.
     // net_amount = breakdown.net (integer rupiah), so the stored value does
     // not need to be read back.
+    const deductedLoans: ActiveLoanInstallmentSummary[] = [];
     const rows: RunPayrollResult["payslips"] = selected.map((emp) => {
-      const breakdown = computePayslip(
-        buildPayslipInput(emp, unpaid.get(emp.id) ?? 0, year, month),
-      );
+      const { breakdown, deductedLoans: empDeducted } =
+        computeEmployeeSlipWithLoans(
+          emp,
+          unpaid.get(emp.id) ?? 0,
+          year,
+          month,
+          loansByEmp.get(emp.id) ?? [],
+        );
+      deductedLoans.push(...empDeducted);
       return { employeeId: emp.id, breakdown, net: breakdown.net };
     });
     for (let at = 0; at < rows.length; at += SLIPS_PER_INSERT) {
@@ -317,6 +454,45 @@ export async function runPayroll(
       );
     }
 
+    for (const loan of deductedLoans) {
+      const next = nextLoanStateAfterInstallment(
+        loan.installmentsPaid,
+        loan.installmentsTotal,
+        loan.principalAmount,
+        loan.baseMonthlyInstallment ?? loan.monthlyInstallment,
+      );
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- serialised inside the same payroll tx over already-locked loan rows
+      await tx
+        .update(employeeLoans)
+        .set({
+          installmentsPaid: next.installmentsPaid,
+          status: next.status,
+        })
+        .where(
+          and(
+            eq(employeeLoans.id, loan.loanId),
+            eq(employeeLoans.orgId, orgId),
+          ),
+        );
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- audit per deducted loan installment inside the same tx
+      await recordAudit(
+        {
+          orgId,
+          userId,
+          action: "hrm.loan.installment",
+          entity: "employee_loan",
+          entityId: loan.loanId,
+          metadata: {
+            payrollRunId: payrollRun.id,
+            installmentsPaid: next.installmentsPaid,
+            installmentsTotal: loan.installmentsTotal,
+            status: next.status,
+          },
+        },
+        tx,
+      );
+    }
+
     await recordAudit(
       {
         orgId,
@@ -324,7 +500,12 @@ export async function runPayroll(
         action: "payroll.run.create",
         entity: "payroll_run",
         entityId: payrollRun.id,
-        metadata: { year, month, employees: rows.length },
+        metadata: {
+          year,
+          month,
+          employees: rows.length,
+          loansDeducted: deductedLoans.length,
+        },
       },
       tx,
     );
@@ -372,12 +553,16 @@ export async function listPayslips(
   orgId: string,
   runId: string,
 ): Promise<Array<PayslipBreakdown & { employeeName: string }>> {
-  await requireOrgRole(userId, orgId, "member");
+  const { role } = await requireOrgRole(userId, orgId, "member");
+  const conds = [eq(payslips.orgId, orgId), eq(payslips.runId, runId)];
+  if (!hasRole(role, "admin")) {
+    conds.push(eq(employees.userId, userId));
+  }
   const rows = await db
     .select({ slip: payslips, name: employees.name })
     .from(payslips)
     .innerJoin(employees, eq(employees.id, payslips.employeeId))
-    .where(and(eq(payslips.orgId, orgId), eq(payslips.runId, runId)));
+    .where(and(...conds));
   return rows.map(({ slip, name }) => ({
     ...slip.breakdown,
     employeeName: name,

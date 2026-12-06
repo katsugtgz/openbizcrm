@@ -260,6 +260,20 @@
       "when": 1796275654150,
       "tag": "0036_keen_charles_xavier",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1796376007515,
+      "tag": "0037_yellow_azazel",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1796384629334,
+      "tag": "0038_magical_abomination",
+      "breakpoints": true
     }
   ]
 }

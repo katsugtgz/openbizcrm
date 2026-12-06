@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { users } from "@/db/schema";
 import { NotFoundError } from "@/lib/org-scope";
@@ -22,10 +22,12 @@ export async function getUserByWorkosId(
 }
 
 export async function getUserByEmail(email: string): Promise<User | null> {
+  const normalized = email.trim();
+  if (!normalized) return null;
   const [user] = await db
     .select()
     .from(users)
-    .where(eq(users.email, email))
+    .where(sql`lower(${users.email}) = lower(${normalized})`)
     .limit(1);
   return user ?? null;
 }

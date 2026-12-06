@@ -8,7 +8,7 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { db } from "@/db";
 import { chatVoiceNotes, driveFiles } from "@/db/schema";
 import { requireOrgRole } from "@/lib/org-scope";
-import { requireMember } from "@/lib/chat/service";
+import { requireConversation, requireMember } from "@/lib/chat/service";
 
 export class VoiceConfigError extends Error {
   constructor(message: string) {
@@ -61,6 +61,7 @@ export async function voiceAttachmentsForMessages(
   const empty = new Map<string, VoiceAttachment>();
   if (messageIds.length === 0) return empty;
   await requireOrgRole(userId, orgId, "member");
+  await requireConversation(orgId, conversationId);
   await requireMember(conversationId, userId);
 
   const rows = await db
@@ -95,6 +96,11 @@ export async function voiceAttachmentsForMessages(
     throw error;
   }
   const out = new Map<string, VoiceAttachment>();
+  // M16: Anchor SigV4 signingDate to a 5-minute floor bucket (15-min TTL =>
+  // >= 10 min remaining) so 5s router.refresh() polls produce stable URLs and
+  // do not interrupt or rewind active <audio> playback.
+  const bucketMs = 300_000;
+  const signingDate = new Date(Math.floor(Date.now() / bucketMs) * bucketMs);
   await Promise.all(
     rows.map(async (r) => {
       const url = await getSignedUrl(
@@ -104,7 +110,7 @@ export async function voiceAttachmentsForMessages(
           Key: r.key,
           ResponseContentType: r.mimeType,
         }),
-        { expiresIn: VOICE_GET_TTL_SECONDS },
+        { expiresIn: VOICE_GET_TTL_SECONDS, signingDate },
       );
       out.set(r.messageId, { url, durationSec: r.durationSec });
     }),

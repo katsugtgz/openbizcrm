@@ -7,6 +7,7 @@ import { tasks as tasksTable, users as schemaUsers } from "@/db/schema";
 import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { requireOrgRole } from "@/lib/org-scope";
+import { isUuid } from "@/app/api/_lib/guards";
 import { getProject } from "@/lib/repos/project-repo";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -113,6 +114,7 @@ export default async function ProjectDetailPage({
     session.getSession(),
   ]);
   if (!user) redirect("/login");
+  if (!isUuid(projectId)) notFound();
   // WorkOS session IDs -> internal UUIDs before the org-scoped reads.
   const ids = await resolveSessionIds(user);
   if (!ids) redirect("/dashboard");

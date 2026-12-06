@@ -1,11 +1,40 @@
 import { cache } from "react";
-import { eq } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import { organizations, orgMemberships } from "@/db/schema";
-import { NotFoundError, requireOrgRole } from "@/lib/org-scope";
+import {
+  NotFoundError,
+  assertInternalId,
+  requireOrgRole,
+  type Role,
+} from "@/lib/org-scope";
 import { recordAudit } from "@/lib/repos/audit-repo";
 
 export type Organization = typeof organizations.$inferSelect;
+
+export interface UserOrgSummary {
+  id: string;
+  name: string;
+  slug: string;
+  role: Role;
+}
+
+export async function listUserOrgs(userId: string): Promise<UserOrgSummary[]> {
+  assertInternalId("userId", userId);
+  return db
+    .select({
+      id: organizations.id,
+      name: organizations.name,
+      slug: organizations.slug,
+      role: orgMemberships.role,
+    })
+    .from(orgMemberships)
+    .innerJoin(organizations, eq(organizations.id, orgMemberships.orgId))
+    .where(
+      and(eq(orgMemberships.userId, userId), isNull(orgMemberships.revokedAt)),
+    )
+    .orderBy(asc(organizations.name));
+}
 
 async function getOrgOnce(id: string): Promise<Organization | null> {
   const [org] = await db

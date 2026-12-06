@@ -80,6 +80,7 @@ describe("auth adapter pick matrix", () => {
     // True absence: assigning undefined coerces to the string "undefined"
     // (still present and truthy) — delete instead (mirrors config.test.ts).
     delete process.env.AUTH_FAKE;
+    delete process.env.SHOWCASE_MODE;
     delete process.env.WORKOS_API_KEY;
     delete process.env.WORKOS_CLIENT_ID;
     delete process.env.WORKOS_COOKIE_PASSWORD;
@@ -113,6 +114,24 @@ describe("auth adapter pick matrix", () => {
     expect(await pickEnv({ AUTH_FAKE: "1", NODE_ENV: "production" })).toBe(
       false,
     );
+  });
+
+  it("SHOWCASE_MODE=1 + production (no WorkOS) -> fake (explicit showcase)", async () => {
+    expect(await pickEnv({ SHOWCASE_MODE: "1", NODE_ENV: "production" })).toBe(
+      true,
+    );
+  });
+
+  it("SHOWCASE_MODE=1 + production + WorkOS present -> NOT fake", async () => {
+    expect(
+      await pickEnv({
+        SHOWCASE_MODE: "1",
+        NODE_ENV: "production",
+        WORKOS_API_KEY: "sk_live_x",
+        WORKOS_CLIENT_ID: "client_x",
+        WORKOS_COOKIE_PASSWORD: "c".repeat(32),
+      }),
+    ).toBe(false);
   });
 
   it("WorkOS unconfigured -> fake fallback (login page can render)", async () => {

@@ -4,6 +4,23 @@ import { session } from "@/lib/auth";
 import { resolveSessionIds } from "@/lib/auth/ids";
 import { AttendanceError, checkIn, checkOut } from "@/lib/attendance/service";
 import type { LatLng } from "@/lib/attendance/rules";
+import { safeActionError, ValidationError } from "@/lib/safe-redirect-error";
+
+function validateGps(gps: LatLng | null): LatLng | null {
+  if (gps === null) return null;
+  if (
+    typeof gps !== "object" ||
+    !Number.isFinite(gps.lat) ||
+    !Number.isFinite(gps.lon) ||
+    gps.lat < -90 ||
+    gps.lat > 90 ||
+    gps.lon < -180 ||
+    gps.lon > 180
+  ) {
+    throw new ValidationError("Koordinat GPS tidak valid.");
+  }
+  return { lat: gps.lat, lon: gps.lon };
+}
 
 export type PresensiResult =
   { ok: true; message: string } | { ok: false; error: string };
@@ -29,12 +46,13 @@ export async function checkInAction(
     // ponytail: SSID tak terbaca dari browser (Web API tidak mengeksposnya);
     // Wi-Fi match aktif saat klien PWA native mengirim ssid. Upgrade: argumen
     // kedua { ssid } dari wrapper native.
+    const validGps = validateGps(gps);
     const { userId, orgId } = await resolveIds();
     const result = await checkIn({
       orgId,
       userId,
       now: new Date(),
-      gps,
+      gps: validGps,
       ssid: null,
     });
     if (!result.result.ok) {
@@ -45,7 +63,7 @@ export async function checkInAction(
       message: `Presensi masuk tercatat (${result.result.status}).`,
     };
   } catch (err) {
-    return { ok: false, error: (err as Error).message };
+    return { ok: false, error: safeActionError(err, "Presensi masuk gagal.") };
   }
 }
 
@@ -65,6 +83,6 @@ export async function checkOutAction(): Promise<PresensiResult> {
           : "Presensi keluar tercatat.",
     };
   } catch (err) {
-    return { ok: false, error: (err as Error).message };
+    return { ok: false, error: safeActionError(err, "Presensi keluar gagal.") };
   }
 }

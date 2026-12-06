@@ -10,6 +10,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { VoicePlayer } from "@/components/chat/voice-player";
 import { VoiceRecorder } from "@/components/chat/voice-recorder";
+import {
+  JitsiMeetingPanel,
+  JitsiMeetingTrigger,
+} from "@/components/chat/jitsi-meeting-panel";
+import type { JitsiClientConfig } from "@/lib/chat/jitsi";
 import { sendMessageAction } from "./actions";
 
 export interface ChatMessageView {
@@ -32,16 +37,24 @@ export function ChatRoom({
   conversationId,
   title,
   subtitle,
+  jitsi,
   messages,
 }: {
   conversationId: string;
   title?: string;
   subtitle?: string;
+  jitsi?: JitsiClientConfig;
   messages: ChatMessageView[];
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [draft, setDraft] = React.useState("");
+  const [meetingOpen, setMeetingOpen] = React.useState(false);
+  const resolvedJitsi: JitsiClientConfig = jitsi ?? {
+    configured: false,
+    meetingUrl: null,
+    roomName: "",
+  };
   const listRef = React.useRef<HTMLUListElement>(null);
   const initializedConvRef = React.useRef<string | null>(null);
   const lastMsgIdRef = React.useRef<string | undefined>(undefined);
@@ -99,12 +112,15 @@ export function ChatRoom({
 
   const draftKey = React.useRef<string>("");
   const draftText = React.useRef<string>("");
+  const sendingRef = React.useRef(false);
   React.useEffect(() => {
     if (!draftKey.current) draftKey.current = newClientMsgId();
   }, []);
 
   function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    // M19: In-flight guard prevents duplicate submissions while sending.
+    if (sendingRef.current || pending) return;
     const body = draft;
     if (!body.trim()) return;
     const fd = new FormData();
@@ -115,33 +131,53 @@ export function ChatRoom({
     }
     draftText.current = body;
     fd.set("clientMsgId", draftKey.current);
+    sendingRef.current = true;
     startTransition(async () => {
-      const result = await sendMessageAction(fd);
-      if (!result.ok) {
-        toast.error(result.error ?? "Gagal mengirim.");
-        return;
+      try {
+        const result = await sendMessageAction(fd);
+        if (!result.ok) {
+          toast.error(result.error ?? "Gagal mengirim.");
+          return;
+        }
+        // M19: Only clear draft if the user did not type new text while in-flight.
+        setDraft((current) => (current === body ? "" : current));
+        draftText.current = "";
+        draftKey.current = newClientMsgId();
+        router.refresh();
+      } catch {
+        toast.error("Gagal mengirim pesan. Periksa koneksi Anda.");
+      } finally {
+        sendingRef.current = false;
       }
-      setDraft("");
-      draftText.current = "";
-      draftKey.current = newClientMsgId();
-      router.refresh();
     });
   }
 
   return (
     <div className="flex h-[calc(100dvh-24.5rem)] min-h-[290px] flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-elevation-low md:h-[calc(100dvh-13.5rem)] md:min-h-[480px]">
-      {title && (
-        <div className="flex items-center justify-between border-b border-border bg-card px-4 py-2.5 sm:px-5 sm:py-3.5">
+      {(title || jitsi) && (
+        <div className="flex items-center justify-between gap-2 border-b border-border bg-card px-4 py-2.5 sm:px-5 sm:py-3.5">
           <div className="min-w-0">
-            <h2 className="truncate font-heading text-sm font-semibold text-foreground">
-              {title}
-            </h2>
+            {title && (
+              <h2 className="truncate font-heading text-sm font-semibold text-foreground">
+                {title}
+              </h2>
+            )}
             {subtitle && (
               <p className="text-xs text-muted-foreground">{subtitle}</p>
             )}
           </div>
+          <JitsiMeetingTrigger
+            open={meetingOpen}
+            onToggle={() => setMeetingOpen((v) => !v)}
+          />
         </div>
       )}
+
+      <JitsiMeetingPanel
+        jitsi={resolvedJitsi}
+        open={meetingOpen}
+        onClose={() => setMeetingOpen(false)}
+      />
 
       <ul
         ref={listRef}

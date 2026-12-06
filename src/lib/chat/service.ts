@@ -7,7 +7,7 @@
  * keanggotaan org). Percakapan direct: pasangan anggota dedupe — percakapan
  * 1:1 yang sama tidak dibuat dua kali.
  */
-import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   chatConversationMembers,
@@ -47,7 +47,7 @@ export const MAX_GROUP_MEMBERS = 1000;
 const CREATE_GROUP_DEDUPE_WINDOW_MS = 30_000;
 
 /** Anggota wajib ada; org guard tetap requireOrgRole di luar ini. */
-async function requireConversation(
+export async function requireConversation(
   orgId: string,
   conversationId: string,
 ): Promise<ChatConversation> {
@@ -190,6 +190,7 @@ export async function createGroup(
         and(
           eq(orgMemberships.orgId, orgId),
           inArray(orgMemberships.userId, memberIds),
+          isNull(orgMemberships.revokedAt),
         ),
       );
     const byId = new Map(rows.map((r) => [r.userId, r]));
@@ -231,10 +232,7 @@ export async function createGroup(
           .from(chatConversationMembers)
           .where(eq(chatConversationMembers.conversationId, dup.id));
         const got = new Set(dupMembers.map((m) => m.userId));
-        if (
-          want.size === got.size &&
-          [...want].every((id) => got.has(id))
-        ) {
+        if (want.size === got.size && [...want].every((id) => got.has(id))) {
           return dup;
         }
       }
@@ -248,16 +246,14 @@ export async function createGroup(
         createdBy: userId,
       })
       .returning();
-    await tx
-      .insert(chatConversationMembers)
-      .values([
-        { conversationId: row.id, orgId, userId },
-        ...memberIds.map((uid) => ({
-          conversationId: row.id,
-          orgId,
-          userId: uid,
-        })),
-      ]);
+    await tx.insert(chatConversationMembers).values([
+      { conversationId: row.id, orgId, userId },
+      ...memberIds.map((uid) => ({
+        conversationId: row.id,
+        orgId,
+        userId: uid,
+      })),
+    ]);
     await recordAudit(
       {
         orgId,
